@@ -1,0 +1,38 @@
+# Lightweight infrastructure-only compose file for native Windows / Linux development.
+# Runs PostgreSQL + Redis while Django, Celery (--pool=threads on Windows), and React run natively
+# so requests to localhost / 127.0.0.1 hit host services directly with zero Docker networking overhead.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-getman}
+      POSTGRES_USER: ${POSTGRES_USER:-getman}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-getman_dev_password}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - getman_infra_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-getman} -d ${POSTGRES_DB:-getman}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - getman_infra_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  getman_infra_pgdata:
+  getman_infra_redisdata:
