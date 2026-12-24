@@ -1,0 +1,55 @@
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from django.core.cache import cache
+from django.db import connection
+from rest_framework import status
+from rest_framework.request import Request
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+logger = logging.getLogger(__name__)
+
+
+class HealthCheckView(APIView):
+    """Reports liveness and connectivity to PostgreSQL and Redis."""
+
+    def get(self, request: Request) -> Response:
+        checks: dict[str, dict[str, Any]] = {}
+        overall_ok = True
+
+        # Database check
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT 1")
+            checks["database"] = {"status": "ok"}
+        except Exception as exc:
+            logger.error("Database health check failed: %s", exc)
+            checks["database"] = {"status": "error"}
+            overall_ok = False
+
+        # Cache / Redis check
+        try:
+            cache.set("getman:health", "ok", timeout=5)
+            val = cache.get("getman:health")
+            if val == "ok":
+                checks["cache"] = {"status": "ok"}
+            else:
+                checks["cache"] = {"status": "degraded"}
+                overall_ok = False
+        except Exception as exc:
+            logger.warning("Cache health check failed: %s", exc)
+            checks["cache"] = {"status": "error"}
+            overall_ok = False
+
+        http_status = status.HTTP_200_OK if overall_ok else status.HTTP_503_SERVICE_UNAVAILABLE
+        return Response(
+            {
+                "status": "ok" if overall_ok else "degraded",
+                "service": "getman-api",
+                "checks": checks,
+            },
+            status=http_status,
+        )
