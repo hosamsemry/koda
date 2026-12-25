@@ -15,10 +15,15 @@ htmlcov/
 # Django
 *.log
 local_settings.py
-db.sqlite3
-db.sqlite3-journal
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
 staticfiles/
 media/
+
+# Koda Desktop Launcher State (logs & isolated app browser profile)
+.koda/
 
 # Node / Frontend
 node_modules/

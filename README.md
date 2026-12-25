@@ -54,8 +54,9 @@
 |---|---|
 | **Frontend** | React 19, TypeScript, Vite, Tailwind CSS v4, Zustand, TanStack Query, CodeMirror 6, Recharts, Lucide |
 | **Backend** | Python 3.12+, Django, Django REST Framework, `httpx`, Cryptography (`MultiFernet`) |
-| **Data & Background Jobs** | PostgreSQL 16, Redis 7, Celery, `django-celery-beat` |
-| **Deployment** | Native dev scripts (`dev.sh`, `dev.ps1`) and multi-service Docker Compose + Nginx |
+| **Database** | Auto-detects **PostgreSQL** → **MySQL** → **SQL Server** → zero-setup **SQLite** (WAL mode) |
+| **Caching & Scheduling** | **Redis 7 + Celery** when running, or automatic **Local Cache + Built-In In-Process Scheduler** (zero Redis/Celery needed) |
+| **Desktop & Deployment** | One-click frameless desktop launchers (`Koda.bat`, `Koda.sh`), terminal scripts (`dev.sh`, `dev.ps1`), and Docker Compose |
 
 See [docs/architecture.md](docs/architecture.md) for the full system architecture diagram, database schema ERD, and security design.
 
@@ -63,43 +64,53 @@ See [docs/architecture.md](docs/architecture.md) for the full system architectur
 
 ## Quick Start
 
-Clone the repository and copy the environment template:
+Clone the repository:
 
 ```bash
 git clone https://github.com/hosamsemry/koda.git
 cd koda
-cp .env.example .env
 ```
 
-### Option A — Linux / macOS Native Dev
+### Option A — One-Click Desktop App *(Recommended — Zero Docker/DB Setup)*
+
+Opens Koda in a clean **frameless desktop window** (Chrome / Edge / Brave `--app` mode — no browser tabs or address bar), automatically sets up dependencies on first run, uses PostgreSQL / MySQL / SQL Server if running or falls back to local **SQLite**, and runs with or without Redis/Celery. Closing the Koda window shuts down the background processes cleanly.
+
+- **Windows:** Double-click **`Koda.bat`** *(optional: run `.\scripts\create-windows-shortcut.ps1` once to put a **Koda** shortcut with its icon on your Desktop).*
+- **Linux / macOS:** Run **`./Koda.sh`** *(optional on Linux: run `./scripts/install-desktop.sh` once to add **Koda** to your Applications menu and Dock).*
+
+### Option B — Terminal Dev Mode (Linux / macOS)
 
 ```bash
+cp .env.example .env
 chmod +x scripts/dev.sh
 ./scripts/dev.sh
 
-# Or if PostgreSQL & Redis are already running locally:
+# Or skip Docker completely (uses existing Postgres/Redis or standalone SQLite + in-process scheduler):
 SKIP_DOCKER_INFRA=true ./scripts/dev.sh
 ```
 
 Open **http://localhost:5173** (API health check: `http://127.0.0.1:8000/api/v1/health/`).
 
-### Option B — Windows Native Dev
+### Option C — Terminal Dev Mode (Windows)
 
 Runs Django, Celery (`--pool=threads`), Celery Beat, and Vite directly on Windows so requests to `localhost` and LAN IPs need zero container network translation.
 
 ```powershell
+cp .env.example .env
+
 # With Docker Desktop for PostgreSQL + Redis:
 .\scripts\dev.ps1
 
-# Or 100% native (PostgreSQL + Redis/Memurai installed locally):
+# Or 100% native (PostgreSQL/Redis installed locally, or standalone SQLite mode):
 .\scripts\dev.ps1 -SkipDockerInfra
 ```
 
 > **Note:** Celery's default `prefork` pool is Unix-only; `scripts/dev.ps1` automatically configures `--pool=threads --concurrency=4`.
 
-### Option C — Full Docker Compose
+### Option D — Full Docker Compose
 
 ```bash
+cp .env.example .env
 # Generate a persistent Fernet encryption key and add it to .env as KODA_ENCRYPTION_KEY=...
 python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 
@@ -118,13 +129,14 @@ All configuration is driven through environment variables (see [.env.example](.e
 
 | Variable | Dev Default | Production Recommendation |
 |---|---|---|
+| `DB_ENGINE` | `auto` | `postgresql` (also supports `mysql`, `mssql`, `sqlite`, or `DATABASE_URL`) |
+| `USE_REDIS` | `auto` | `true` with managed Redis 7 (`false` uses local cache + built-in scheduler) |
 | `DJANGO_SETTINGS_MODULE` | `config.settings.dev` | `config.settings.prod` |
 | `DJANGO_SECRET_KEY` | dev key | Strong random 50+ char secret |
 | `KODA_ENCRYPTION_KEY` | ephemeral dev key | Required Fernet key (comma-separated `new_key,old_key` supported for zero-downtime rotation; legacy `GETMAN_ENCRYPTION_KEY` also accepted) |
 | `BLOCK_PRIVATE_IPS` | `false` | `true` on hosted/shared servers to block SSRF to loopback, RFC1918, and cloud metadata IPs |
 | `DEFAULT_REQUEST_TIMEOUT_MS` | `30000` | `10000`–`30000` |
 | `MAX_RESPONSE_SIZE_BYTES` | `10485760` (10 MB) | Tune to memory budget |
-| `POSTGRES_*` / `REDIS_URL` | local defaults | Managed PostgreSQL 16 & Redis 7 |
 
 ---
 
