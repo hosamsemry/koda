@@ -1,5 +1,5 @@
 import { Activity, Bell, Pause, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import {
   useDeleteMonitor,
@@ -51,7 +51,12 @@ export function MonitorsPanel({
   const [checkingId, setCheckingId] = useState<string | null>(null);
   const [panelError, setPanelError] = useState<string | null>(null);
 
+  useEffect(() => {
+    setPanelError(null);
+  }, [workspaceId]);
+
   async function handleCheckNow(mon: Monitor) {
+    if (checkingId !== null) return;
     setCheckingId(mon.id);
     setPanelError(null);
     try {

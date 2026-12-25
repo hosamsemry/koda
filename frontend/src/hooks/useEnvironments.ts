@@ -57,6 +57,9 @@ export function useUpdateEnvironment() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ENVIRONMENTS_KEY });
       qc.invalidateQueries({ queryKey: VARIABLES_KEY });
+      qc.invalidateQueries({ queryKey: ["monitors"] });
+      qc.invalidateQueries({ queryKey: ["test-suites"] });
+      qc.invalidateQueries({ queryKey: ["test-runs"] });
     },
   });
 }
@@ -68,7 +71,12 @@ export function useDeleteEnvironment() {
       await apiClient.delete(`/environments/${id}/`);
       return id;
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ENVIRONMENTS_KEY }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ENVIRONMENTS_KEY });
+      qc.invalidateQueries({ queryKey: VARIABLES_KEY });
+      qc.invalidateQueries({ queryKey: ["test-suites"] });
+      qc.invalidateQueries({ queryKey: ["monitors"] });
+    },
   });
 }
 
@@ -148,6 +156,7 @@ export function useSyncScopedVariables() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: VARIABLES_KEY });
       qc.invalidateQueries({ queryKey: ENVIRONMENTS_KEY });
+      qc.invalidateQueries({ queryKey: ["collection-docs"] });
     },
   });
 }

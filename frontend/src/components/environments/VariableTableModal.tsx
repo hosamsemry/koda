@@ -1,9 +1,11 @@
 import { Eye, EyeOff, Lock, Plus, Trash2, Unlock, X } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { useScopedVariables, useSyncScopedVariables } from "../../hooks/useEnvironments";
 import { extractApiError } from "../../lib/api";
 import type { ScopedVariable, VariableScope } from "../../types/collections";
+
+const MASKED_PLACEHOLDER = "••••••••";
 
 interface VariableTableModalProps {
   open: boolean;
@@ -18,6 +20,7 @@ interface VariableTableModalProps {
 
 interface EditableVarRow extends ScopedVariable {
   _localId: string;
+  _hasSavedSecret?: boolean;
 }
 
 function emptyVarRow(): EditableVarRow {
@@ -52,19 +55,25 @@ export function VariableTableModal({
   const [rows, setRows] = useState<EditableVarRow[]>([emptyVarRow()]);
   const [revealValues, setRevealValues] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const hydratedSessionRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
-    setError(null);
+    if (!open) {
+      hydratedSessionRef.current = false;
+      setRevealValues(false);
+      setError(null);
+      return;
+    }
+    if (hydratedSessionRef.current) return;
     if (fetchedVars) {
-      const mapped = fetchedVars.map((v) => ({
+      hydratedSessionRef.current = true;
+      const mapped: EditableVarRow[] = fetchedVars.map((v) => ({
         ...v,
         _localId: v.id || Math.random().toString(36).slice(2, 10),
+        _hasSavedSecret: v.is_secret && v.value === MASKED_PLACEHOLDER,
       }));
       mapped.push(emptyVarRow());
       setRows(mapped);
-    } else {
-      setRows([emptyVarRow()]);
     }
   }, [open, fetchedVars]);
 
@@ -95,10 +104,10 @@ export function VariableTableModal({
 
     const payloadVars: ScopedVariable[] = rows
       .filter((r) => r.key.trim() !== "")
-      .map(({ id, key, value, is_secret, enabled }) => ({
+      .map(({ id, key, value, is_secret, enabled, _hasSavedSecret }) => ({
         ...(id ? { id } : {}),
         key: key.trim(),
-        value,
+        value: is_secret && _hasSavedSecret && value === "" ? MASKED_PLACEHOLDER : value,
         is_secret,
         enabled,
       }));
@@ -199,20 +208,32 @@ export function VariableTableModal({
                       />
                       <input
                         type={row.is_secret && !revealValues ? "password" : "text"}
-                        value={row.value}
-                        onChange={(e) => updateRow(row._localId, { value: e.target.value })}
-                        placeholder={row.is_secret ? "Enter secret value..." : "Value"}
+                        value={row.value === MASKED_PLACEHOLDER ? "" : row.value}
+                        onChange={(e) =>
+                          updateRow(row._localId, {
+                            value: e.target.value,
+                            _hasSavedSecret: e.target.value === "" ? row._hasSavedSecret : false,
+                          })
+                        }
+                        placeholder={
+                          row.is_secret && row._hasSavedSecret
+                            ? "•••••••• (saved — type to replace)"
+                            : row.is_secret
+                              ? "Enter secret value..."
+                              : "Value"
+                        }
                         className="w-full rounded border border-transparent bg-transparent px-2 py-1 font-mono text-xs text-slate-100 placeholder-slate-600 hover:border-slate-700 focus:border-amber-500 focus:bg-slate-950 focus:outline-none"
                       />
                       <div className="flex justify-center">
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            const nextIsSecret = !row.is_secret;
                             updateRow(row._localId, {
-                              is_secret: !row.is_secret,
-                              ...(row.is_secret && row.value === "••••••••" ? { value: "" } : {}),
-                            })
-                          }
+                              is_secret: nextIsSecret,
+                              ...(row.value === MASKED_PLACEHOLDER ? { value: "" } : {}),
+                            });
+                          }}
                           title={row.is_secret ? "Encrypted secret" : "Plain variable"}
                           className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[10px] font-medium ${
                             row.is_secret

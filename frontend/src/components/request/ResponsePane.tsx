@@ -8,7 +8,7 @@ import {
   Send,
   XCircle,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   copyToClipboard,
@@ -50,6 +50,13 @@ export function ResponsePane({
   const [activeTab, setActiveTab] = useState<ResponseTab>("body");
   const [prettyMode, setPrettyMode] = useState(true);
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const formattedBody = useMemo(() => {
     if (!response?.response_body) return "";
@@ -64,7 +71,8 @@ export function ResponsePane({
     const ok = await copyToClipboard(formattedBody || response.response_body);
     if (ok) {
       setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1600);
     }
   }
 

@@ -186,24 +186,29 @@ export function ConfirmModal({
   onConfirm,
 }: ConfirmModalProps) {
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setBusy(false);
+    setError(null);
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && !busy) onClose();
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  }, [open, onClose, busy]);
 
   if (!open) return null;
 
   async function handleConfirm() {
+    setError(null);
     setBusy(true);
     try {
       await onConfirm();
       onClose();
+    } catch (err) {
+      setError(extractApiError(err));
     } finally {
       setBusy(false);
     }
@@ -215,7 +220,7 @@ export function ConfirmModal({
       role="dialog"
       aria-modal="true"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && !busy) onClose();
       }}
     >
       <div className="w-full max-w-sm rounded-xl border border-slate-800 bg-slate-900 shadow-2xl">
@@ -226,6 +231,11 @@ export function ConfirmModal({
           <div className="min-w-0 flex-1">
             <h2 className="text-sm font-semibold text-slate-100">{title}</h2>
             <p className="mt-1 text-xs leading-relaxed text-slate-400">{message}</p>
+            {error && (
+              <div className="mt-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-300">
+                {error}
+              </div>
+            )}
           </div>
         </div>
 
@@ -233,7 +243,8 @@ export function ConfirmModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+            disabled={busy}
+            className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-50"
           >
             Cancel
           </button>

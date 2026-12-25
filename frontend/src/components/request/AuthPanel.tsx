@@ -5,11 +5,19 @@ import { useFetchOAuth2Token } from "../../hooks/useExecution";
 import { extractApiError } from "../../lib/api";
 import type { AuthConfig, AuthType } from "../../types/execution";
 
+const MASKED_PLACEHOLDER = "••••••••";
+
 interface AuthPanelProps {
+  tabId: string;
+  workspaceId: string | null;
+  savedRequestId: string | null;
+  collectionId: string | null;
+  activeEnvironmentId: string | null;
   authType: AuthType;
   authConfig: AuthConfig;
   onChangeType: (type: AuthType) => void;
   onChangeConfig: (config: AuthConfig) => void;
+  onPatchTabAuthConfig: (tabId: string, patch: Partial<AuthConfig>) => void;
 }
 
 const AUTH_OPTIONS: { value: AuthType; label: string }[] = [
@@ -21,10 +29,16 @@ const AUTH_OPTIONS: { value: AuthType; label: string }[] = [
 ];
 
 export function AuthPanel({
+  tabId,
+  workspaceId,
+  savedRequestId,
+  collectionId,
+  activeEnvironmentId,
   authType,
   authConfig,
   onChangeType,
   onChangeConfig,
+  onPatchTabAuthConfig,
 }: AuthPanelProps) {
   const [showSecret, setShowSecret] = useState(false);
   const [oauthMessage, setOauthMessage] = useState<string | null>(null);
@@ -35,6 +49,15 @@ export function AuthPanel({
     onChangeConfig({ ...authConfig, ...patch });
   }
 
+  function secretValue(raw: string | undefined): string {
+    if (!raw || raw === MASKED_PLACEHOLDER) return "";
+    return raw;
+  }
+
+  function secretPlaceholder(raw: string | undefined, fallback: string): string {
+    return raw === MASKED_PLACEHOLDER ? "•••••••• (saved — type to replace)" : fallback;
+  }
+
   async function handleFetchOAuthToken() {
     setOauthError(null);
     setOauthMessage(null);
@@ -42,14 +65,23 @@ export function AuthPanel({
       setOauthError("Token URL and Client ID are required.");
       return;
     }
+    if (authConfig.client_secret === MASKED_PLACEHOLDER && !savedRequestId) {
+      setOauthError("Please enter the Client Secret before fetching a new token.");
+      return;
+    }
+    const originatingTabId = tabId;
     try {
       const data = await fetchToken.mutateAsync({
         token_url: authConfig.token_url.trim(),
         client_id: authConfig.client_id.trim(),
         client_secret: authConfig.client_secret ?? "",
         scope: authConfig.scope ?? "",
+        workspace_id: workspaceId,
+        request_id: savedRequestId,
+        collection_id: collectionId,
+        environment_id: activeEnvironmentId,
       });
-      patchConfig({
+      onPatchTabAuthConfig(originatingTabId, {
         access_token: data.access_token,
         header_prefix: data.token_type || "Bearer",
       });
@@ -101,7 +133,7 @@ export function AuthPanel({
 
       {authType === "none" && (
         <p className="text-xs text-slate-500">
-          This request will be sent without an authorization header.
+          This request will use no auth (or inherit its collection&apos;s default auth if configured).
         </p>
       )}
 
@@ -111,9 +143,9 @@ export function AuthPanel({
             <label className="mb-1 block text-xs text-slate-400">Token</label>
             <input
               type={showSecret ? "text" : "password"}
-              value={authConfig.token ?? ""}
+              value={secretValue(authConfig.token)}
               onChange={(e) => patchConfig({ token: e.target.value })}
-              placeholder="Paste bearer token..."
+              placeholder={secretPlaceholder(authConfig.token, "Paste bearer token...")}
               className={inputClass}
             />
           </div>
@@ -146,9 +178,9 @@ export function AuthPanel({
             <label className="mb-1 block text-xs text-slate-400">Password</label>
             <input
               type={showSecret ? "text" : "password"}
-              value={authConfig.password ?? ""}
+              value={secretValue(authConfig.password)}
               onChange={(e) => patchConfig({ password: e.target.value })}
-              placeholder="Password"
+              placeholder={secretPlaceholder(authConfig.password, "Password")}
               className={inputClass}
             />
           </div>
@@ -171,9 +203,9 @@ export function AuthPanel({
             <label className="mb-1 block text-xs text-slate-400">Value</label>
             <input
               type={showSecret ? "text" : "password"}
-              value={authConfig.value ?? ""}
+              value={secretValue(authConfig.value)}
               onChange={(e) => patchConfig({ value: e.target.value })}
-              placeholder="Secret key value"
+              placeholder={secretPlaceholder(authConfig.value, "Secret key value")}
               className={inputClass}
             />
           </div>
@@ -198,9 +230,12 @@ export function AuthPanel({
               <label className="mb-1 block text-xs text-slate-400">Access Token</label>
               <input
                 type={showSecret ? "text" : "password"}
-                value={authConfig.access_token ?? ""}
+                value={secretValue(authConfig.access_token)}
                 onChange={(e) => patchConfig({ access_token: e.target.value })}
-                placeholder="Enter token directly or fetch below"
+                placeholder={secretPlaceholder(
+                  authConfig.access_token,
+                  "Enter token directly or fetch below"
+                )}
                 className={inputClass}
               />
             </div>
@@ -216,7 +251,7 @@ export function AuthPanel({
             </div>
           </div>
 
-          <div className="rounded-lg border border-slate-800 bg-slate-900/50 p-3.5 space-y-3">
+          <div className="space-y-3 rounded-lg border border-slate-800 bg-slate-900/50 p-3.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium text-slate-300">
                 Fetch Token (Client Credentials Grant)
@@ -261,9 +296,9 @@ export function AuthPanel({
                 <label className="mb-1 block text-[11px] text-slate-400">Client Secret</label>
                 <input
                   type={showSecret ? "text" : "password"}
-                  value={authConfig.client_secret ?? ""}
+                  value={secretValue(authConfig.client_secret)}
                   onChange={(e) => patchConfig({ client_secret: e.target.value })}
-                  placeholder="client_secret"
+                  placeholder={secretPlaceholder(authConfig.client_secret, "client_secret")}
                   className={inputClass}
                 />
               </div>
@@ -279,12 +314,8 @@ export function AuthPanel({
               </div>
             </div>
 
-            {oauthMessage && (
-              <p className="text-xs text-emerald-400">{oauthMessage}</p>
-            )}
-            {oauthError && (
-              <p className="text-xs text-rose-400">{oauthError}</p>
-            )}
+            {oauthMessage && <p className="text-xs text-emerald-400">{oauthMessage}</p>}
+            {oauthError && <p className="text-xs text-rose-400">{oauthError}</p>}
           </div>
         </div>
       )}

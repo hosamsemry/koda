@@ -137,4 +137,5 @@ export interface HistoryFilters {
   method?: string;
   status_class?: string;
   search?: string;
+  page?: number;
 }

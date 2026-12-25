@@ -7,7 +7,7 @@ import {
   SlidersHorizontal,
   Trash2,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import {
   useActivateEnvironment,
@@ -38,6 +38,12 @@ export function EnvironmentsPanel({ workspaceId }: EnvironmentsPanelProps) {
   const [editingEnv, setEditingEnv] = useState<Environment | null>(null);
   const [confirmDeleteEnv, setConfirmDeleteEnv] = useState<Environment | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setError(null);
+    setCreating(false);
+    setNewName("");
+  }, [workspaceId]);
 
   async function handleCreate() {
     if (!workspaceId || !newName.trim()) return;
@@ -149,12 +155,16 @@ export function EnvironmentsPanel({ workspaceId }: EnvironmentsPanelProps) {
                 {workspaceId && (
                   <button
                     type="button"
-                    onClick={() =>
-                      activateEnv.mutate({
-                        workspace_id: workspaceId,
-                        environment_id: env.is_active ? null : env.id,
-                      })
-                    }
+                    onClick={() => {
+                      setError(null);
+                      activateEnv.mutate(
+                        {
+                          workspace_id: workspaceId,
+                          environment_id: env.is_active ? null : env.id,
+                        },
+                        { onError: (err) => setError(extractApiError(err)) }
+                      );
+                    }}
                     title={env.is_active ? "Deactivate environment" : "Set as active environment"}
                     className={`rounded p-1 ${
                       env.is_active
@@ -175,7 +185,12 @@ export function EnvironmentsPanel({ workspaceId }: EnvironmentsPanelProps) {
                 </button>
                 <button
                   type="button"
-                  onClick={() => duplicateEnv.mutate(env.id)}
+                  onClick={() => {
+                    setError(null);
+                    duplicateEnv.mutate(env.id, {
+                      onError: (err) => setError(extractApiError(err)),
+                    });
+                  }}
                   title="Duplicate environment"
                   className="rounded p-1 text-slate-500 opacity-0 hover:bg-slate-700 hover:text-slate-200 group-hover:opacity-100"
                 >

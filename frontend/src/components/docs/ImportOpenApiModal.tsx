@@ -1,5 +1,5 @@
 import { FileCode2, Upload, X } from "lucide-react";
-import { type ChangeEvent, type FormEvent, useState } from "react";
+import { type ChangeEvent, type FormEvent, useEffect, useState } from "react";
 
 import { extractApiError } from "../../lib/api";
 import { useImportOpenApi } from "../../hooks/useDocs";
@@ -22,10 +22,18 @@ export function ImportOpenApiModal({
   const [fileName, setFileName] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!open) return;
+    setRawSpec("");
+    setFileName(null);
+    setError(null);
+  }, [open]);
+
   if (!open) return null;
 
   function handleFileChange(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
     setFileName(file.name);
     setError(null);

@@ -147,6 +147,7 @@ export function AppShell() {
 
   async function handleDeleteWorkspace(id: string) {
     await deleteWorkspace.mutateAsync(id);
+    useRequestStore.getState().removeWorkspace(id);
     if (activeWorkspaceId === id) {
       setActiveWorkspaceId(null);
     }

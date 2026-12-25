@@ -9,6 +9,23 @@ import type {
 import type { AuthConfig, AuthType, BodyType, HttpMethod } from "../types/execution";
 
 export const COLLECTIONS_TREE_KEY = ["collections-tree"] as const;
+const COLLECTION_DOCS_KEY = ["collection-docs"] as const;
+
+function invalidateCollectionGraph(
+  qc: ReturnType<typeof useQueryClient>,
+  opts?: { cascades?: boolean }
+) {
+  qc.invalidateQueries({ queryKey: COLLECTIONS_TREE_KEY });
+  qc.invalidateQueries({ queryKey: COLLECTION_DOCS_KEY });
+  if (opts?.cascades) {
+    qc.invalidateQueries({ queryKey: ["test-suites"] });
+    qc.invalidateQueries({ queryKey: ["monitors"] });
+    qc.invalidateQueries({ queryKey: ["monitor-alerts"] });
+    qc.invalidateQueries({ queryKey: ["monitor-checks"] });
+    qc.invalidateQueries({ queryKey: ["variables"] });
+    qc.invalidateQueries({ queryKey: ["analytics"] });
+  }
+}
 
 export function useCollectionsTree(workspaceId: string | null) {
   return useQuery({
@@ -50,7 +67,7 @@ export function useCreateCollection() {
       const { data } = await apiClient.post("/collections/", payload);
       return data;
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: COLLECTIONS_TREE_KEY }),
+    onSuccess: () => invalidateCollectionGraph(qc),
   });
 }
 
@@ -67,7 +84,7 @@ export function useUpdateCollection() {
       const { data } = await apiClient.patch(`/collections/${id}/`, payload);
       return data;
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: COLLECTIONS_TREE_KEY }),
+    onSuccess: () => invalidateCollectionGraph(qc),
   });
 }
 
@@ -78,7 +95,7 @@ export function useDeleteCollection() {
       await apiClient.delete(`/collections/${id}/`);
       return id;
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: COLLECTIONS_TREE_KEY }),
+    onSuccess: () => invalidateCollectionGraph(qc, { cascades: true }),
   });
 }
 
@@ -94,7 +111,7 @@ export function useCreateFolder() {
       const { data } = await apiClient.post("/collections/folders/", payload);
       return data;
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: COLLECTIONS_TREE_KEY }),
+    onSuccess: () => invalidateCollectionGraph(qc),
   });
 }
 
@@ -111,7 +128,7 @@ export function useUpdateFolder() {
       const { data } = await apiClient.patch(`/collections/folders/${id}/`, payload);
       return data;
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: COLLECTIONS_TREE_KEY }),
+    onSuccess: () => invalidateCollectionGraph(qc),
   });
 }
 
@@ -122,7 +139,7 @@ export function useDeleteFolder() {
       await apiClient.delete(`/collections/folders/${id}/`);
       return id;
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: COLLECTIONS_TREE_KEY }),
+    onSuccess: () => invalidateCollectionGraph(qc, { cascades: true }),
   });
 }
 
@@ -153,7 +170,7 @@ export function useCreateSavedRequest() {
       const { data } = await apiClient.post<SavedApiRequest>("/collections/requests/", payload);
       return data;
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: COLLECTIONS_TREE_KEY }),
+    onSuccess: () => invalidateCollectionGraph(qc),
   });
 }
 
@@ -173,7 +190,7 @@ export function useUpdateSavedRequest() {
       );
       return data;
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: COLLECTIONS_TREE_KEY }),
+    onSuccess: () => invalidateCollectionGraph(qc, { cascades: true }),
   });
 }
 
@@ -184,7 +201,7 @@ export function useDeleteSavedRequest() {
       await apiClient.delete(`/collections/requests/${id}/`);
       return id;
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: COLLECTIONS_TREE_KEY }),
+    onSuccess: () => invalidateCollectionGraph(qc, { cascades: true }),
   });
 }
 
@@ -197,7 +214,7 @@ export function useDuplicateSavedRequest() {
       );
       return data;
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: COLLECTIONS_TREE_KEY }),
+    onSuccess: () => invalidateCollectionGraph(qc),
   });
 }
 
@@ -219,7 +236,7 @@ export function useReorderCollection() {
       });
       return data;
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: COLLECTIONS_TREE_KEY }),
+    onSuccess: () => invalidateCollectionGraph(qc),
   });
 }
 
@@ -230,6 +247,6 @@ export function useImportCollection() {
       const { data } = await apiClient.post("/collections/import/", body);
       return data;
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: COLLECTIONS_TREE_KEY }),
+    onSuccess: () => invalidateCollectionGraph(qc),
   });
 }

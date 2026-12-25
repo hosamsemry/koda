@@ -11,7 +11,7 @@ import {
   Lock,
   Trash2,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { extractApiError } from "../../lib/api";
 import {
@@ -62,6 +62,13 @@ function RequestDocCard({
   onDeleteExample: (id: string, name: string) => void;
 }) {
   const [copiedCurl, setCopiedCurl] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const enabledParams = req.query_params.filter((p) => p.enabled);
   const enabledHeaders = req.headers.filter((h) => h.enabled);
@@ -71,7 +78,8 @@ function RequestDocCard({
     const ok = await copyToClipboard(req.curl);
     if (ok) {
       setCopiedCurl(true);
-      setTimeout(() => setCopiedCurl(false), 1600);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopiedCurl(false), 1600);
     }
   }
 
@@ -306,6 +314,10 @@ export function DocsViewer({ collectionId }: DocsViewerProps) {
     name: string;
   } | null>(null);
 
+  useEffect(() => {
+    setExportError(null);
+  }, [collectionId]);
+
   const toc = useMemo(() => {
     if (!doc) return [];
     return collectTocItems(doc.requests, doc.folders);
@@ -448,8 +460,15 @@ export function DocsViewer({ collectionId }: DocsViewerProps) {
                     </thead>
                     <tbody className="divide-y divide-slate-800/80 font-mono text-[11px]">
                       {doc.variables.map((v) => (
-                        <tr key={v.key}>
-                          <td className="px-3 py-1.5 text-amber-300">{`{{${v.key}}}`}</td>
+                        <tr key={v.key} className={v.enabled ? "" : "opacity-50"}>
+                          <td className="px-3 py-1.5 text-amber-300">
+                            {`{{${v.key}}}`}
+                            {!v.enabled && (
+                              <span className="ml-1.5 rounded bg-slate-800 px-1 py-0.2 text-[9px] text-slate-400">
+                                disabled
+                              </span>
+                            )}
+                          </td>
                           <td className="px-3 py-1.5 text-slate-300">{v.value}</td>
                           <td className="px-3 py-1.5 text-slate-400">
                             {v.is_secret ? "Masked" : "Plain"}

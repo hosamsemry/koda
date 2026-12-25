@@ -119,6 +119,22 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   }
 }
 
+const MASKED_SECRET = "••••••••";
+
+function appendQueryToUrl(url: string, queryString: string): string {
+  if (!queryString) return url;
+  const hashIdx = url.indexOf("#");
+  const base = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
+  const fragment = hashIdx >= 0 ? url.slice(hashIdx) : "";
+  const sep = base.includes("?") ? "&" : "?";
+  return `${base}${sep}${queryString}${fragment}`;
+}
+
+function safeCurlSecret(value: string | undefined, placeholder: string): string {
+  if (!value) return "";
+  return value === MASKED_SECRET ? placeholder : value;
+}
+
 export function buildCurlCommand(tab: RequestTab): string {
   const parts: string[] = ["curl", "-X", tab.method];
 
@@ -128,37 +144,57 @@ export function buildCurlCommand(tab: RequestTab): string {
     const qs = enabledParams
       .map((p) => `${encodeURIComponent(p.key.trim())}=${encodeURIComponent(p.value)}`)
       .join("&");
-    targetUrl += (targetUrl.includes("?") ? "&" : "?") + qs;
+    targetUrl = appendQueryToUrl(targetUrl, qs);
   }
 
+  const seenHeadersLower = new Set<string>();
   for (const h of tab.headers) {
     if (h.enabled && h.key.trim()) {
+      seenHeadersLower.add(h.key.trim().toLowerCase());
       parts.push("-H", shellEscape(`${h.key.trim()}: ${h.value}`));
     }
   }
 
   if (tab.authType === "bearer" && tab.authConfig.token) {
-    const prefix = tab.authConfig.prefix || "Bearer";
-    parts.push("-H", shellEscape(`Authorization: ${prefix} ${tab.authConfig.token}`));
+    if (!seenHeadersLower.has("authorization")) {
+      const prefix = tab.authConfig.prefix || "Bearer";
+      const token = safeCurlSecret(tab.authConfig.token, "<TOKEN>");
+      parts.push("-H", shellEscape(`Authorization: ${prefix} ${token}`));
+    }
   } else if (tab.authType === "oauth2" && tab.authConfig.access_token) {
-    const prefix = tab.authConfig.header_prefix || "Bearer";
-    parts.push("-H", shellEscape(`Authorization: ${prefix} ${tab.authConfig.access_token}`));
-  } else if (tab.authType === "basic" && tab.authConfig.username) {
-    parts.push("-u", shellEscape(`${tab.authConfig.username}:${tab.authConfig.password ?? ""}`));
+    if (!seenHeadersLower.has("authorization")) {
+      const prefix = tab.authConfig.header_prefix || "Bearer";
+      const token = safeCurlSecret(tab.authConfig.access_token, "<ACCESS_TOKEN>");
+      parts.push("-H", shellEscape(`Authorization: ${prefix} ${token}`));
+    }
+  } else if (tab.authType === "basic" && (tab.authConfig.username || tab.authConfig.password)) {
+    if (!seenHeadersLower.has("authorization")) {
+      const pw = safeCurlSecret(tab.authConfig.password, "<PASSWORD>");
+      parts.push("-u", shellEscape(`${tab.authConfig.username ?? ""}:${pw}`));
+    }
   } else if (tab.authType === "api_key" && tab.authConfig.key && tab.authConfig.value) {
+    const val = safeCurlSecret(tab.authConfig.value, "<API_KEY>");
     if ((tab.authConfig.add_to || "header") === "header") {
-      parts.push("-H", shellEscape(`${tab.authConfig.key}: ${tab.authConfig.value}`));
+      if (!seenHeadersLower.has(tab.authConfig.key.trim().toLowerCase())) {
+        parts.push("-H", shellEscape(`${tab.authConfig.key}: ${val}`));
+      }
     } else {
-      const sep = targetUrl.includes("?") ? "&" : "?";
-      targetUrl += `${sep}${encodeURIComponent(tab.authConfig.key)}=${encodeURIComponent(tab.authConfig.value)}`;
+      targetUrl = appendQueryToUrl(
+        targetUrl,
+        `${encodeURIComponent(tab.authConfig.key)}=${encodeURIComponent(val)}`
+      );
     }
   }
 
   if (tab.bodyType === "json" && tab.bodyRaw.trim()) {
-    parts.push("-H", shellEscape("Content-Type: application/json"));
+    if (!seenHeadersLower.has("content-type")) {
+      parts.push("-H", shellEscape("Content-Type: application/json"));
+    }
     parts.push("--data-raw", shellEscape(tab.bodyRaw));
   } else if (tab.bodyType === "raw" && tab.bodyRaw) {
-    parts.push("-H", shellEscape(`Content-Type: ${tab.bodyRawContentType || "text/plain"}`));
+    if (!seenHeadersLower.has("content-type")) {
+      parts.push("-H", shellEscape(`Content-Type: ${tab.bodyRawContentType || "text/plain"}`));
+    }
     parts.push("--data-raw", shellEscape(tab.bodyRaw));
   } else if (tab.bodyType === "urlencoded") {
     for (const f of tab.bodyForm.filter((r) => r.enabled && r.key.trim())) {

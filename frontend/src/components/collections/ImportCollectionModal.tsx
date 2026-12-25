@@ -1,5 +1,5 @@
 import { Upload, X } from "lucide-react";
-import { useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 
 import { useImportCollection } from "../../hooks/useCollections";
 import { extractApiError } from "../../lib/api";
@@ -19,10 +19,17 @@ export function ImportCollectionModal({
   const [error, setError] = useState<string | null>(null);
   const importMutation = useImportCollection();
 
+  useEffect(() => {
+    if (!open) return;
+    setRawJson("");
+    setError(null);
+  }, [open]);
+
   if (!open) return null;
 
   async function handleFileChange(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
     setError(null);
     try {

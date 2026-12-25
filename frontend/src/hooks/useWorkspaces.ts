@@ -35,7 +35,13 @@ export function useCreateWorkspace() {
       const { data } = await apiClient.post<Workspace>("/workspaces/", payload);
       return data;
     },
-    onSuccess: () => {
+    onSuccess: (created) => {
+      queryClient.setQueryData<Workspace[]>(WORKSPACES_KEY, (prev = []) => {
+        const updated = created.is_default
+          ? prev.map((w) => ({ ...w, is_default: false }))
+          : prev;
+        return [...updated.filter((w) => w.id !== created.id), created];
+      });
       queryClient.invalidateQueries({ queryKey: WORKSPACES_KEY });
     },
   });
@@ -48,7 +54,13 @@ export function useUpdateWorkspace() {
       const { data } = await apiClient.patch<Workspace>(`/workspaces/${id}/`, payload);
       return data;
     },
-    onSuccess: () => {
+    onSuccess: (updated) => {
+      queryClient.setQueryData<Workspace[]>(WORKSPACES_KEY, (prev = []) =>
+        prev.map((w) => {
+          if (w.id === updated.id) return updated;
+          return updated.is_default ? { ...w, is_default: false } : w;
+        })
+      );
       queryClient.invalidateQueries({ queryKey: WORKSPACES_KEY });
     },
   });
@@ -61,7 +73,10 @@ export function useDeleteWorkspace() {
       await apiClient.delete(`/workspaces/${id}/`);
       return id;
     },
-    onSuccess: () => {
+    onSuccess: (deletedId) => {
+      queryClient.setQueryData<Workspace[]>(WORKSPACES_KEY, (prev = []) =>
+        prev.filter((w) => w.id !== deletedId)
+      );
       queryClient.invalidateQueries({ queryKey: WORKSPACES_KEY });
     },
   });

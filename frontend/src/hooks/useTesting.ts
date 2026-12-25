@@ -74,7 +74,10 @@ export function useCreateTestSuite() {
       const { data } = await apiClient.post<TestSuite>("/testing/suites/", payload);
       return data;
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: TEST_SUITES_KEY }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: TEST_SUITES_KEY });
+      qc.invalidateQueries({ queryKey: ["analytics"] });
+    },
   });
 }
 
@@ -99,6 +102,7 @@ export function useDeleteTestSuite() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: TEST_SUITES_KEY });
       qc.invalidateQueries({ queryKey: TEST_RUNS_KEY });
+      qc.invalidateQueries({ queryKey: ["analytics"] });
     },
   });
 }
@@ -125,6 +129,8 @@ export function useRunTestSuite() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: TEST_SUITES_KEY });
       qc.invalidateQueries({ queryKey: TEST_RUNS_KEY });
+      qc.invalidateQueries({ queryKey: ["request-history"] });
+      qc.invalidateQueries({ queryKey: ["analytics"] });
     },
   });
 }

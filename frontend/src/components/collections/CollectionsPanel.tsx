@@ -15,7 +15,7 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { useState, type DragEvent } from "react";
+import { useEffect, useState, type DragEvent } from "react";
 
 import {
   exportCollectionJson,
@@ -69,8 +69,30 @@ function downloadJson(filename: string, data: unknown) {
   const a = document.createElement("a");
   a.href = url;
   a.download = filename;
+  document.body.appendChild(a);
   a.click();
-  URL.revokeObjectURL(url);
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function collectFolderTreeIds(folders: FolderTreeNode[], targetId: string): string[] {
+  const result: string[] = [];
+  function gatherAll(node: FolderTreeNode) {
+    result.push(node.id);
+    for (const sub of node.subfolders) gatherAll(sub);
+  }
+  function search(list: FolderTreeNode[]): boolean {
+    for (const node of list) {
+      if (node.id === targetId) {
+        gatherAll(node);
+        return true;
+      }
+      if (search(node.subfolders)) return true;
+    }
+    return false;
+  }
+  search(folders);
+  return result.length > 0 ? result : [targetId];
 }
 
 export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
@@ -88,9 +110,11 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
   const reorderCollection = useReorderCollection();
 
   const openSavedRequest = useRequestStore((s) => s.openSavedRequest);
+  const setActiveTab = useRequestStore((s) => s.setActiveTab);
   const syncRenamedRequest = useRequestStore((s) => s.syncRenamedRequest);
+  const syncMovedRequest = useRequestStore((s) => s.syncMovedRequest);
   const unlinkDeletedRequest = useRequestStore((s) => s.unlinkDeletedRequest);
-  const unlinkDeletedFolder = useRequestStore((s) => s.unlinkDeletedFolder);
+  const unlinkDeletedFolders = useRequestStore((s) => s.unlinkDeletedFolders);
   const unlinkDeletedCollection = useRequestStore((s) => s.unlinkDeletedCollection);
 
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -106,6 +130,10 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<CollectionDialogState>(null);
   const [confirmDelete, setConfirmDelete] = useState<ConfirmDeleteState>(null);
+
+  useEffect(() => {
+    setPanelError(null);
+  }, [workspaceId]);
 
   function toggleExpand(id: string) {
     setExpanded((prev) => ({ ...prev, [id]: !(prev[id] ?? true) }));
@@ -132,6 +160,13 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
 
   async function handleOpenRequest(reqSummary: SavedRequestSummary) {
     setPanelError(null);
+    const existingTab = useRequestStore
+      .getState()
+      .tabs.find((t) => t.savedRequestId === reqSummary.id);
+    if (existingTab) {
+      setActiveTab(existingTab.id);
+      return;
+    }
     try {
       const full = await fetchSavedRequest(reqSummary.id);
       openSavedRequest(full);
@@ -253,6 +288,7 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
     e.stopPropagation();
     if (!dragPayload || dragPayload.collectionId !== targetCollectionId) {
       setDragPayload(null);
+      setDragOverId(null);
       return;
     }
     try {
@@ -266,6 +302,7 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
           },
         ],
       });
+      syncMovedRequest(dragPayload.requestId, targetFolderId);
     } catch (err) {
       setPanelError(extractApiError(err));
     } finally {
@@ -736,8 +773,11 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
             await deleteCollection.mutateAsync(confirmDelete.id);
             unlinkDeletedCollection(confirmDelete.id);
           } else {
+            const allFolderIds = collections.flatMap((c) =>
+              collectFolderTreeIds(c.folders, confirmDelete.id)
+            );
             await deleteFolder.mutateAsync(confirmDelete.id);
-            unlinkDeletedFolder(confirmDelete.id);
+            unlinkDeletedFolders(allFolderIds);
           }
         }}
       />

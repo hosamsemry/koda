@@ -111,11 +111,31 @@ export function TestSuiteWorkspace({
     setCronExpression(suite.cron_expression || "*/15 * * * *");
     setSteps(suite.steps);
     setError(null);
+    setSavedToast(false);
     setLiveRun(null);
     setSelectedRunId(suite.latest_run?.id ?? null);
     // Reset editor state only when switching to a different suite ID
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [suite.id]);
+
+  // Keep step request metadata synced & prune deleted requests when collections refresh
+  useEffect(() => {
+    if (allRequests.length === 0) return;
+    const byId = new Map(allRequests.map((r) => [r.id, r.summary]));
+    setSteps((prev) =>
+      prev
+        .filter((s) => byId.has(s.request))
+        .map((s) => {
+          const fresh = byId.get(s.request)!;
+          return {
+            ...s,
+            request_name: fresh.name,
+            request_method: fresh.method,
+            request_url: fresh.url,
+          };
+        })
+    );
+  }, [allRequests]);
 
   useEffect(() => {
     if (initialRun && initialRun.test_suite === suite.id) {
@@ -160,10 +180,12 @@ export function TestSuiteWorkspace({
   }
 
   async function persistSuite() {
+    const cleanName = name.trim() || suite.name;
+    setName(cleanName);
     await updateSuite.mutateAsync({
       id: suite.id,
       payload: {
-        name: name.trim() || suite.name,
+        name: cleanName,
         description,
         environment: environmentId || null,
         stop_on_failure: stopOnFailure,
@@ -241,7 +263,7 @@ export function TestSuiteWorkspace({
           <button
             type="button"
             onClick={handleRunNow}
-            disabled={runSuite.isPending || steps.length === 0}
+            disabled={updateSuite.isPending || runSuite.isPending || steps.length === 0}
             className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
           >
             {runSuite.isPending ? (

@@ -228,6 +228,7 @@ export function AnalyticsDashboard({ workspaceId }: AnalyticsDashboardProps) {
                       stroke="#34d399"
                       fill="#34d399"
                       fillOpacity={0.25}
+                      dot={series.length <= 2 ? { r: 3 } : false}
                     />
                     <Area
                       type="monotone"
@@ -237,6 +238,7 @@ export function AnalyticsDashboard({ workspaceId }: AnalyticsDashboardProps) {
                       stroke="#fb7185"
                       fill="#fb7185"
                       fillOpacity={0.35}
+                      dot={series.length <= 2 ? { r: 3 } : false}
                     />
                   </AreaChart>
                 </ResponsiveContainer>

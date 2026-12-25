@@ -1,5 +1,5 @@
 import { Clock, FlaskConical, Play, Plus, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import {
   useCreateTestSuite,
@@ -41,7 +41,12 @@ export function TestSuitesPanel({
   const [runningSuiteId, setRunningSuiteId] = useState<string | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
 
+  useEffect(() => {
+    setRunError(null);
+  }, [workspaceId]);
+
   async function handleQuickRun(suite: TestSuite) {
+    if (runningSuiteId !== null) return;
     setRunningSuiteId(suite.id);
     setRunError(null);
     try {

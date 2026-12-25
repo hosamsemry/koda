@@ -54,6 +54,7 @@ export function useExecuteRequest() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: HISTORY_KEY });
+      queryClient.invalidateQueries({ queryKey: ["analytics"] });
     },
   });
 }
@@ -63,6 +64,10 @@ export interface OAuth2TokenPayload {
   client_id: string;
   client_secret: string;
   scope?: string;
+  workspace_id?: string | null;
+  request_id?: string | null;
+  collection_id?: string | null;
+  environment_id?: string | null;
 }
 
 export function useFetchOAuth2Token() {
@@ -84,11 +89,12 @@ export function useRequestHistory(filters: HistoryFilters) {
     queryKey: [...HISTORY_KEY, filters],
     enabled: Boolean(filters.workspace),
     queryFn: async () => {
-      const params: Record<string, string> = {};
+      const params: Record<string, string | number> = {};
       if (filters.workspace) params.workspace = filters.workspace;
       if (filters.method) params.method = filters.method;
       if (filters.status_class) params.status_class = filters.status_class;
       if (filters.search?.trim()) params.search = filters.search.trim();
+      if (filters.page && filters.page > 1) params.page = filters.page;
 
       const { data } = await apiClient.get<PaginatedResponse<HistoryListItem>>(
         "/execution/history/",
@@ -113,6 +119,7 @@ export function useDeleteHistoryItem() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: HISTORY_KEY });
+      queryClient.invalidateQueries({ queryKey: ["analytics"] });
     },
   });
 }
@@ -129,6 +136,7 @@ export function useClearHistory() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: HISTORY_KEY });
+      queryClient.invalidateQueries({ queryKey: ["analytics"] });
     },
   });
 }

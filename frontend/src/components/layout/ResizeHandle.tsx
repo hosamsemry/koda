@@ -1,4 +1,10 @@
-import { useCallback, useState, type PointerEvent as ReactPointerEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 
 interface ResizeHandleProps {
   orientation: "horizontal" | "vertical";
@@ -19,10 +25,19 @@ export function ResizeHandle({
   ariaLabel,
 }: ResizeHandleProps) {
   const [dragging, setDragging] = useState(false);
+  const cleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      cleanupRef.current?.();
+      cleanupRef.current = null;
+    };
+  }, []);
 
   const handlePointerDown = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
       event.preventDefault();
+      cleanupRef.current?.();
       let lastPos = orientation === "vertical" ? event.clientX : event.clientY;
       setDragging(true);
       document.body.style.userSelect = "none";
@@ -35,18 +50,22 @@ export function ResizeHandle({
         onResize(delta, { clientX: moveEvent.clientX, clientY: moveEvent.clientY });
       };
 
-      const handleUp = () => {
+      const teardown = () => {
         setDragging(false);
         document.body.style.userSelect = "";
         document.body.style.cursor = "";
         window.removeEventListener("pointermove", handleMove);
-        window.removeEventListener("pointerup", handleUp);
-        window.removeEventListener("pointercancel", handleUp);
+        window.removeEventListener("pointerup", teardown);
+        window.removeEventListener("pointercancel", teardown);
+        if (cleanupRef.current === teardown) {
+          cleanupRef.current = null;
+        }
       };
 
+      cleanupRef.current = teardown;
       window.addEventListener("pointermove", handleMove);
-      window.addEventListener("pointerup", handleUp);
-      window.addEventListener("pointercancel", handleUp);
+      window.addEventListener("pointerup", teardown);
+      window.addEventListener("pointercancel", teardown);
     },
     [orientation, onResize]
   );

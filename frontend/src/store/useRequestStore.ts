@@ -81,12 +81,38 @@ function parseHistoryFormBody(item: HistoryDetailItem): KeyValueRow[] {
   return rows;
 }
 
+const MASKED_PLACEHOLDER = "••••••••";
+const AUTH_SECRET_KEYS = ["password", "token", "value", "access_token", "client_secret"] as const;
+
+function stripMaskedAuthSecrets(cfg: RequestTab["authConfig"]): RequestTab["authConfig"] {
+  const next = { ...cfg };
+  for (const key of AUTH_SECRET_KEYS) {
+    if (next[key] === MASKED_PLACEHOLDER) {
+      next[key] = "";
+    }
+  }
+  return next;
+}
+
+function mapTabsEverywhere(
+  state: RequestBuilderState,
+  mapper: (tab: RequestTab) => RequestTab
+): Pick<RequestBuilderState, "tabs" | "tabsByWorkspace"> {
+  const nextTabs = state.tabs.map(mapper);
+  const nextByWs: Record<string, RequestTab[]> = {};
+  for (const [wsId, wsTabs] of Object.entries(state.tabsByWorkspace)) {
+    nextByWs[wsId] = wsId === state.currentWorkspaceId ? nextTabs : wsTabs.map(mapper);
+  }
+  return { tabs: nextTabs, tabsByWorkspace: nextByWs };
+}
+
 function splitUrlAndParamsForHistory(item: HistoryDetailItem): {
   baseUrl: string;
   paramRows: KeyValueRow[];
 } {
   let baseUrl = item.url;
   const paramRows: KeyValueRow[] = [];
+  let parsedOk = false;
 
   try {
     const parsed = new URL(item.url);
@@ -100,6 +126,7 @@ function splitUrlAndParamsForHistory(item: HistoryDetailItem): {
     });
     parsed.search = "";
     baseUrl = parsed.toString();
+    parsedOk = true;
   } catch {
     // Fallback if stored URL cannot be parsed by URL()
     for (const p of item.query_params || []) {
@@ -112,15 +139,17 @@ function splitUrlAndParamsForHistory(item: HistoryDetailItem): {
     }
   }
 
-  // Preserve any disabled params that weren't part of the resolved URL
-  for (const p of item.query_params || []) {
-    if (!p.enabled && p.key.trim()) {
-      paramRows.push({
-        id: uid(),
-        key: p.key,
-        value: p.value === "[REDACTED]" ? "" : p.value,
-        enabled: false,
-      });
+  // Only append disabled params when URL() parsing succeeded (fallback already included them)
+  if (parsedOk) {
+    for (const p of item.query_params || []) {
+      if (!p.enabled && p.key.trim()) {
+        paramRows.push({
+          id: uid(),
+          key: p.key,
+          value: p.value === "[REDACTED]" ? "" : p.value,
+          enabled: false,
+        });
+      }
     }
   }
 
@@ -135,18 +164,22 @@ interface RequestBuilderState {
   tabs: RequestTab[];
   activeTabId: string;
   setWorkspace: (workspaceId: string) => void;
+  removeWorkspace: (workspaceId: string) => void;
   createTab: (overrides?: Partial<RequestTab>) => string;
   closeTab: (id: string) => void;
   duplicateTab: (id: string) => void;
   setActiveTab: (id: string) => void;
+  updateTab: (tabId: string, patch: Partial<RequestTab>) => void;
   updateActiveTab: (patch: Partial<RequestTab>) => void;
   setTabResponse: (tabId: string, response: ExecutionResponse | null) => void;
   loadFromHistory: (item: HistoryDetailItem) => void;
   openSavedRequest: (req: SavedApiRequest) => void;
   markTabSaved: (tabId: string, saved: SavedApiRequest) => void;
   syncRenamedRequest: (savedRequestId: string, name: string) => void;
+  syncMovedRequest: (savedRequestId: string, folderId: string | null) => void;
   unlinkDeletedRequest: (savedRequestId: string) => void;
   unlinkDeletedFolder: (folderId: string) => void;
+  unlinkDeletedFolders: (folderIds: string[]) => void;
   unlinkDeletedCollection: (collectionId: string) => void;
 }
 
@@ -195,6 +228,18 @@ export const useRequestStore = create<RequestBuilderState>((set, get) => ({
     });
   },
 
+  removeWorkspace: (workspaceId) =>
+    set((state) => {
+      const nextTabsByWs = { ...state.tabsByWorkspace };
+      const nextActiveByWs = { ...state.activeTabByWorkspace };
+      delete nextTabsByWs[workspaceId];
+      delete nextActiveByWs[workspaceId];
+      return {
+        tabsByWorkspace: nextTabsByWs,
+        activeTabByWorkspace: nextActiveByWs,
+      };
+    }),
+
   createTab: (overrides) => {
     const next = createDefaultTab(overrides);
     set((state) => ({
@@ -231,7 +276,7 @@ export const useRequestStore = create<RequestBuilderState>((set, get) => ({
       queryParams: source.queryParams.map((r) => ({ ...r, id: uid() })),
       headers: source.headers.map((r) => ({ ...r, id: uid() })),
       bodyForm: source.bodyForm.map((r) => ({ ...r, id: uid() })),
-      authConfig: { ...source.authConfig },
+      authConfig: stripMaskedAuthSecrets(source.authConfig),
       assertions: (source.assertions || []).map((a) => ({ ...a, id: uid() })),
       extractors: (source.extractors || []).map((e) => ({ ...e, id: uid() })),
       response: null,
@@ -244,11 +289,10 @@ export const useRequestStore = create<RequestBuilderState>((set, get) => ({
 
   setActiveTab: (id) => set({ activeTabId: id }),
 
-  updateActiveTab: (patch) => {
-    const { activeTabId } = get();
-    set((state) => ({
-      tabs: state.tabs.map((tab) => {
-        if (tab.id !== activeTabId) return tab;
+  updateTab: (tabId, patch) => {
+    set((state) =>
+      mapTabsEverywhere(state, (tab) => {
+        if (tab.id !== tabId) return tab;
         const updated: RequestTab = { ...tab, ...patch };
         if (patch.title !== undefined) {
           updated.hasCustomTitle = true;
@@ -259,14 +303,19 @@ export const useRequestStore = create<RequestBuilderState>((set, get) => ({
           updated.isDirty = true;
         }
         return updated;
-      }),
-    }));
+      })
+    );
+  },
+
+  updateActiveTab: (patch) => {
+    const { activeTabId, updateTab } = get();
+    updateTab(activeTabId, patch);
   },
 
   setTabResponse: (tabId, response) =>
-    set((state) => ({
-      tabs: state.tabs.map((t) => (t.id === tabId ? { ...t, response } : t)),
-    })),
+    set((state) =>
+      mapTabsEverywhere(state, (t) => (t.id === tabId ? { ...t, response } : t))
+    ),
 
   openSavedRequest: (req) => {
     const existing = get().tabs.find((t) => t.savedRequestId === req.id);
@@ -319,64 +368,123 @@ export const useRequestStore = create<RequestBuilderState>((set, get) => ({
   },
 
   markTabSaved: (tabId, saved) =>
-    set((state) => ({
-      tabs: state.tabs.map((tab) =>
-        tab.id === tabId
-          ? {
-              ...tab,
-              savedRequestId: saved.id,
-              collectionId: saved.collection,
-              folderId: saved.folder,
-              title: saved.name,
-              description: saved.description,
-              hasCustomTitle: true,
-              isDirty: false,
-              authConfig: { ...(saved.auth_config || {}) },
-            }
-          : tab
-      ),
-    })),
+    set((state) =>
+      mapTabsEverywhere(state, (tab) => {
+        if (tab.id !== tabId) return tab;
+        const mergedAuth: RequestTab["authConfig"] = { ...(saved.auth_config || {}) };
+        for (const key of AUTH_SECRET_KEYS) {
+          const currentVal = tab.authConfig?.[key];
+          if (mergedAuth[key] === MASKED_PLACEHOLDER && currentVal && currentVal !== MASKED_PLACEHOLDER) {
+            mergedAuth[key] = currentVal;
+          }
+        }
+        return {
+          ...tab,
+          savedRequestId: saved.id,
+          collectionId: saved.collection,
+          folderId: saved.folder,
+          title: saved.name,
+          description: saved.description,
+          hasCustomTitle: true,
+          isDirty: false,
+          authConfig: mergedAuth,
+        };
+      })
+    ),
 
   syncRenamedRequest: (savedRequestId, name) =>
-    set((state) => ({
-      tabs: state.tabs.map((tab) =>
+    set((state) =>
+      mapTabsEverywhere(state, (tab) =>
         tab.savedRequestId === savedRequestId
           ? { ...tab, title: name, hasCustomTitle: true }
           : tab
-      ),
-    })),
+      )
+    ),
+
+  syncMovedRequest: (savedRequestId, folderId) =>
+    set((state) =>
+      mapTabsEverywhere(state, (tab) =>
+        tab.savedRequestId === savedRequestId ? { ...tab, folderId } : tab
+      )
+    ),
 
   unlinkDeletedRequest: (savedRequestId) =>
-    set((state) => ({
-      tabs: state.tabs.map((tab) =>
+    set((state) =>
+      mapTabsEverywhere(state, (tab) =>
         tab.savedRequestId === savedRequestId
-          ? { ...tab, savedRequestId: null, collectionId: null, folderId: null, isDirty: true }
+          ? {
+              ...tab,
+              savedRequestId: null,
+              collectionId: null,
+              folderId: null,
+              authConfig: stripMaskedAuthSecrets(tab.authConfig),
+              isDirty: true,
+            }
           : tab
-      ),
-    })),
+      )
+    ),
 
-  unlinkDeletedFolder: (folderId) =>
-    set((state) => ({
-      tabs: state.tabs.map((tab) =>
-        tab.folderId === folderId
-          ? { ...tab, savedRequestId: null, folderId: null, isDirty: true }
+  unlinkDeletedFolder: (folderId) => {
+    get().unlinkDeletedFolders([folderId]);
+  },
+
+  unlinkDeletedFolders: (folderIds) => {
+    const idSet = new Set(folderIds);
+    set((state) =>
+      mapTabsEverywhere(state, (tab) =>
+        tab.folderId && idSet.has(tab.folderId)
+          ? {
+              ...tab,
+              savedRequestId: null,
+              folderId: null,
+              authConfig: stripMaskedAuthSecrets(tab.authConfig),
+              isDirty: true,
+            }
           : tab
-      ),
-    })),
+      )
+    );
+  },
 
   unlinkDeletedCollection: (collectionId) =>
-    set((state) => ({
-      tabs: state.tabs.map((tab) =>
+    set((state) =>
+      mapTabsEverywhere(state, (tab) =>
         tab.collectionId === collectionId
-          ? { ...tab, savedRequestId: null, collectionId: null, folderId: null, isDirty: true }
+          ? {
+              ...tab,
+              savedRequestId: null,
+              collectionId: null,
+              folderId: null,
+              authConfig: stripMaskedAuthSecrets(tab.authConfig),
+              isDirty: true,
+            }
           : tab
-      ),
-    })),
+      )
+    ),
 
   loadFromHistory: (item) => {
-    const headerRows: KeyValueRow[] = Object.entries(item.request_headers || {})
-      .filter(([, val]) => val !== "[REDACTED]")
-      .map(([key, value]) => ({ id: uid(), key, value, enabled: true }));
+    let rawContentType = "text/plain";
+    const autoContentTypeByBody: Record<string, string> = {
+      json: "application/json",
+      urlencoded: "application/x-www-form-urlencoded",
+    };
+    const headerRows: KeyValueRow[] = [];
+    for (const [key, value] of Object.entries(item.request_headers || {})) {
+      if (value === "[REDACTED]") continue;
+      if (key.toLowerCase() === "content-type") {
+        if (item.body_type === "raw" && value.trim()) {
+          rawContentType = value.trim();
+          continue;
+        }
+        const expectedAuto = autoContentTypeByBody[item.body_type];
+        if (expectedAuto && value.toLowerCase().startsWith(expectedAuto)) {
+          continue;
+        }
+        if (item.body_type === "form_data" && value.toLowerCase().startsWith("multipart/form-data")) {
+          continue;
+        }
+      }
+      headerRows.push({ id: uid(), key, value, enabled: true });
+    }
     headerRows.push(createEmptyRow());
 
     const { baseUrl, paramRows } = splitUrlAndParamsForHistory(item);
@@ -412,6 +520,7 @@ export const useRequestStore = create<RequestBuilderState>((set, get) => ({
       bodyType: item.body_type,
       bodyRaw: item.body_type === "json" || item.body_type === "raw" ? item.request_body : "",
       bodyForm: bodyFormRows,
+      bodyRawContentType: rawContentType,
       authType: item.auth_type,
       response,
     });

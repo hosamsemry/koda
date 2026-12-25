@@ -76,6 +76,7 @@ export function useDeleteMonitor() {
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: MONITORS_KEY });
+      qc.invalidateQueries({ queryKey: MONITOR_CHECKS_KEY });
       qc.invalidateQueries({ queryKey: MONITOR_ALERTS_KEY });
       qc.invalidateQueries({ queryKey: ANALYTICS_KEY });
     },
@@ -163,10 +164,15 @@ export function useAcknowledgeAlert() {
 export function useAcknowledgeAllAlerts() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (workspaceId: string) => {
+    mutationFn: async (params: string | { workspaceId: string; monitorId?: string | null }) => {
+      const workspaceId = typeof params === "string" ? params : params.workspaceId;
+      const monitorId = typeof params === "string" ? undefined : params.monitorId ?? undefined;
       const { data } = await apiClient.post<{ acknowledged_count: number }>(
         "/monitoring/alerts/acknowledge-all/",
-        { workspace_id: workspaceId }
+        {
+          workspace_id: workspaceId,
+          ...(monitorId ? { monitor_id: monitorId } : {}),
+        }
       );
       return data;
     },

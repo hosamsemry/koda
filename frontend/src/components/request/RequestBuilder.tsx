@@ -10,6 +10,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
 import {
@@ -18,9 +19,9 @@ import {
   useUpdateSavedRequest,
 } from "../../hooks/useCollections";
 import { useCreateRequestExample } from "../../hooks/useDocs";
-import { useExecuteRequest } from "../../hooks/useExecution";
+import { HISTORY_KEY } from "../../hooks/useExecution";
 import { useSyncRequestRules } from "../../hooks/useTesting";
-import { extractApiError } from "../../lib/api";
+import { apiClient, extractApiError } from "../../lib/api";
 import {
   buildCurlCommand,
   copyToClipboard,
@@ -68,11 +69,13 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
     closeTab,
     duplicateTab,
     setActiveTab,
+    updateTab,
     updateActiveTab,
     setTabResponse,
     markTabSaved,
   } = useRequestStore();
 
+  const queryClient = useQueryClient();
   const splitDirection = useAppStore((s) => s.splitDirection);
   const splitRatio = useAppStore((s) => s.splitRatio);
   const setSplitDirection = useAppStore((s) => s.setSplitDirection);
@@ -80,11 +83,13 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
 
   const [editorTab, setEditorTab] = useState<RequestEditorTab>("params");
   const [tabErrors, setTabErrors] = useState<Record<string, string | null>>({});
-  const [pendingTabId, setPendingTabId] = useState<string | null>(null);
+  const [saveErrors, setSaveErrors] = useState<Record<string, string | null>>({});
+  const [pendingTabIds, setPendingTabIds] = useState<Record<string, boolean>>({});
   const [copiedCurl, setCopiedCurl] = useState(false);
   const [saveModalOpen, setSaveModalOpen] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
   const splitContainerRef = useRef<HTMLDivElement>(null);
+  const timersRef = useRef<number[]>([]);
 
   const { data: collections = [] } = useCollectionsTree(workspaceId);
   const createSavedRequest = useCreateSavedRequest();
@@ -111,21 +116,44 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
     [splitDirection, setSplitRatio]
   );
 
-  const executeMutation = useExecuteRequest();
   const createExample = useCreateRequestExample();
   const [exampleModalOpen, setExampleModalOpen] = useState(false);
   const [justSavedExample, setJustSavedExample] = useState(false);
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
 
+  const scheduleTimeout = useCallback((fn: () => void, ms: number) => {
+    const id = window.setTimeout(() => {
+      timersRef.current = timersRef.current.filter((t) => t !== id);
+      fn();
+    }, ms);
+    timersRef.current.push(id);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      for (const id of timersRef.current) window.clearTimeout(id);
+      timersRef.current = [];
+    };
+  }, []);
+
+  useEffect(() => {
+    setJustSaved(false);
+    setJustSavedExample(false);
+    setCopiedCurl(false);
+  }, [activeTab.id]);
+
   const enabledParamsCount = activeTab.queryParams.filter((p) => p.enabled && p.key.trim()).length;
   const enabledHeadersCount = activeTab.headers.filter((h) => h.enabled && h.key.trim()).length;
 
   const activeTabError = tabErrors[activeTab.id] ?? null;
-  const isActiveTabPending = executeMutation.isPending && pendingTabId === activeTab.id;
+  const activeSaveError = saveErrors[activeTab.id] ?? null;
+  const isActiveTabPending = Boolean(pendingTabIds[activeTab.id]);
+  const isSaving =
+    createSavedRequest.isPending || updateSavedRequest.isPending || syncRequestRules.isPending;
 
   async function handleSend(e?: FormEvent) {
     e?.preventDefault();
-    if (!workspaceId) return;
+    if (!workspaceId || pendingTabIds[activeTab.id]) return;
     const targetTabId = activeTab.id;
     setTabErrors((prev) => ({ ...prev, [targetTabId]: null }));
 
@@ -139,57 +167,67 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
     }
 
     if (normalizedUrl !== activeTab.url.trim()) {
-      updateActiveTab({ url: normalizedUrl });
+      updateTab(targetTabId, { url: normalizedUrl });
     }
 
-    setPendingTabId(targetTabId);
+    setPendingTabIds((prev) => ({ ...prev, [targetTabId]: true }));
     try {
-      const response = await executeMutation.mutateAsync({
-        workspace_id: workspaceId,
-        request_id: activeTab.savedRequestId ?? null,
-        collection_id: activeTab.collectionId ?? null,
-        environment_id: activeEnvironmentId ?? null,
-        method: activeTab.method,
-        url: normalizedUrl,
-        query_params: activeTab.queryParams.map(({ key, value, enabled }) => ({
-          key,
-          value,
-          enabled,
-        })),
-        headers: activeTab.headers.map(({ key, value, enabled }) => ({
-          key,
-          value,
-          enabled,
-        })),
-        body_type: activeTab.bodyType,
-        body_raw: activeTab.bodyRaw,
-        body_form: activeTab.bodyForm.map(({ key, value, enabled }) => ({
-          key,
-          value,
-          enabled,
-        })),
-        body_raw_content_type: activeTab.bodyRawContentType,
-        auth_type: activeTab.authType,
-        auth_config: activeTab.authConfig,
-        timeout_ms: activeTab.timeoutMs,
-        follow_redirects: activeTab.followRedirects,
-        verify_ssl: activeTab.verifySsl,
-        save_history: true,
-        assertions: (activeTab.assertions || []).map(
-          ({ target, property, operator, expected_value, enabled }) => ({
-            target,
-            property,
-            operator,
-            expected_value,
+      const { data: response } = await apiClient.post(
+        "/execution/send/",
+        {
+          workspace_id: workspaceId,
+          request_id: activeTab.savedRequestId ?? null,
+          collection_id: activeTab.collectionId ?? null,
+          environment_id: activeEnvironmentId ?? null,
+          method: activeTab.method,
+          url: normalizedUrl,
+          query_params: activeTab.queryParams.map(({ key, value, enabled }) => ({
+            key,
+            value,
             enabled,
-          })
-        ),
-      });
+          })),
+          headers: activeTab.headers.map(({ key, value, enabled }) => ({
+            key,
+            value,
+            enabled,
+          })),
+          body_type: activeTab.bodyType,
+          body_raw: activeTab.bodyRaw,
+          body_form: activeTab.bodyForm.map(({ key, value, enabled }) => ({
+            key,
+            value,
+            enabled,
+          })),
+          body_raw_content_type: activeTab.bodyRawContentType,
+          auth_type: activeTab.authType,
+          auth_config: activeTab.authConfig,
+          timeout_ms: activeTab.timeoutMs,
+          follow_redirects: activeTab.followRedirects,
+          verify_ssl: activeTab.verifySsl,
+          save_history: true,
+          assertions: (activeTab.assertions || []).map(
+            ({ target, property, operator, expected_value, enabled }) => ({
+              target,
+              property,
+              operator,
+              expected_value,
+              enabled,
+            })
+          ),
+        },
+        { timeout: 130_000 }
+      );
       setTabResponse(targetTabId, response);
+      queryClient.invalidateQueries({ queryKey: HISTORY_KEY });
+      queryClient.invalidateQueries({ queryKey: ["analytics"] });
     } catch (err) {
       setTabErrors((prev) => ({ ...prev, [targetTabId]: extractApiError(err) }));
     } finally {
-      setPendingTabId((current) => (current === targetTabId ? null : current));
+      setPendingTabIds((prev) => {
+        const next = { ...prev };
+        delete next[targetTabId];
+        return next;
+      });
     }
   }
 
@@ -226,10 +264,10 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
   }
 
   async function handleQuickSave() {
-    if (!workspaceId) return;
+    if (!workspaceId || isSaving) return;
     if (activeTab.savedRequestId && activeTab.collectionId) {
       const targetTabId = activeTab.id;
-      setTabErrors((prev) => ({ ...prev, [targetTabId]: null }));
+      setSaveErrors((prev) => ({ ...prev, [targetTabId]: null }));
       try {
         const saved = await updateSavedRequest.mutateAsync({
           id: activeTab.savedRequestId,
@@ -240,6 +278,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
             folderId: activeTab.folderId ?? null,
           }),
         });
+        markTabSaved(targetTabId, saved);
         await syncRequestRules.mutateAsync({
           requestId: saved.id,
           assertions: (activeTab.assertions || []).map(
@@ -261,11 +300,10 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
               enabled,
             })),
         });
-        markTabSaved(targetTabId, saved);
         setJustSaved(true);
-        setTimeout(() => setJustSaved(false), 1400);
+        scheduleTimeout(() => setJustSaved(false), 1400);
       } catch (err) {
-        setTabErrors((prev) => ({ ...prev, [targetTabId]: extractApiError(err) }));
+        setSaveErrors((prev) => ({ ...prev, [targetTabId]: extractApiError(err) }));
       }
     } else {
       setSaveModalOpen(true);
@@ -279,7 +317,10 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
     folderId: string | null;
   }) {
     const targetTabId = activeTab.id;
+    setSaveErrors((prev) => ({ ...prev, [targetTabId]: null }));
     const saved = await createSavedRequest.mutateAsync(buildSavePayload(target));
+    // Mark saved immediately so any rule-sync retry updates instead of duplicating the request
+    markTabSaved(targetTabId, saved);
     if ((activeTab.assertions?.length ?? 0) > 0 || (activeTab.extractors?.length ?? 0) > 0) {
       await syncRequestRules.mutateAsync({
         requestId: saved.id,
@@ -303,9 +344,8 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
           })),
       });
     }
-    markTabSaved(targetTabId, saved);
     setJustSaved(true);
-    setTimeout(() => setJustSaved(false), 1400);
+    scheduleTimeout(() => setJustSaved(false), 1400);
   }
 
   const quickSaveRef = useRef(handleQuickSave);
@@ -327,13 +367,13 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
     const ok = await copyToClipboard(cmd);
     if (ok) {
       setCopiedCurl(true);
-      setTimeout(() => setCopiedCurl(false), 1600);
+      scheduleTimeout(() => setCopiedCurl(false), 1600);
     }
   }
 
   function handleBeautifyJson() {
     const { formatted, valid } = tryFormatJson(activeTab.bodyRaw);
-    if (valid) {
+    if (valid && formatted !== activeTab.bodyRaw) {
       updateActiveTab({ bodyRaw: formatted });
     }
   }
@@ -438,7 +478,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
 
         <button
           type="submit"
-          disabled={executeMutation.isPending || !workspaceId}
+          disabled={isActiveTabPending || !workspaceId}
           className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
         >
           {isActiveTabPending ? (
@@ -452,7 +492,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
         <button
           type="button"
           onClick={handleQuickSave}
-          disabled={!workspaceId || createSavedRequest.isPending || updateSavedRequest.isPending}
+          disabled={!workspaceId || isSaving}
           title={activeTab.savedRequestId ? "Save request (Ctrl+S)" : "Save to collection (Ctrl+S)"}
           className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-200 hover:border-amber-500/50 hover:bg-slate-800 disabled:opacity-50"
         >
@@ -494,6 +534,20 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
           )}
         </button>
       </form>
+
+      {activeSaveError && (
+        <div className="flex items-center justify-between gap-2 border-b border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-200">
+          <span>Save failed: {activeSaveError}</span>
+          <button
+            type="button"
+            onClick={() => setSaveErrors((prev) => ({ ...prev, [activeTab.id]: null }))}
+            aria-label="Dismiss save error"
+            className="rounded p-0.5 text-rose-300 hover:bg-rose-500/20"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Resizable Split Pane: Request Editor + Response Viewer */}
       <div
@@ -566,10 +620,25 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
 
             {editorTab === "auth" && (
               <AuthPanel
+                key={activeTab.id}
+                tabId={activeTab.id}
+                workspaceId={workspaceId}
+                savedRequestId={activeTab.savedRequestId ?? null}
+                collectionId={activeTab.collectionId ?? null}
+                activeEnvironmentId={activeEnvironmentId}
                 authType={activeTab.authType}
                 authConfig={activeTab.authConfig}
                 onChangeType={(authType) => updateActiveTab({ authType })}
                 onChangeConfig={(authConfig) => updateActiveTab({ authConfig })}
+                onPatchTabAuthConfig={(targetTabId, patch) => {
+                  const target = useRequestStore.getState().tabs.find((t) => t.id === targetTabId)
+                    ?? Object.values(useRequestStore.getState().tabsByWorkspace)
+                      .flat()
+                      .find((t) => t.id === targetTabId);
+                  if (target) {
+                    updateTab(targetTabId, { authConfig: { ...target.authConfig, ...patch } });
+                  }
+                }}
               />
             )}
 
@@ -813,20 +882,37 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
               headersMap[h.key.trim()] = h.value;
             }
           }
+          let serializedRequestBody = "";
+          if (activeTab.bodyType === "json" || activeTab.bodyType === "raw") {
+            serializedRequestBody = activeTab.bodyRaw;
+          } else if (activeTab.bodyType === "urlencoded") {
+            const usp = new URLSearchParams();
+            for (const row of activeTab.bodyForm) {
+              if (row.enabled && row.key.trim()) {
+                usp.append(row.key.trim(), row.value);
+              }
+            }
+            serializedRequestBody = usp.toString();
+          } else if (activeTab.bodyType === "form_data") {
+            const enabledForm = activeTab.bodyForm
+              .filter((row) => row.enabled && row.key.trim())
+              .map(({ key, value }) => ({ key: key.trim(), value }));
+            serializedRequestBody = enabledForm.length > 0 ? JSON.stringify(enabledForm, null, 2) : "";
+          }
           await createExample.mutateAsync({
             request: activeTab.savedRequestId,
             name,
-            request_method: activeTab.method,
+            request_method: activeTab.response.method || activeTab.method,
             request_url:
               activeTab.response.final_url || activeTab.response.url || activeTab.url,
             request_headers: headersMap,
-            request_body: activeTab.bodyRaw,
+            request_body: serializedRequestBody,
             response_status: activeTab.response.status_code ?? 200,
             response_headers: activeTab.response.response_headers ?? {},
             response_body: activeTab.response.response_body ?? "",
           });
           setJustSavedExample(true);
-          setTimeout(() => setJustSavedExample(false), 1800);
+          scheduleTimeout(() => setJustSavedExample(false), 1800);
         }}
       />
     </div>

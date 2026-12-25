@@ -62,11 +62,17 @@ export function SaveRequestModal({
     setError(null);
     setName(initialName);
     setDescription(initialDescription);
-    const defaultCol = initialCollectionId || collections[0]?.id || "";
-    setCollectionId(defaultCol);
+    setCollectionId(initialCollectionId || collections[0]?.id || "");
     setFolderId(initialFolderId || "");
     setNewCollectionName("");
-  }, [open, initialName, initialDescription, initialCollectionId, initialFolderId, collections]);
+    // Only reset form state when the modal opens (not when inline quick-create refetches collections)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || collectionId || collections.length === 0) return;
+    setCollectionId(collections[0].id);
+  }, [open, collectionId, collections]);
 
   const folderOptions = useMemo(() => {
     const col = collections.find((c) => c.id === collectionId);

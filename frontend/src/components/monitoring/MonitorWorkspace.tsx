@@ -100,27 +100,41 @@ export function MonitorWorkspace({
   const chartData = useMemo(() => {
     return [...checks]
       .reverse()
-      .map((c) => ({
-        time: new Date(c.checked_at).toLocaleTimeString([], {
-          hour: "2-digit",
-          minute: "2-digit",
-        }),
-        ms: c.response_time_ms,
-        status: c.status_code ?? 0,
-        isUp: c.is_up,
-      }));
-  }, [checks]);
+      .map((c) => {
+        const dt = new Date(c.checked_at);
+        const timeLabel =
+          hours > 24
+            ? dt.toLocaleDateString([], { month: "short", day: "numeric" }) +
+              " " +
+              dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+            : dt.toLocaleTimeString([], {
+                hour: "2-digit",
+                minute: "2-digit",
+                second: "2-digit",
+              });
+        return {
+          time: timeLabel,
+          ms: c.response_time_ms,
+          status: c.status_code ?? 0,
+          isUp: c.is_up,
+        };
+      });
+  }, [checks, hours]);
 
   async function handleSave() {
     setError(null);
+    const cleanName = name.trim() || monitor.name;
+    const safeThreshold = Math.min(20, Math.max(1, Number.isFinite(failureThreshold) ? Math.round(failureThreshold) : 1));
+    setName(cleanName);
+    setFailureThreshold(safeThreshold);
     try {
       await updateMonitor.mutateAsync({
         id: monitor.id,
         payload: {
-          name: name.trim() || monitor.name,
+          name: cleanName,
           environment: environmentId || null,
           interval_seconds: intervalSeconds,
-          failure_threshold: failureThreshold,
+          failure_threshold: safeThreshold,
           latency_threshold_ms: latencyThreshold ? Number(latencyThreshold) : null,
           is_active: isActive,
         },
@@ -410,6 +424,7 @@ export function MonitorWorkspace({
                     stroke="#38bdf8"
                     fill="url(#monLatencyGrad)"
                     strokeWidth={2}
+                    dot={chartData.length <= 2 ? { r: 3 } : false}
                   />
                 </AreaChart>
               </ResponsiveContainer>
@@ -429,7 +444,12 @@ export function MonitorWorkspace({
               {unreadAlerts > 0 && (
                 <button
                   type="button"
-                  onClick={() => ackAll.mutate(workspaceId)}
+                  onClick={() =>
+                    ackAll.mutate(
+                      { workspaceId, monitorId: monitor.id },
+                      { onError: (err) => setError(extractApiError(err)) }
+                    )
+                  }
                   className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] text-amber-300 hover:bg-slate-800"
                 >
                   <CheckCheck className="h-3.5 w-3.5" />
