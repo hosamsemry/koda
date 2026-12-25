@@ -40,8 +40,22 @@ import type {
   FolderTreeNode,
   SavedRequestSummary,
 } from "../../types/collections";
+import type { HttpMethod } from "../../types/execution";
+import { ConfirmModal, TextInputModal } from "../common/Dialogs";
 import { VariableTableModal } from "../environments/VariableTableModal";
 import { ImportCollectionModal } from "./ImportCollectionModal";
+
+type CollectionDialogState =
+  | { kind: "new-request"; collectionId: string; folderId: string | null; parentName: string }
+  | { kind: "new-folder"; collectionId: string; parentId: string | null; parentName: string }
+  | { kind: "rename-collection"; col: CollectionTreeNode }
+  | { kind: "rename-folder"; folder: FolderTreeNode }
+  | null;
+
+type ConfirmDeleteState =
+  | { kind: "collection"; id: string; name: string }
+  | { kind: "folder"; id: string; name: string }
+  | null;
 
 interface CollectionsPanelProps {
   workspaceId: string | null;
@@ -86,6 +100,8 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
     collectionId: string;
   } | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<CollectionDialogState>(null);
+  const [confirmDelete, setConfirmDelete] = useState<ConfirmDeleteState>(null);
 
   function toggleExpand(id: string) {
     setExpanded((prev) => ({ ...prev, [id]: !(prev[id] ?? true) }));
@@ -120,33 +136,27 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
     }
   }
 
-  async function handleAddFolder(collectionId: string, parentId: string | null) {
-    const name = window.prompt("New folder name:");
-    if (!name?.trim()) return;
+  async function handleDialogSubmit(value: string, method?: HttpMethod) {
+    if (!dialog) return;
     setPanelError(null);
-    try {
-      await createFolder.mutateAsync({
-        collection: collectionId,
-        parent: parentId,
-        name: name.trim(),
-      });
-      setExpanded((prev) => ({ ...prev, [parentId ?? collectionId]: true }));
-    } catch (err) {
-      setPanelError(extractApiError(err));
-    }
-  }
 
-  async function handleAddRequest(collectionId: string, folderId: string | null) {
-    const name = window.prompt("New request name:", "New Request");
-    if (!name?.trim()) return;
-    setPanelError(null);
-    try {
+    if (dialog.kind === "new-folder") {
+      await createFolder.mutateAsync({
+        collection: dialog.collectionId,
+        parent: dialog.parentId,
+        name: value,
+      });
+      setExpanded((prev) => ({ ...prev, [dialog.parentId ?? dialog.collectionId]: true }));
+      return;
+    }
+
+    if (dialog.kind === "new-request") {
       const created = await createSavedRequest.mutateAsync({
-        collection: collectionId,
-        folder: folderId,
-        name: name.trim(),
+        collection: dialog.collectionId,
+        folder: dialog.folderId,
+        name: value,
         description: "",
-        method: "GET",
+        method: method ?? "GET",
         url: "",
         query_params: [],
         headers: [],
@@ -160,30 +170,22 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
         follow_redirects: true,
         verify_ssl: true,
       });
-      setExpanded((prev) => ({ ...prev, [folderId ?? collectionId]: true }));
+      setExpanded((prev) => ({ ...prev, [dialog.folderId ?? dialog.collectionId]: true }));
       openSavedRequest(created);
-    } catch (err) {
-      setPanelError(extractApiError(err));
+      return;
     }
-  }
 
-  async function handleRenameCollection(col: CollectionTreeNode) {
-    const name = window.prompt("Rename collection:", col.name);
-    if (!name?.trim() || name.trim() === col.name) return;
-    try {
-      await updateCollection.mutateAsync({ id: col.id, payload: { name: name.trim() } });
-    } catch (err) {
-      setPanelError(extractApiError(err));
+    if (dialog.kind === "rename-collection") {
+      if (value !== dialog.col.name) {
+        await updateCollection.mutateAsync({ id: dialog.col.id, payload: { name: value } });
+      }
+      return;
     }
-  }
 
-  async function handleRenameFolder(fld: FolderTreeNode) {
-    const name = window.prompt("Rename folder:", fld.name);
-    if (!name?.trim() || name.trim() === fld.name) return;
-    try {
-      await updateFolder.mutateAsync({ id: fld.id, payload: { name: name.trim() } });
-    } catch (err) {
-      setPanelError(extractApiError(err));
+    if (dialog.kind === "rename-folder") {
+      if (value !== dialog.folder.name) {
+        await updateFolder.mutateAsync({ id: dialog.folder.id, payload: { name: value } });
+      }
     }
   }
 
@@ -378,7 +380,14 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
           <div className="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100">
             <button
               type="button"
-              onClick={() => handleAddRequest(folder.collection, folder.id)}
+              onClick={() =>
+                setDialog({
+                  kind: "new-request",
+                  collectionId: folder.collection,
+                  folderId: folder.id,
+                  parentName: folder.name,
+                })
+              }
               title="Add request in folder"
               className="rounded p-0.5 text-slate-500 hover:bg-slate-700 hover:text-slate-200"
             >
@@ -386,7 +395,14 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
             </button>
             <button
               type="button"
-              onClick={() => handleAddFolder(folder.collection, folder.id)}
+              onClick={() =>
+                setDialog({
+                  kind: "new-folder",
+                  collectionId: folder.collection,
+                  parentId: folder.id,
+                  parentName: folder.name,
+                })
+              }
               title="Add subfolder"
               className="rounded p-0.5 text-slate-500 hover:bg-slate-700 hover:text-slate-200"
             >
@@ -394,7 +410,7 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
             </button>
             <button
               type="button"
-              onClick={() => handleRenameFolder(folder)}
+              onClick={() => setDialog({ kind: "rename-folder", folder })}
               title="Rename folder"
               className="rounded p-0.5 text-slate-500 hover:bg-slate-700 hover:text-slate-200"
             >
@@ -402,13 +418,9 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
             </button>
             <button
               type="button"
-              onClick={() => {
-                if (window.confirm(`Delete folder "${folder.name}" and its contents?`)) {
-                  deleteFolder.mutate(folder.id, {
-                    onSuccess: () => unlinkDeletedFolder(folder.id),
-                  });
-                }
-              }}
+              onClick={() =>
+                setConfirmDelete({ kind: "folder", id: folder.id, name: folder.name })
+              }
               title="Delete folder"
               className="rounded p-0.5 text-slate-500 hover:bg-slate-700 hover:text-rose-400"
             >
@@ -526,7 +538,14 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
                   <div className="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100">
                     <button
                       type="button"
-                      onClick={() => handleAddRequest(col.id, null)}
+                      onClick={() =>
+                        setDialog({
+                          kind: "new-request",
+                          collectionId: col.id,
+                          folderId: null,
+                          parentName: col.name,
+                        })
+                      }
                       title="Add request"
                       className="rounded p-0.5 text-slate-500 hover:bg-slate-700 hover:text-slate-200"
                     >
@@ -534,7 +553,14 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleAddFolder(col.id, null)}
+                      onClick={() =>
+                        setDialog({
+                          kind: "new-folder",
+                          collectionId: col.id,
+                          parentId: null,
+                          parentName: col.name,
+                        })
+                      }
                       title="Add folder"
                       className="rounded p-0.5 text-slate-500 hover:bg-slate-700 hover:text-slate-200"
                     >
@@ -560,7 +586,7 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleRenameCollection(col)}
+                      onClick={() => setDialog({ kind: "rename-collection", col })}
                       title="Rename collection"
                       className="rounded p-0.5 text-slate-500 hover:bg-slate-700 hover:text-slate-200"
                     >
@@ -568,17 +594,9 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        if (
-                          window.confirm(
-                            `Delete collection "${col.name}" and all its folders/requests?`
-                          )
-                        ) {
-                          deleteCollection.mutate(col.id, {
-                            onSuccess: () => unlinkDeletedCollection(col.id),
-                          });
-                        }
-                      }}
+                      onClick={() =>
+                        setConfirmDelete({ kind: "collection", id: col.id, name: col.name })
+                      }
                       title="Delete collection"
                       className="rounded p-0.5 text-slate-500 hover:bg-slate-700 hover:text-rose-400"
                     >
@@ -620,6 +638,78 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
         scope="collection"
         collectionId={varsTarget?.id ?? null}
         onClose={() => setVarsTarget(null)}
+      />
+
+      <TextInputModal
+        open={Boolean(dialog)}
+        title={
+          dialog?.kind === "new-request"
+            ? "New Request"
+            : dialog?.kind === "new-folder"
+              ? "New Folder"
+              : dialog?.kind === "rename-collection"
+                ? "Rename Collection"
+                : "Rename Folder"
+        }
+        subtitle={
+          dialog?.kind === "new-request" || dialog?.kind === "new-folder"
+            ? `Inside ${dialog.parentName}`
+            : undefined
+        }
+        label={
+          dialog?.kind === "new-request"
+            ? "Request Name"
+            : dialog?.kind === "new-folder" || dialog?.kind === "rename-folder"
+              ? "Folder Name"
+              : "Collection Name"
+        }
+        placeholder={
+          dialog?.kind === "new-request"
+            ? "e.g. Get User Profile"
+            : dialog?.kind === "new-folder"
+              ? "e.g. Authentication"
+              : "Enter name..."
+        }
+        initialValue={
+          dialog?.kind === "rename-collection"
+            ? dialog.col.name
+            : dialog?.kind === "rename-folder"
+              ? dialog.folder.name
+              : ""
+        }
+        confirmLabel={
+          dialog?.kind === "new-request"
+            ? "Create Request"
+            : dialog?.kind === "new-folder"
+              ? "Create Folder"
+              : "Rename"
+        }
+        showMethodPicker={dialog?.kind === "new-request"}
+        onClose={() => setDialog(null)}
+        onSubmit={handleDialogSubmit}
+      />
+
+      <ConfirmModal
+        open={Boolean(confirmDelete)}
+        title={
+          confirmDelete?.kind === "collection" ? "Delete Collection" : "Delete Folder"
+        }
+        message={
+          confirmDelete?.kind === "collection"
+            ? `Delete collection "${confirmDelete.name}" and all of its folders and requests?`
+            : `Delete folder "${confirmDelete?.name ?? ""}" and all nested items?`
+        }
+        onClose={() => setConfirmDelete(null)}
+        onConfirm={async () => {
+          if (!confirmDelete) return;
+          if (confirmDelete.kind === "collection") {
+            await deleteCollection.mutateAsync(confirmDelete.id);
+            unlinkDeletedCollection(confirmDelete.id);
+          } else {
+            await deleteFolder.mutateAsync(confirmDelete.id);
+            unlinkDeletedFolder(confirmDelete.id);
+          }
+        }}
       />
     </div>
   );

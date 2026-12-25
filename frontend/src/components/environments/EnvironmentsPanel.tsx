@@ -18,6 +18,7 @@ import {
 } from "../../hooks/useEnvironments";
 import { extractApiError } from "../../lib/api";
 import type { Environment } from "../../types/collections";
+import { ConfirmModal } from "../common/Dialogs";
 import { VariableTableModal } from "./VariableTableModal";
 
 interface EnvironmentsPanelProps {
@@ -35,6 +36,7 @@ export function EnvironmentsPanel({ workspaceId }: EnvironmentsPanelProps) {
   const [creating, setCreating] = useState(false);
   const [globalsOpen, setGlobalsOpen] = useState(false);
   const [editingEnv, setEditingEnv] = useState<Environment | null>(null);
+  const [confirmDeleteEnv, setConfirmDeleteEnv] = useState<Environment | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   async function handleCreate() {
@@ -181,11 +183,7 @@ export function EnvironmentsPanel({ workspaceId }: EnvironmentsPanelProps) {
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (window.confirm(`Delete environment "${env.name}"?`)) {
-                      deleteEnv.mutate(env.id);
-                    }
-                  }}
+                  onClick={() => setConfirmDeleteEnv(env)}
                   title="Delete environment"
                   className="rounded p-1 text-slate-500 opacity-0 hover:bg-slate-700 hover:text-rose-400 group-hover:opacity-100"
                 >
@@ -214,6 +212,18 @@ export function EnvironmentsPanel({ workspaceId }: EnvironmentsPanelProps) {
         scope="environment"
         environmentId={editingEnv?.id ?? null}
         onClose={() => setEditingEnv(null)}
+      />
+
+      <ConfirmModal
+        open={Boolean(confirmDeleteEnv)}
+        title="Delete Environment"
+        message={`Delete "${confirmDeleteEnv?.name ?? ""}" and all of its variables?`}
+        onClose={() => setConfirmDeleteEnv(null)}
+        onConfirm={async () => {
+          if (confirmDeleteEnv) {
+            await deleteEnv.mutateAsync(confirmDeleteEnv.id);
+          }
+        }}
       />
     </div>
   );
