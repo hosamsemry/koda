@@ -38,6 +38,20 @@ class RequestHistory(TimeStampedModel):
         on_delete=models.CASCADE,
         related_name="request_history",
     )
+    api_request = models.ForeignKey(
+        "collections.ApiRequest",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="history_entries",
+    )
+    environment = models.ForeignKey(
+        "environments.Environment",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="history_entries",
+    )
     method = models.CharField(max_length=10, choices=HttpMethod.choices, db_index=True)
     url = models.TextField()
     query_params = models.JSONField(default=list, blank=True)

@@ -1,5 +1,7 @@
 from rest_framework import serializers
 
+from apps.collections.models import ApiRequest, Collection
+from apps.environments.models import Environment
 from apps.execution.models import AuthType, BodyType, HttpMethod, RequestHistory
 from apps.workspaces.models import Workspace
 
@@ -14,6 +16,24 @@ class ExecuteRequestSerializer(serializers.Serializer):
     workspace_id = serializers.PrimaryKeyRelatedField(
         queryset=Workspace.objects.all(),
         source="workspace",
+    )
+    request_id = serializers.PrimaryKeyRelatedField(
+        queryset=ApiRequest.objects.select_related("collection").all(),
+        source="api_request",
+        required=False,
+        allow_null=True,
+    )
+    collection_id = serializers.PrimaryKeyRelatedField(
+        queryset=Collection.objects.all(),
+        source="collection",
+        required=False,
+        allow_null=True,
+    )
+    environment_id = serializers.PrimaryKeyRelatedField(
+        queryset=Environment.objects.all(),
+        source="environment",
+        required=False,
+        allow_null=True,
     )
     method = serializers.ChoiceField(choices=HttpMethod.choices, default=HttpMethod.GET)
     url = serializers.CharField(max_length=4096)

@@ -13,6 +13,8 @@ import httpx
 from django.conf import settings
 from rest_framework import status
 
+from apps.collections.models import ApiRequest, Collection
+from apps.collections.services.auth_crypto import resolve_execution_auth_config
 from apps.core.exceptions import DomainError
 from apps.core.services.crypto import (
     REDACTED_VALUE,
@@ -20,6 +22,8 @@ from apps.core.services.crypto import (
     redact_mapping,
     redact_secrets_in_text,
 )
+from apps.environments.models import Environment
+from apps.environments.services.resolver import VariableResolverService
 from apps.execution.models import AuthType, BodyType, HttpMethod, RequestHistory
 from apps.execution.services.auth import AuthInjectorService
 from apps.execution.services.url_guard import UrlSafetyService
@@ -55,6 +59,10 @@ class ExecutionRequest:
     follow_redirects: bool = True
     verify_ssl: bool = True
     save_history: bool = True
+    api_request: ApiRequest | None = None
+    collection: Collection | None = None
+    environment: Environment | None = None
+    runtime_variables: dict[str, tuple[str, bool]] | None = None
 
 
 @dataclass
@@ -76,6 +84,8 @@ class ExecutionResponse:
     redirect_count: int
     is_error: bool
     error_message: str
+    resolved_variables_count: int = 0
+    unresolved_variables: list[str] = field(default_factory=list)
 
 
 class RequestExecutionService:
@@ -95,29 +105,73 @@ class RequestExecutionService:
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
 
-        prepared_url = UrlSafetyService.validate_and_prepare(req.url)
+        # Validate workspace ownership for optional linked entities
+        effective_collection = req.collection
+        if req.api_request is not None:
+            if req.api_request.collection.workspace_id != req.workspace.id:
+                raise DomainError(
+                    "Saved request does not belong to this workspace.",
+                    code="cross_workspace_access",
+                )
+            effective_collection = req.api_request.collection
+        if (
+            effective_collection is not None
+            and effective_collection.workspace_id != req.workspace.id
+        ):
+            raise DomainError(
+                "Collection does not belong to this workspace.",
+                code="cross_workspace_access",
+            )
+        if req.environment is not None and req.environment.workspace_id != req.workspace.id:
+            raise DomainError(
+                "Environment does not belong to this workspace.",
+                code="cross_workspace_access",
+            )
+
+        # Resolve {{variables}} across Global -> Collection -> Environment -> Runtime
+        var_ctx = VariableResolverService.build_context(
+            workspace_id=str(req.workspace.id),
+            collection_id=str(effective_collection.id) if effective_collection else None,
+            environment_id=str(req.environment.id) if req.environment else None,
+            runtime_overrides=req.runtime_variables,
+        )
+
+        resolved_url_input = VariableResolverService.resolve_text(req.url, var_ctx)
+        prepared_url = UrlSafetyService.validate_and_prepare(resolved_url_input)
 
         # Build headers from user-provided enabled items (case-insensitive dedupe, last wins)
         outgoing_headers: dict[str, str] = {}
         header_key_by_lower: dict[str, str] = {}
         for item in req.headers:
-            clean_key = item.key.strip()
+            clean_key = VariableResolverService.resolve_text(item.key.strip(), var_ctx)
             if item.enabled and clean_key:
+                clean_val = VariableResolverService.resolve_text(item.value, var_ctx)
                 lower = clean_key.lower()
                 if lower in header_key_by_lower:
                     del outgoing_headers[header_key_by_lower[lower]]
                 header_key_by_lower[lower] = clean_key
-                outgoing_headers[clean_key] = item.value
+                outgoing_headers[clean_key] = clean_val
 
         # Build query params from enabled items
         extra_params: list[tuple[str, str]] = [
-            (item.key.strip(), item.value)
+            (
+                VariableResolverService.resolve_text(item.key.strip(), var_ctx),
+                VariableResolverService.resolve_text(item.value, var_ctx),
+            )
             for item in req.query_params
             if item.enabled and item.key.strip()
         ]
 
+        # Decrypt stored masked auth placeholders for saved requests, then interpolate variables
+        merged_auth_config = resolve_execution_auth_config(
+            req.auth_config,
+            req.api_request.auth_config_encrypted if req.api_request else "",
+        )
+        resolved_auth_config = VariableResolverService.resolve_dict(merged_auth_config, var_ctx)
+
         # Apply auth injection
-        auth_result = AuthInjectorService.build_auth(req.auth_type, req.auth_config)
+        auth_result = AuthInjectorService.build_auth(req.auth_type, resolved_auth_config)
+        all_secrets = list(auth_result.secrets) + list(var_ctx.secret_values)
         # Respect explicit user-supplied auth headers (case-insensitive)
         existing_lower = {k.lower() for k in outgoing_headers}
         for auth_key, auth_val in auth_result.headers.items():
@@ -127,11 +181,21 @@ class RequestExecutionService:
 
         final_request_url = _merge_query_params(prepared_url, extra_params)
 
+        resolved_body_raw = VariableResolverService.resolve_text(req.body_raw, var_ctx)
+        resolved_body_form = [
+            KeyValueItem(
+                key=VariableResolverService.resolve_text(item.key, var_ctx),
+                value=VariableResolverService.resolve_text(item.value, var_ctx),
+                enabled=item.enabled,
+            )
+            for item in req.body_form
+        ]
+
         # Build body kwargs
         body_kwargs, body_snapshot = _build_request_body(
             body_type=req.body_type,
-            body_raw=req.body_raw,
-            body_form=req.body_form,
+            body_raw=resolved_body_raw,
+            body_form=resolved_body_form,
             raw_content_type=req.body_raw_content_type,
             headers=outgoing_headers,
         )
@@ -232,7 +296,7 @@ class RequestExecutionService:
                 resolved_url=final_request_url,
                 outgoing_headers=outgoing_headers,
                 body_snapshot=body_snapshot,
-                secrets=auth_result.secrets,
+                secrets=all_secrets,
                 status_code=status_code,
                 status_text=status_text,
                 response_headers=response_headers,
@@ -260,8 +324,8 @@ class RequestExecutionService:
         return ExecutionResponse(
             history_id=history_id,
             method=method,
-            url=redact_secrets_in_text(final_request_url, auth_result.secrets),
-            final_url=redact_secrets_in_text(final_url, auth_result.secrets),
+            url=redact_secrets_in_text(final_request_url, all_secrets),
+            final_url=redact_secrets_in_text(final_url, all_secrets),
             status_code=status_code,
             status_text=status_text,
             response_headers=response_headers,
@@ -275,6 +339,8 @@ class RequestExecutionService:
             redirect_count=redirect_count,
             is_error=is_error,
             error_message=error_message,
+            resolved_variables_count=var_ctx.resolved_count,
+            unresolved_variables=sorted(var_ctx.unresolved),
         )
 
 
@@ -418,6 +484,8 @@ def _persist_redacted_history(
 
     return RequestHistory.objects.create(
         workspace=req.workspace,
+        api_request=req.api_request,
+        environment=req.environment,
         method=req.method.upper(),
         url=redacted_url,
         query_params=redacted_params,
@@ -447,9 +515,7 @@ def _redact_url_query(url: str) -> str:
     return urlunparse(parsed._replace(query=urlencode(redacted, doseq=True)))
 
 
-def _redact_body_snapshot(
-    *, body_type: str, body_snapshot: str, secrets: list[str]
-) -> str:
+def _redact_body_snapshot(*, body_type: str, body_snapshot: str, secrets: list[str]) -> str:
     if not body_snapshot:
         return ""
 

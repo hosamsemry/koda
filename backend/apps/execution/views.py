@@ -36,6 +36,9 @@ class ExecuteRequestView(APIView):
 
         exec_req = ExecutionRequest(
             workspace=data["workspace"],
+            api_request=data.get("api_request"),
+            collection=data.get("collection"),
+            environment=data.get("environment"),
             method=data["method"],
             url=data["url"],
             query_params=[KeyValueItem(**item) for item in data.get("query_params", [])],

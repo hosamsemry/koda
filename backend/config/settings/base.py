@@ -40,6 +40,8 @@ INSTALLED_APPS = [
     "apps.core",
     "apps.workspaces",
     "apps.execution",
+    "apps.collections",
+    "apps.environments",
 ]
 
 MIDDLEWARE = [
