@@ -20,7 +20,14 @@ fi
 REQ_HASH="$(cat "$BACKEND_DIR/requirements.txt" "$BACKEND_DIR/requirements-dev.txt" | sha256sum | awk '{print $1}')"
 REQ_STAMP="$BACKEND_DIR/.venv/.deps.sha256"
 if [[ ! -f "$REQ_STAMP" ]] || [[ "$(cat "$REQ_STAMP")" != "$REQ_HASH" ]]; then
-  "$BACKEND_DIR/.venv/bin/pip" install -r "$BACKEND_DIR/requirements-dev.txt"
+  if [[ -x "$BACKEND_DIR/.venv/bin/pip" ]]; then
+    "$BACKEND_DIR/.venv/bin/pip" install -r "$BACKEND_DIR/requirements-dev.txt"
+  elif command -v uv >/dev/null 2>&1; then
+    uv pip install --python "$BACKEND_DIR/.venv/bin/python" -r "$BACKEND_DIR/requirements-dev.txt"
+  else
+    "$BACKEND_DIR/.venv/bin/python" -m ensurepip --upgrade
+    "$BACKEND_DIR/.venv/bin/pip" install -r "$BACKEND_DIR/requirements-dev.txt"
+  fi
   echo "$REQ_HASH" > "$REQ_STAMP"
 fi
 
