@@ -1,0 +1,4 @@
+-r ../backend/requirements.txt
+waitress==3.0.2
+tzdata>=2024.2
+pyinstaller==6.12.0

@@ -64,6 +64,18 @@ See [docs/architecture.md](docs/architecture.md) for the full system architectur
 
 ## Quick Start
 
+### Option A — Windows Standalone `Koda.exe` *(Zero Prerequisites)*
+
+Download **`Koda.exe`** from [GitHub Releases](https://github.com/hosamsemry/koda/releases) and double-click it — **no Python, no Node.js, no Docker, no PostgreSQL, and no Redis required**.
+
+- Bundles the Django API, React UI, Waitress server, SQLite (WAL), and built-in scheduler into one executable.
+- Stores persistent data and auto-generated encryption keys in `%LOCALAPPDATA%\Koda\` (optional `.env` overrides supported there too).
+- Opens in a frameless Edge / Chrome / Brave desktop window and shuts down cleanly when closed.
+
+---
+
+### Option B — One-Click Desktop Launcher from Source *(Windows / Linux / macOS)*
+
 Clone the repository:
 
 ```bash
@@ -71,14 +83,12 @@ git clone https://github.com/hosamsemry/koda.git
 cd koda
 ```
 
-### Option A — One-Click Desktop App *(Recommended — Zero Docker/DB Setup)*
-
 Opens Koda in a clean **frameless desktop window** (Chrome / Edge / Brave `--app` mode — no browser tabs or address bar), automatically sets up dependencies on first run, uses PostgreSQL / MySQL / SQL Server if running or falls back to local **SQLite**, and runs with or without Redis/Celery. Closing the Koda window shuts down the background processes cleanly.
 
 - **Windows:** Double-click **`Koda.bat`** *(optional: run `.\scripts\create-windows-shortcut.ps1` once to put a **Koda** shortcut with its icon on your Desktop).*
 - **Linux / macOS:** Run **`./Koda.sh`** *(optional on Linux: run `./scripts/install-desktop.sh` once to add **Koda** to your Applications menu and Dock).*
 
-### Option B — Terminal Dev Mode (Linux / macOS)
+### Option C — Terminal Dev Mode (Linux / macOS)
 
 ```bash
 cp .env.example .env
@@ -91,7 +101,7 @@ SKIP_DOCKER_INFRA=true ./scripts/dev.sh
 
 Open **http://localhost:5173** (API health check: `http://127.0.0.1:8000/api/v1/health/`).
 
-### Option C — Terminal Dev Mode (Windows)
+### Option D — Terminal Dev Mode (Windows)
 
 Runs Django, Celery (`--pool=threads`), Celery Beat, and Vite directly on Windows so requests to `localhost` and LAN IPs need zero container network translation.
 
@@ -107,7 +117,7 @@ cp .env.example .env
 
 > **Note:** Celery's default `prefork` pool is Unix-only; `scripts/dev.ps1` automatically configures `--pool=threads --concurrency=4`.
 
-### Option D — Full Docker Compose
+### Option E — Full Docker Compose
 
 ```bash
 cp .env.example .env
