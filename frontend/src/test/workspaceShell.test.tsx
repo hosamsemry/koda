@@ -106,5 +106,7 @@ describe("useAppStore", () => {
     expect(useAppStore.getState().splitRatio).toBe(0.18);
     store.setSplitRatio(0.95);
     expect(useAppStore.getState().splitRatio).toBe(0.82);
+    store.setSplitRatio(Number.NaN);
+    expect(useAppStore.getState().splitRatio).toBe(0.5);
   });
 });

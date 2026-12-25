@@ -69,15 +69,22 @@ export function RequestBuilder({ workspaceId }: RequestBuilderProps) {
   const [copiedCurl, setCopiedCurl] = useState(false);
   const splitContainerRef = useRef<HTMLDivElement>(null);
 
+  const safeSplitRatio = Number.isFinite(splitRatio)
+    ? Math.min(0.82, Math.max(0.18, splitRatio))
+    : DEFAULT_SPLIT_RATIO;
+
   const handleSplitResize = useCallback(
-    (deltaPx: number) => {
+    (_deltaPx: number, coords: { clientX: number; clientY: number }) => {
       const container = splitContainerRef.current;
       if (!container) return;
-      const totalSize =
-        splitDirection === "horizontal" ? container.clientWidth : container.clientHeight;
-      if (totalSize <= 0) return;
-      const current = useAppStore.getState().splitRatio;
-      setSplitRatio(current + deltaPx / totalSize);
+      const rect = container.getBoundingClientRect();
+      if (splitDirection === "horizontal") {
+        if (rect.width <= 0) return;
+        setSplitRatio((coords.clientX - rect.left) / rect.width);
+      } else {
+        if (rect.height <= 0) return;
+        setSplitRatio((coords.clientY - rect.top) / rect.height);
+      }
     },
     [splitDirection, setSplitRatio]
   );
@@ -293,15 +300,19 @@ export function RequestBuilder({ workspaceId }: RequestBuilderProps) {
       {/* Resizable Split Pane: Request Editor + Response Viewer */}
       <div
         ref={splitContainerRef}
-        className={`flex min-h-0 flex-1 overflow-hidden ${
-          splitDirection === "horizontal" ? "flex-row" : "flex-col"
-        }`}
+        style={
+          splitDirection === "horizontal"
+            ? {
+                gridTemplateColumns: `minmax(0, ${safeSplitRatio}fr) 8px minmax(0, ${1 - safeSplitRatio}fr)`,
+              }
+            : {
+                gridTemplateRows: `minmax(0, ${safeSplitRatio}fr) 8px minmax(0, ${1 - safeSplitRatio}fr)`,
+              }
+        }
+        className="grid min-h-0 flex-1 overflow-hidden"
       >
         {/* Request Configuration Pane */}
-        <div
-          style={{ flexBasis: `${(splitRatio * 100).toFixed(2)}%` }}
-          className="flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden"
-        >
+        <div className="flex min-h-0 min-w-0 flex-col overflow-hidden">
           <div className="flex items-center gap-1 overflow-x-auto border-b border-slate-800 bg-slate-900/40 px-3 py-1.5">
             {(
               [
@@ -529,7 +540,7 @@ export function RequestBuilder({ workspaceId }: RequestBuilderProps) {
         />
 
         {/* Response Viewer Pane */}
-        <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
+        <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden">
           <ResponsePane
             response={activeTab.response}
             isLoading={executeMutation.isPending}

@@ -34,9 +34,18 @@ export const useAppStore = create<AppState>()(
       setActiveNavSection: (section) => set({ activeNavSection: section }),
       toggleSidebar: () => set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed })),
       setSidebarWidth: (width) =>
-        set({ sidebarWidth: Math.min(540, Math.max(200, Math.round(width))) }),
+        set({
+          sidebarWidth: Number.isFinite(width)
+            ? Math.min(540, Math.max(200, Math.round(width)))
+            : DEFAULT_SIDEBAR_WIDTH,
+        }),
       setSplitDirection: (splitDirection) => set({ splitDirection }),
-      setSplitRatio: (ratio) => set({ splitRatio: Math.min(0.82, Math.max(0.18, ratio)) }),
+      setSplitRatio: (ratio) =>
+        set({
+          splitRatio: Number.isFinite(ratio)
+            ? Math.min(0.82, Math.max(0.18, ratio))
+            : DEFAULT_SPLIT_RATIO,
+        }),
     }),
     {
       name: "getman-ui-state",

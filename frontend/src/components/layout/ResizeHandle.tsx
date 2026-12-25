@@ -2,7 +2,7 @@ import { useCallback, useState, type PointerEvent as ReactPointerEvent } from "r
 
 interface ResizeHandleProps {
   orientation: "horizontal" | "vertical";
-  onResize: (deltaPx: number) => void;
+  onResize: (deltaPx: number, coords: { clientX: number; clientY: number }) => void;
   onReset?: () => void;
   ariaLabel: string;
 }
@@ -31,10 +31,8 @@ export function ResizeHandle({
       const handleMove = (moveEvent: PointerEvent) => {
         const currentPos = orientation === "vertical" ? moveEvent.clientX : moveEvent.clientY;
         const delta = currentPos - lastPos;
-        if (delta !== 0) {
-          lastPos = currentPos;
-          onResize(delta);
-        }
+        lastPos = currentPos;
+        onResize(delta, { clientX: moveEvent.clientX, clientY: moveEvent.clientY });
       };
 
       const handleUp = () => {
@@ -43,10 +41,12 @@ export function ResizeHandle({
         document.body.style.cursor = "";
         window.removeEventListener("pointermove", handleMove);
         window.removeEventListener("pointerup", handleUp);
+        window.removeEventListener("pointercancel", handleUp);
       };
 
       window.addEventListener("pointermove", handleMove);
       window.addEventListener("pointerup", handleUp);
+      window.addEventListener("pointercancel", handleUp);
     },
     [orientation, onResize]
   );
@@ -61,16 +61,16 @@ export function ResizeHandle({
       title="Drag to resize · Double-click to reset"
       onPointerDown={handlePointerDown}
       onDoubleClick={onReset}
-      className={`group relative z-10 flex shrink-0 items-center justify-center transition-colors ${
+      className={`group relative z-20 flex shrink-0 touch-none select-none items-center justify-center transition-colors ${
         isVertical
-          ? "w-1.5 cursor-col-resize bg-slate-900 hover:bg-amber-500/30"
-          : "h-1.5 cursor-row-resize bg-slate-900 hover:bg-amber-500/30"
-      } ${dragging ? "bg-amber-500/50" : ""}`}
+          ? "h-full w-2 cursor-col-resize border-x border-slate-800/80 bg-slate-900/90 hover:bg-amber-500/25"
+          : "h-2 w-full cursor-row-resize border-y border-slate-800/80 bg-slate-900/90 hover:bg-amber-500/25"
+      } ${dragging ? "bg-amber-500/40" : ""}`}
     >
       <div
         className={`rounded-full transition-colors ${
-          isVertical ? "h-8 w-0.5" : "h-0.5 w-10"
-        } ${dragging ? "bg-amber-400" : "bg-slate-700 group-hover:bg-amber-400"}`}
+          isVertical ? "h-8 w-0.5" : "h-0.5 w-12"
+        } ${dragging ? "bg-amber-400" : "bg-slate-600 group-hover:bg-amber-400"}`}
       />
     </div>
   );
