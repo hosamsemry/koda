@@ -43,6 +43,8 @@ INSTALLED_APPS = [
     "apps.collections",
     "apps.environments",
     "apps.testing",
+    "apps.monitoring",
+    "apps.analytics",
 ]
 
 MIDDLEWARE = [
