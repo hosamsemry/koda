@@ -47,5 +47,5 @@ trap cleanup INT TERM EXIT
 (cd "$BACKEND_DIR" && .venv/bin/celery -A config beat --loglevel=info) & PIDS+=($!)
 (cd "$FRONTEND_DIR" && npm run dev) & PIDS+=($!)
 
-echo "Getman running -> UI: http://127.0.0.1:5173 | API: http://127.0.0.1:8000/api/v1/health/"
+echo "Koda running -> UI: http://127.0.0.1:5173 | API: http://127.0.0.1:8000/api/v1/health/"
 wait -n "${PIDS[@]}"

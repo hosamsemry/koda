@@ -1,12 +1,12 @@
-# Getman System Architecture & Database Schema
+# Koda System Architecture & Database Schema
 
-This document describes the architecture, data model, security controls, and deployment topology of **Getman** — a local-first developer API management, automated testing, and monitoring platform.
+This document describes the architecture, data model, security controls, and deployment topology of **Koda** — a local-first developer API management, automated testing, and monitoring platform.
 
 ---
 
 ## 1. System Architecture & Component Diagram
 
-Getman separates HTTP transport, domain services, background execution, and UI state into clear layers. Business logic lives exclusively in service classes (`apps/*/services/`), keeping Django views and DRF serializers thin.
+Koda separates HTTP transport, domain services, background execution, and UI state into clear layers. Business logic lives exclusively in service classes (`apps/*/services/`), keeping Django views and DRF serializers thin.
 
 ```mermaid
 flowchart TB
@@ -261,7 +261,7 @@ erDiagram
 2. **Zero AI / Zero Server-Side User Code Execution:**
    - Assertions (`status_code`, `response_time`, `header`, `json_path`, `body_contains`, `body_regex`) and chained variable extractors (`json_path`, `header`, `regex`) are 100% declarative and evaluated by pure Python logic (`apps/testing/services/json_path.py` and `evaluator.py`). No `eval`, `exec`, or sandboxed JS runtime exists on the server.
 3. **Defense-in-Depth Secret Handling:**
-   - Secret environment/collection/global variables and saved auth credentials (`password`, `token`, `api_key`, `client_secret`) are encrypted at rest with **Fernet / MultiFernet** (`GETMAN_ENCRYPTION_KEY`, comma-separated keys for seamless rotation).
+   - Secret environment/collection/global variables and saved auth credentials (`password`, `token`, `api_key`, `client_secret`) are encrypted at rest with **Fernet / MultiFernet** (`KODA_ENCRYPTION_KEY` / legacy `GETMAN_ENCRYPTION_KEY`, comma-separated keys for seamless rotation).
    - API responses mask secrets as `••••••••`; history snapshots, request examples, Postman/OpenAPI/Markdown/HTML exports, and structured JSON logs automatically redact sensitive headers, query parameters, and body fields (`[REDACTED]`).
 4. **Configurable SSRF Protection (`BLOCK_PRIVATE_IPS`):**
    - Scheme allowlist (`http://`, `https://` only) is **always** enforced — `file://`, `ftp://`, `gopher://`, etc. are unconditionally rejected.

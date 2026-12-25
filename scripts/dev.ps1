@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Starts Getman natively on Windows (Django, Celery with --pool=threads, Celery Beat, and React Vite).
+    Starts Koda natively on Windows (Django, Celery with --pool=threads, Celery Beat, and React Vite).
 .PARAMETER SkipDockerInfra
     Pass -SkipDockerInfra if you are running PostgreSQL and Redis natively on Windows (e.g. Postgres + Memurai).
 #>
@@ -117,13 +117,13 @@ if ((-not (Test-Path -LiteralPath $NodeModulesDir)) -or ($CurrentLockHash -ne $S
 $qPython = Quote-PsSingle $VenvPython
 $qCelery = Quote-PsSingle $VenvCelery
 
-Write-Host "Launching Getman services in separate terminals..." -ForegroundColor Green
+Write-Host "Launching Koda services in separate terminals..." -ForegroundColor Green
 Start-Process powershell -WorkingDirectory $BackendDir -ArgumentList "-NoExit", "-Command", "& $qPython manage.py runserver 127.0.0.1:8000"
 Start-Process powershell -WorkingDirectory $BackendDir -ArgumentList "-NoExit", "-Command", "& $qCelery -A config worker --pool=threads --concurrency=4 --loglevel=info"
 Start-Process powershell -WorkingDirectory $BackendDir -ArgumentList "-NoExit", "-Command", "& $qCelery -A config beat --loglevel=info"
 Start-Process powershell -WorkingDirectory $FrontendDir -ArgumentList "-NoExit", "-Command", "npm run dev"
 
 Write-Host ""
-Write-Host "Getman is starting!" -ForegroundColor Green
+Write-Host "Koda is starting!" -ForegroundColor Green
 Write-Host "  UI:  http://127.0.0.1:5173"
 Write-Host "  API: http://127.0.0.1:8000/api/v1/health/"
