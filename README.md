@@ -79,5 +79,5 @@ npm run build
 - [x] **Phase 2:** HTTP Request Execution Engine, Auth Tabs, Request History & Split-Pane Request Builder UI.
 - [x] **Phase 3:** Collections, Nested Folders, Scoped Environments & Postman v2.1 Import/Export.
 - [x] **Phase 4:** Automated Test Suites, Declarative Assertions, Chained Extractors & Scheduled Runs.
-- [ ] **Phase 5:** API Monitoring, In-App Alerts & Analytics Dashboard.
+- [x] **Phase 5:** API Monitoring, In-App Alerts & Analytics Dashboard.
 - [ ] **Phase 6:** Auto-Generated API Docs, OpenAPI 3.x Import/Export & Hardening.
