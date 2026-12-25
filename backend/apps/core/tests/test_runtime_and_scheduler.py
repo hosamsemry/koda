@@ -71,3 +71,39 @@ def test_cron_matches_standard_expressions():
     assert cron_matches("0 14 * * *", sunday_14_30) is False
     assert cron_matches("30 14 * * 1-5", sunday_14_30) is False
     assert cron_matches("invalid", sunday_14_30) is False
+
+
+def test_serve_spa_asset_serves_files_and_blocks_traversal(settings, tmp_path: Path):
+    import pytest
+    from django.http import Http404
+    from django.test import RequestFactory
+
+    from apps.core.views import serve_spa_asset
+
+    (tmp_path / "index.html").write_text("<title>Koda</title>", encoding="utf-8")
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "app.js").write_text("console.log('koda');", encoding="utf-8")
+    outside = tmp_path.parent / "secret.txt"
+    outside.write_text("top-secret", encoding="utf-8")
+
+    settings.KODA_FRONTEND_DIST_DIR = str(tmp_path)
+    rf = RequestFactory()
+
+    res_index = serve_spa_asset(rf.get("/"), "")
+    assert res_index.status_code == 200
+    assert b"<title>Koda</title>" in b"".join(res_index.streaming_content)
+
+    res_js = serve_spa_asset(rf.get("/assets/app.js"), "assets/app.js")
+    assert res_js.status_code == 200
+    assert "javascript" in res_js["Content-Type"]
+
+    # SPA client-side route falls back to index.html
+    res_spa = serve_spa_asset(rf.get("/workspaces/123"), "workspaces/123")
+    assert res_spa.status_code == 200
+    assert b"<title>Koda</title>" in b"".join(res_spa.streaming_content)
+
+    # Path traversal blocked
+    with pytest.raises(Http404):
+        serve_spa_asset(rf.get("/../secret.txt"), "../secret.txt")
+

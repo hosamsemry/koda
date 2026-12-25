@@ -83,6 +83,8 @@ def _should_start_scheduler() -> bool:
         return False
     if "pytest" in sys.modules:
         return False
+    if os.environ.get("KODA_FORCE_SCHEDULER", "").lower() in {"1", "true", "yes"}:
+        return True
 
     argv = sys.argv
     joined = " ".join(argv).lower()

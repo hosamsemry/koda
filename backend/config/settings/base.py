@@ -181,6 +181,7 @@ USE_TZ = True
 
 STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
+KODA_FRONTEND_DIST_DIR = os.getenv("KODA_FRONTEND_DIST_DIR", "").strip()
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 

@@ -1,17 +1,52 @@
 from __future__ import annotations
 
 import logging
+import mimetypes
+from pathlib import Path
 from typing import Any
 
 from django.conf import settings
 from django.core.cache import cache
 from django.db import connection
+from django.http import FileResponse, Http404, HttpRequest, HttpResponse
 from rest_framework import status
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 logger = logging.getLogger(__name__)
+
+# Ensure modern web MIME types are registered (Windows registry can lack .js/.svg/.webmanifest)
+mimetypes.add_type("application/javascript", ".js")
+mimetypes.add_type("text/css", ".css")
+mimetypes.add_type("image/svg+xml", ".svg")
+mimetypes.add_type("application/manifest+json", ".webmanifest")
+
+
+def serve_spa_asset(request: HttpRequest, asset_path: str = "") -> HttpResponse:
+    """Serve pre-built React SPA assets when running in standalone desktop (.exe) mode."""
+    dist_raw = getattr(settings, "KODA_FRONTEND_DIST_DIR", "")
+    if not dist_raw:
+        raise Http404("Frontend bundle not configured.")
+
+    dist_root = Path(dist_raw).resolve()
+    if asset_path:
+        candidate = (dist_root / asset_path).resolve()
+        try:
+            candidate.relative_to(dist_root)
+        except ValueError as exc:
+            raise Http404("Invalid asset path.") from exc
+        if candidate.is_file():
+            content_type, _ = mimetypes.guess_type(str(candidate))
+            return FileResponse(
+                candidate.open("rb"),
+                content_type=content_type or "application/octet-stream",
+            )
+
+    index_file = dist_root / "index.html"
+    if not index_file.is_file():
+        raise Http404("Frontend index.html not found.")
+    return FileResponse(index_file.open("rb"), content_type="text/html; charset=utf-8")
 
 
 class HealthCheckView(APIView):
