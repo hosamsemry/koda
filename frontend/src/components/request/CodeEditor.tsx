@@ -34,6 +34,7 @@ export function CodeEditor({
       <CodeMirror
         value={value}
         height={height}
+        className="h-full"
         theme={oneDark}
         extensions={extensions}
         editable={!readOnly}

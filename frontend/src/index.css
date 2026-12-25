@@ -13,3 +13,12 @@
     scrollbar-color: rgb(51 65 85) transparent;
   }
 }
+
+.cm-theme,
+.cm-editor {
+  height: 100%;
+}
+
+.cm-scroller {
+  overflow: auto !important;
+}
