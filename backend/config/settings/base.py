@@ -1,8 +1,9 @@
-"""Base Django settings for Getman."""
+"""Base Django settings for Koda."""
 import os
 from pathlib import Path
 
 from config.env import load_project_env
+from config.runtime import resolve_database_config, resolve_redis_availability
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 REPO_ROOT = BASE_DIR.parent
@@ -76,36 +77,51 @@ TEMPLATES = [
     }
 ]
 
+KODA_DATABASE_ENGINE, _DEFAULT_DB_CONFIG = resolve_database_config(BASE_DIR)
+
 DATABASES = {
-    "default": {
-        "ENGINE": "django.db.backends.postgresql",
-        "NAME": os.getenv("POSTGRES_DB", "getman"),
-        "USER": os.getenv("POSTGRES_USER", "getman"),
-        "PASSWORD": os.getenv("POSTGRES_PASSWORD", "getman_dev_password"),
-        "HOST": os.getenv("POSTGRES_HOST", "127.0.0.1"),
-        "PORT": os.getenv("POSTGRES_PORT", "5432"),
-        "CONN_MAX_AGE": int(os.getenv("POSTGRES_CONN_MAX_AGE", "60")),
-        "CONN_HEALTH_CHECKS": True,
-    }
+    "default": _DEFAULT_DB_CONFIG,
 }
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0")
+KODA_REDIS_AVAILABLE = resolve_redis_availability(REDIS_URL)
 
-CACHES = {
-    "default": {
-        "BACKEND": "django_redis.cache.RedisCache",
-        "LOCATION": REDIS_URL,
-        "OPTIONS": {
-            "CLIENT_CLASS": "django_redis.client.DefaultClient",
-            "SOCKET_CONNECT_TIMEOUT": 2,
-            "SOCKET_TIMEOUT": 2,
-        },
+if KODA_REDIS_AVAILABLE:
+    KODA_CACHE_BACKEND = "redis"
+    CACHES = {
+        "default": {
+            "BACKEND": "django_redis.cache.RedisCache",
+            "LOCATION": REDIS_URL,
+            "OPTIONS": {
+                "CLIENT_CLASS": "django_redis.client.DefaultClient",
+                "SOCKET_CONNECT_TIMEOUT": 2,
+                "SOCKET_TIMEOUT": 2,
+            },
+        }
     }
-}
+else:
+    KODA_CACHE_BACKEND = "locmem"
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "koda-standalone",
+        }
+    }
 
-# Celery
-CELERY_BROKER_URL = os.getenv("CELERY_BROKER_URL", "redis://127.0.0.1:6379/1")
-CELERY_RESULT_BACKEND = os.getenv("CELERY_RESULT_BACKEND", "redis://127.0.0.1:6379/2")
+# Celery (auto-switches to eager + in-process scheduler when Redis is unavailable)
+KODA_USE_INPROCESS_SCHEDULER = not KODA_REDIS_AVAILABLE
+CELERY_TASK_ALWAYS_EAGER = not KODA_REDIS_AVAILABLE
+CELERY_TASK_EAGER_PROPAGATES = not KODA_REDIS_AVAILABLE
+CELERY_BROKER_URL = (
+    os.getenv("CELERY_BROKER_URL", "redis://127.0.0.1:6379/1")
+    if KODA_REDIS_AVAILABLE
+    else "memory://"
+)
+CELERY_RESULT_BACKEND = (
+    os.getenv("CELERY_RESULT_BACKEND", "redis://127.0.0.1:6379/2")
+    if KODA_REDIS_AVAILABLE
+    else "cache+memory://"
+)
 CELERY_ACCEPT_CONTENT = ["json"]
 CELERY_TASK_SERIALIZER = "json"
 CELERY_RESULT_SERIALIZER = "json"

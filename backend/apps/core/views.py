@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from django.conf import settings
 from django.core.cache import cache
 from django.db import connection
 from rest_framework import status
@@ -14,7 +15,7 @@ logger = logging.getLogger(__name__)
 
 
 class HealthCheckView(APIView):
-    """Reports liveness and connectivity to PostgreSQL and Redis."""
+    """Reports liveness and connectivity to the active database and cache backend."""
 
     def get(self, request: Request) -> Response:
         checks: dict[str, dict[str, Any]] = {}
@@ -24,31 +25,42 @@ class HealthCheckView(APIView):
         try:
             with connection.cursor() as cursor:
                 cursor.execute("SELECT 1")
-            checks["database"] = {"status": "ok"}
+            checks["database"] = {"status": "ok", "engine": connection.vendor}
         except Exception as exc:
             logger.error("Database health check failed: %s", exc)
-            checks["database"] = {"status": "error"}
+            checks["database"] = {"status": "error", "engine": connection.vendor}
             overall_ok = False
 
-        # Cache / Redis check
+        # Cache check (Redis or standalone LocMem)
+        cache_backend = getattr(settings, "KODA_CACHE_BACKEND", "redis")
         try:
             cache.set("getman:health", "ok", timeout=5)
             val = cache.get("getman:health")
             if val == "ok":
-                checks["cache"] = {"status": "ok"}
+                checks["cache"] = {"status": "ok", "backend": cache_backend}
             else:
-                checks["cache"] = {"status": "degraded"}
+                checks["cache"] = {"status": "degraded", "backend": cache_backend}
                 overall_ok = False
         except Exception as exc:
             logger.warning("Cache health check failed: %s", exc)
-            checks["cache"] = {"status": "error"}
+            checks["cache"] = {"status": "error", "backend": cache_backend}
             overall_ok = False
 
+        scheduler_mode = (
+            "in-process"
+            if getattr(settings, "KODA_USE_INPROCESS_SCHEDULER", False)
+            else "celery"
+        )
         http_status = status.HTTP_200_OK if overall_ok else status.HTTP_503_SERVICE_UNAVAILABLE
         return Response(
             {
                 "status": "ok" if overall_ok else "degraded",
                 "service": "getman-api",
+                "runtime": {
+                    "database": connection.vendor,
+                    "cache": cache_backend,
+                    "scheduler": scheduler_mode,
+                },
                 "checks": checks,
             },
             status=http_status,
