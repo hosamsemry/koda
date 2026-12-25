@@ -52,6 +52,17 @@ services:
       - "8000:8000"
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/')",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 15
     depends_on:
       postgres:
         condition: service_healthy
@@ -78,9 +89,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
+      api:
         condition: service_healthy
 
   beat:
@@ -100,9 +109,7 @@ services:
       CELERY_RESULT_BACKEND: redis://redis:6379/2
     command: celery -A config beat --loglevel=info
     depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
+      api:
         condition: service_healthy
 
   frontend:
@@ -113,7 +120,8 @@ services:
     ports:
       - "3000:80"
     depends_on:
-      - api
+      api:
+        condition: service_healthy
 
 volumes:
   getman_pgdata:
