@@ -1,0 +1,123 @@
+"""Scoped variable resolution engine (Global < Collection < Environment < Runtime)."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+from apps.core.services.crypto import EncryptionService
+from apps.environments.models import Variable, VariableScope
+
+VAR_PATTERN = re.compile(r"\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}")
+
+
+@dataclass
+class VariableContext:
+    values: dict[str, str] = field(default_factory=dict)
+    secret_values: list[str] = field(default_factory=list)
+    unresolved: set[str] = field(default_factory=set)
+    resolved_count: int = 0
+
+
+class VariableResolverService:
+    """Resolves {{variable}} templates across request parts without mutating saved models."""
+
+    @staticmethod
+    def build_context(
+        *,
+        workspace_id: str,
+        collection_id: str | None = None,
+        environment_id: str | None = None,
+        runtime_overrides: dict[str, tuple[str, bool]] | None = None,
+    ) -> VariableContext:
+        """
+        Load enabled variables in strict precedence order:
+        1. Global (workspace)
+        2. Collection
+        3. Environment
+        4. Runtime overrides (chained extractors in Phase 4)
+        """
+        ctx = VariableContext()
+        crypto = EncryptionService()
+        secret_keys: set[str] = set()
+
+        def apply_vars(queryset) -> None:
+            for var in queryset:
+                val = (
+                    crypto.decrypt(var.value_encrypted)
+                    if var.is_secret and var.value_encrypted
+                    else ("" if var.is_secret else var.value_plain)
+                )
+                ctx.values[var.key] = val
+                if var.is_secret:
+                    secret_keys.add(var.key)
+                else:
+                    secret_keys.discard(var.key)
+
+        apply_vars(
+            Variable.objects.filter(
+                workspace_id=workspace_id,
+                scope=VariableScope.GLOBAL,
+                enabled=True,
+            )
+        )
+
+        if collection_id:
+            apply_vars(
+                Variable.objects.filter(
+                    workspace_id=workspace_id,
+                    scope=VariableScope.COLLECTION,
+                    collection_id=collection_id,
+                    enabled=True,
+                )
+            )
+
+        if environment_id:
+            apply_vars(
+                Variable.objects.filter(
+                    workspace_id=workspace_id,
+                    scope=VariableScope.ENVIRONMENT,
+                    environment_id=environment_id,
+                    enabled=True,
+                )
+            )
+
+        if runtime_overrides:
+            for key, (val, is_secret) in runtime_overrides.items():
+                ctx.values[key] = val
+                if is_secret:
+                    secret_keys.add(key)
+                else:
+                    secret_keys.discard(key)
+
+        ctx.secret_values = [ctx.values[k] for k in secret_keys if ctx.values.get(k)]
+        return ctx
+
+    @staticmethod
+    def resolve_text(text: str, ctx: VariableContext) -> str:
+        """Single-pass template substitution (non-recursive to prevent expansion loops)."""
+        if not text or "{{" not in text:
+            return text
+
+        def replacer(match: re.Match[str]) -> str:
+            key = match.group(1)
+            if key in ctx.values:
+                ctx.resolved_count += 1
+                return ctx.values[key]
+            ctx.unresolved.add(key)
+            return match.group(0)
+
+        return VAR_PATTERN.sub(replacer, text)
+
+    @classmethod
+    def resolve_dict(cls, data: dict[str, Any], ctx: VariableContext) -> dict[str, Any]:
+        resolved: dict[str, Any] = {}
+        for k, v in data.items():
+            if isinstance(v, str):
+                resolved[k] = cls.resolve_text(v, ctx)
+            elif isinstance(v, dict):
+                resolved[k] = cls.resolve_dict(v, ctx)
+            else:
+                resolved[k] = v
+        return resolved
