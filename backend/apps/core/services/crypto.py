@@ -41,7 +41,12 @@ class EncryptionError(Exception):
 
 def _build_fernet(raw_keys: str | None = None) -> MultiFernet:
     key_source = (
-        raw_keys if raw_keys is not None else getattr(settings, "GETMAN_ENCRYPTION_KEY", "")
+        raw_keys
+        if raw_keys is not None
+        else (
+            getattr(settings, "KODA_ENCRYPTION_KEY", "")
+            or getattr(settings, "GETMAN_ENCRYPTION_KEY", "")
+        )
     )
     keys = [k.strip() for k in key_source.split(",") if k.strip()]
 
@@ -51,16 +56,16 @@ def _build_fernet(raw_keys: str | None = None) -> MultiFernet:
             digest = hashlib.sha256(settings.SECRET_KEY.encode("utf-8")).digest()
             derived_key = base64.urlsafe_b64encode(digest)
             logger.warning(
-                "GETMAN_ENCRYPTION_KEY is not set; using derived development key. "
-                "Set GETMAN_ENCRYPTION_KEY in .env for persistent encryption."
+                "KODA_ENCRYPTION_KEY is not set; using derived development key. "
+                "Set KODA_ENCRYPTION_KEY in .env for persistent encryption."
             )
             return MultiFernet([Fernet(derived_key)])
-        raise EncryptionError("GETMAN_ENCRYPTION_KEY is not configured.")
+        raise EncryptionError("KODA_ENCRYPTION_KEY is not configured.")
 
     try:
         fernets = [Fernet(k.encode("utf-8")) for k in keys]
     except Exception as exc:
-        raise EncryptionError("Invalid Fernet key in GETMAN_ENCRYPTION_KEY.") from exc
+        raise EncryptionError("Invalid Fernet key in KODA_ENCRYPTION_KEY.") from exc
 
     return MultiFernet(fernets)
 

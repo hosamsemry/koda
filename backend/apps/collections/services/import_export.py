@@ -1,4 +1,4 @@
-"""Native Getman JSON and Postman Collection v2.1 import/export services."""
+"""Native Koda JSON and Postman Collection v2.1 import/export services."""
 
 from __future__ import annotations
 
@@ -21,7 +21,8 @@ from apps.execution.models import AuthType, BodyType, HttpMethod
 from apps.workspaces.models import Workspace
 
 POSTMAN_V21_SCHEMA = "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
-GETMAN_EXPORT_VERSION = "1.0"
+KODA_EXPORT_VERSION = "1.0"
+GETMAN_EXPORT_VERSION = KODA_EXPORT_VERSION
 _PURE_VAR_TEMPLATE = re.compile(r"^\{\{\s*[A-Za-z0-9_.-]+\s*\}\}$")
 
 
@@ -92,7 +93,7 @@ class CollectionTransferService:
             }
 
         return {
-            "getman_version": GETMAN_EXPORT_VERSION,
+            "koda_version": KODA_EXPORT_VERSION,
             "collection": {
                 "name": collection.name,
                 "description": collection.description,
@@ -181,11 +182,14 @@ class CollectionTransferService:
     @classmethod
     @transaction.atomic
     def import_payload(cls, workspace: Workspace, payload: dict[str, Any]) -> Collection:
-        """Auto-detect Native Getman JSON or Postman Collection v2.0/v2.1 and import."""
+        """Auto-detect Native Koda/Getman JSON or Postman Collection v2.0/v2.1 and import."""
         if not isinstance(payload, dict):
             raise DomainError("Import payload must be a JSON object.", code="invalid_import")
 
-        if "getman_version" in payload and isinstance(payload.get("collection"), dict):
+        if (
+            ("koda_version" in payload or "getman_version" in payload)
+            and isinstance(payload.get("collection"), dict)
+        ):
             return cls._import_native(workspace, payload["collection"])
 
         if "info" in payload and "item" in payload:
@@ -193,7 +197,7 @@ class CollectionTransferService:
 
         raise DomainError(
             "Unrecognized collection format. "
-            "Provide a Getman JSON or Postman Collection v2.1 file.",
+            "Provide a Koda JSON or Postman Collection v2.1 file.",
             code="unsupported_import_format",
         )
 

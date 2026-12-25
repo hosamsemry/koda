@@ -1,4 +1,4 @@
-"""Production / hardened deployment settings for Getman."""
+"""Production / hardened deployment settings for Koda."""
 from cryptography.fernet import Fernet
 from django.core.exceptions import ImproperlyConfigured
 
@@ -6,14 +6,20 @@ from config.settings.base import *  # noqa: F403, F405
 
 DEBUG = False
 
-_raw_keys = [k.strip() for k in GETMAN_ENCRYPTION_KEY.split(",") if k.strip()]  # noqa: F405
+_raw_keys = [
+    k.strip()
+    for k in (KODA_ENCRYPTION_KEY or GETMAN_ENCRYPTION_KEY).split(",")  # noqa: F405
+    if k.strip()
+]
 if not _raw_keys:
-    raise ImproperlyConfigured("GETMAN_ENCRYPTION_KEY must be set in production.")
+    raise ImproperlyConfigured(
+        "KODA_ENCRYPTION_KEY (or legacy GETMAN_ENCRYPTION_KEY) must be set in production."
+    )
 for _key in _raw_keys:
     try:
         Fernet(_key.encode("utf-8"))
     except Exception as exc:
-        raise ImproperlyConfigured("Invalid Fernet key in GETMAN_ENCRYPTION_KEY.") from exc
+        raise ImproperlyConfigured("Invalid Fernet key in KODA_ENCRYPTION_KEY.") from exc
 
 _INSECURE_SECRET_KEYS = {
     "",

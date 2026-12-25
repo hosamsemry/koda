@@ -126,10 +126,10 @@ class TestCollectionsAndRequestsAPI:
             position=0,
         )
 
-        # Native export -> import
+        # Native export -> import (and legacy getman_version import compatibility)
         native = self.client.get(f"/api/v1/collections/{col.id}/export/?export_format=native")
         assert native.status_code == 200
-        assert native.json()["getman_version"] == "1.0"
+        assert native.json()["koda_version"] == "1.0"
 
         reimported_native = self.client.post(
             "/api/v1/collections/import/",
@@ -137,6 +137,14 @@ class TestCollectionsAndRequestsAPI:
             format="json",
         )
         assert reimported_native.status_code == 201
+
+        legacy_payload = {"getman_version": "1.0", "collection": native.json()["collection"]}
+        reimported_legacy = self.client.post(
+            "/api/v1/collections/import/",
+            {"workspace_id": str(self.ws.id), "payload": legacy_payload},
+            format="json",
+        )
+        assert reimported_legacy.status_code == 201
 
         # Postman v2.1 export -> import
         postman = self.client.get(f"/api/v1/collections/{col.id}/export/?export_format=postman")

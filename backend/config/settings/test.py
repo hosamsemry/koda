@@ -1,4 +1,4 @@
-"""Test settings for Getman."""
+"""Test settings for Koda."""
 import os
 
 from cryptography.fernet import Fernet
@@ -7,6 +7,7 @@ from config.settings.base import *  # noqa: F403, F405
 
 DEBUG = False
 SECRET_KEY = "test-only-secret-key-with-sufficient-length"
+KODA_ENCRYPTION_KEY = ""
 GETMAN_ENCRYPTION_KEY = Fernet.generate_key().decode()
 GETMAN_BLOCK_PRIVATE_IPS = False
 GETMAN_REWRITE_LOCALHOST_FOR_DOCKER = False
