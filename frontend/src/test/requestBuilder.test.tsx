@@ -120,6 +120,80 @@ describe("URL normalization and API error extraction", () => {
     expect(normalizeRequestUrl("127.0.0.1:8000/health")).toBe("http://127.0.0.1:8000/health");
     expect(normalizeRequestUrl("https://httpbin.org/get")).toBe("https://httpbin.org/get");
     expect(normalizeRequestUrl("file:///etc/passwd")).toBe("file:///etc/passwd");
+    expect(normalizeRequestUrl("{{base_url}}/users")).toBe("{{base_url}}/users");
+  });
+
+  it("opens saved requests without duplicating tabs and tracks dirty state", () => {
+    const saved = {
+      id: "req-42",
+      collection: "col-1",
+      folder: null,
+      name: "List Users",
+      description: "Fetch users",
+      method: "GET" as const,
+      url: "{{base_url}}/users",
+      query_params: [{ key: "page", value: "1", enabled: true }],
+      headers: [],
+      body_type: "none" as const,
+      body_raw: "",
+      body_form: [],
+      body_raw_content_type: "text/plain",
+      auth_type: "bearer" as const,
+      auth_config: { token: "••••••••", prefix: "Bearer" },
+      timeout_ms: null,
+      follow_redirects: true,
+      verify_ssl: true,
+      position: 0,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+
+    const countBefore = useRequestStore.getState().tabs.length;
+    useRequestStore.getState().openSavedRequest(saved);
+    useRequestStore.getState().openSavedRequest(saved); // should focus existing tab, not duplicate
+    expect(useRequestStore.getState().tabs.length).toBe(countBefore + 1);
+
+    const active = useRequestStore.getState().tabs.find(
+      (t) => t.id === useRequestStore.getState().activeTabId
+    )!;
+    expect(active.isDirty).toBe(false);
+
+    useRequestStore.getState().updateActiveTab({ url: "{{base_url}}/users?active=true" });
+    expect(
+      useRequestStore.getState().tabs.find((t) => t.id === active.id)?.isDirty
+    ).toBe(true);
+
+    useRequestStore.getState().unlinkDeletedRequest("req-42");
+    expect(
+      useRequestStore.getState().tabs.find((t) => t.id === active.id)?.savedRequestId
+    ).toBeNull();
+    useRequestStore.getState().closeTab(active.id);
+  });
+
+  it("isolates and preserves tabs when switching workspaces and unlinks deleted collections", () => {
+    const store = useRequestStore.getState();
+    store.setWorkspace("ws-alpha");
+    const alphaTabId = useRequestStore.getState().createTab({
+      title: "Alpha Endpoint",
+      savedRequestId: "req-alpha",
+      collectionId: "col-alpha",
+    });
+
+    useRequestStore.getState().setWorkspace("ws-beta");
+    expect(
+      useRequestStore.getState().tabs.find((t) => t.id === alphaTabId)
+    ).toBeUndefined();
+
+    useRequestStore.getState().setWorkspace("ws-alpha");
+    expect(
+      useRequestStore.getState().tabs.find((t) => t.id === alphaTabId)?.collectionId
+    ).toBe("col-alpha");
+
+    useRequestStore.getState().unlinkDeletedCollection("col-alpha");
+    expect(
+      useRequestStore.getState().tabs.find((t) => t.id === alphaTabId)?.savedRequestId
+    ).toBeNull();
+    useRequestStore.getState().closeTab(alphaTabId);
   });
 
   it("extracts field validation details from DRF error envelope", () => {

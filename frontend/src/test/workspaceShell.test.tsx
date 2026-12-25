@@ -29,16 +29,31 @@ const mockWorkspaces: Workspace[] = [
   },
 ];
 
-describe("TopBar workspace switcher", () => {
-  it("lists workspaces and triggers selection", () => {
+describe("TopBar workspace and environment switcher", () => {
+  it("lists workspaces and environments and triggers selection", () => {
     const onSelect = vi.fn();
     const onCreate = vi.fn();
     const onEdit = vi.fn();
+    const onSelectEnv = vi.fn();
+    const onManageEnvs = vi.fn();
 
     render(
       <TopBar
         workspaces={mockWorkspaces}
         activeWorkspace={mockWorkspaces[0]}
+        environments={[
+          {
+            id: "env-1",
+            workspace: "ws-1",
+            name: "Staging",
+            description: "",
+            is_active: false,
+            variables: [],
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+          },
+        ]}
+        activeEnvironment={null}
         health={{
           status: "ok",
           service: "getman-api",
@@ -47,14 +62,19 @@ describe("TopBar workspace switcher", () => {
         onSelectWorkspace={onSelect}
         onCreateWorkspace={onCreate}
         onEditWorkspace={onEdit}
+        onSelectEnvironment={onSelectEnv}
+        onManageEnvironments={onManageEnvs}
       />
     );
 
     expect(screen.getByText("API Online")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Default Workspace/i }));
     fireEvent.click(screen.getByText("Payments API"));
-
     expect(onSelect).toHaveBeenCalledWith("ws-2");
+
+    fireEvent.click(screen.getByRole("button", { name: /No Environment/i }));
+    fireEvent.click(screen.getByText("Staging"));
+    expect(onSelectEnv).toHaveBeenCalledWith("env-1");
   });
 });
 

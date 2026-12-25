@@ -25,7 +25,7 @@ export const useAppStore = create<AppState>()(
   persist(
     (set) => ({
       activeWorkspaceId: null,
-      activeNavSection: "history",
+      activeNavSection: "collections",
       sidebarCollapsed: false,
       sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
       splitDirection: "vertical",

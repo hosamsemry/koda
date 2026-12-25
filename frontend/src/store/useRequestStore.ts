@@ -1,5 +1,6 @@
 import { create } from "zustand";
 
+import type { SavedApiRequest } from "../types/collections";
 import type {
   ExecutionResponse,
   HistoryDetailItem,
@@ -126,8 +127,12 @@ function splitUrlAndParamsForHistory(item: HistoryDetailItem): {
 }
 
 interface RequestBuilderState {
+  currentWorkspaceId: string | null;
+  tabsByWorkspace: Record<string, RequestTab[]>;
+  activeTabByWorkspace: Record<string, string>;
   tabs: RequestTab[];
   activeTabId: string;
+  setWorkspace: (workspaceId: string) => void;
   createTab: (overrides?: Partial<RequestTab>) => string;
   closeTab: (id: string) => void;
   duplicateTab: (id: string) => void;
@@ -135,6 +140,11 @@ interface RequestBuilderState {
   updateActiveTab: (patch: Partial<RequestTab>) => void;
   setTabResponse: (tabId: string, response: ExecutionResponse | null) => void;
   loadFromHistory: (item: HistoryDetailItem) => void;
+  openSavedRequest: (req: SavedApiRequest) => void;
+  markTabSaved: (tabId: string, saved: SavedApiRequest) => void;
+  unlinkDeletedRequest: (savedRequestId: string) => void;
+  unlinkDeletedFolder: (folderId: string) => void;
+  unlinkDeletedCollection: (collectionId: string) => void;
 }
 
 const initialTab = createDefaultTab({
@@ -143,8 +153,44 @@ const initialTab = createDefaultTab({
 });
 
 export const useRequestStore = create<RequestBuilderState>((set, get) => ({
+  currentWorkspaceId: null,
+  tabsByWorkspace: {},
+  activeTabByWorkspace: {},
   tabs: [initialTab],
   activeTabId: initialTab.id,
+
+  setWorkspace: (workspaceId) => {
+    const state = get();
+    if (state.currentWorkspaceId === workspaceId) return;
+
+    const nextTabsByWs = { ...state.tabsByWorkspace };
+    const nextActiveByWs = { ...state.activeTabByWorkspace };
+
+    if (state.currentWorkspaceId) {
+      nextTabsByWs[state.currentWorkspaceId] = state.tabs;
+      nextActiveByWs[state.currentWorkspaceId] = state.activeTabId;
+    } else {
+      // First workspace initialization adopts the initial tab cleanly
+      nextTabsByWs[workspaceId] = state.tabs;
+      nextActiveByWs[workspaceId] = state.activeTabId;
+    }
+
+    let restoredTabs = nextTabsByWs[workspaceId];
+    let restoredActiveId = nextActiveByWs[workspaceId];
+    if (!restoredTabs || restoredTabs.length === 0) {
+      const fresh = createDefaultTab();
+      restoredTabs = [fresh];
+      restoredActiveId = fresh.id;
+    }
+
+    set({
+      currentWorkspaceId: workspaceId,
+      tabsByWorkspace: nextTabsByWs,
+      activeTabByWorkspace: nextActiveByWs,
+      tabs: restoredTabs,
+      activeTabId: restoredActiveId || restoredTabs[0].id,
+    });
+  },
 
   createTab: (overrides) => {
     const next = createDefaultTab(overrides);
@@ -175,8 +221,10 @@ export const useRequestStore = create<RequestBuilderState>((set, get) => ({
     const copy: RequestTab = {
       ...source,
       id: uid(),
+      savedRequestId: null,
       title: `${source.title} (copy)`,
       hasCustomTitle: true,
+      isDirty: true,
       queryParams: source.queryParams.map((r) => ({ ...r, id: uid() })),
       headers: source.headers.map((r) => ({ ...r, id: uid() })),
       bodyForm: source.bodyForm.map((r) => ({ ...r, id: uid() })),
@@ -202,6 +250,9 @@ export const useRequestStore = create<RequestBuilderState>((set, get) => ({
         } else if (patch.url !== undefined && !tab.hasCustomTitle) {
           updated.title = deriveTitleFromUrl(patch.url);
         }
+        if (patch.isDirty === undefined && tab.savedRequestId) {
+          updated.isDirty = true;
+        }
         return updated;
       }),
     }));
@@ -210,6 +261,100 @@ export const useRequestStore = create<RequestBuilderState>((set, get) => ({
   setTabResponse: (tabId, response) =>
     set((state) => ({
       tabs: state.tabs.map((t) => (t.id === tabId ? { ...t, response } : t)),
+    })),
+
+  openSavedRequest: (req) => {
+    const existing = get().tabs.find((t) => t.savedRequestId === req.id);
+    if (existing) {
+      set({ activeTabId: existing.id });
+      return;
+    }
+
+    const toRows = (items: { key: string; value: string; enabled: boolean }[]) => {
+      const rows: KeyValueRow[] = (items || []).map((item) => ({
+        id: uid(),
+        key: item.key,
+        value: item.value,
+        enabled: item.enabled,
+      }));
+      rows.push(createEmptyRow());
+      return rows;
+    };
+
+    const next = createDefaultTab({
+      savedRequestId: req.id,
+      collectionId: req.collection,
+      folderId: req.folder,
+      title: req.name,
+      description: req.description,
+      hasCustomTitle: true,
+      isDirty: false,
+      method: req.method,
+      url: req.url,
+      queryParams: toRows(req.query_params),
+      headers: toRows(req.headers),
+      bodyType: req.body_type,
+      bodyRaw: req.body_raw || "",
+      bodyForm: toRows(req.body_form),
+      bodyRawContentType: req.body_raw_content_type || "text/plain",
+      authType: req.auth_type,
+      authConfig: { ...(req.auth_config || {}) },
+      timeoutMs: req.timeout_ms,
+      followRedirects: req.follow_redirects,
+      verifySsl: req.verify_ssl,
+      response: null,
+    });
+
+    set((state) => ({
+      tabs: [...state.tabs, next],
+      activeTabId: next.id,
+    }));
+  },
+
+  markTabSaved: (tabId, saved) =>
+    set((state) => ({
+      tabs: state.tabs.map((tab) =>
+        tab.id === tabId
+          ? {
+              ...tab,
+              savedRequestId: saved.id,
+              collectionId: saved.collection,
+              folderId: saved.folder,
+              title: saved.name,
+              description: saved.description,
+              hasCustomTitle: true,
+              isDirty: false,
+              authConfig: { ...(saved.auth_config || {}) },
+            }
+          : tab
+      ),
+    })),
+
+  unlinkDeletedRequest: (savedRequestId) =>
+    set((state) => ({
+      tabs: state.tabs.map((tab) =>
+        tab.savedRequestId === savedRequestId
+          ? { ...tab, savedRequestId: null, collectionId: null, folderId: null, isDirty: true }
+          : tab
+      ),
+    })),
+
+  unlinkDeletedFolder: (folderId) =>
+    set((state) => ({
+      tabs: state.tabs.map((tab) =>
+        tab.folderId === folderId
+          ? { ...tab, savedRequestId: null, folderId: null, isDirty: true }
+          : tab
+      ),
+    })),
+
+  unlinkDeletedCollection: (collectionId) =>
+    set((state) => ({
+      tabs: state.tabs.map((tab) =>
+        tab.collectionId === collectionId
+          ? { ...tab, savedRequestId: null, collectionId: null, folderId: null, isDirty: true }
+          : tab
+      ),
     })),
 
   loadFromHistory: (item) => {

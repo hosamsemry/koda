@@ -81,7 +81,13 @@ function shellEscape(value: string): string {
 export function normalizeRequestUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed) || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) && !/^[a-zA-Z0-9.-]+:\d+/.test(trimmed)) {
+  if (trimmed.startsWith("{{")) {
+    return trimmed;
+  }
+  if (
+    /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed) ||
+    (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) && !/^[a-zA-Z0-9.-]+:\d+/.test(trimmed))
+  ) {
     return trimmed;
   }
   return `http://${trimmed}`;

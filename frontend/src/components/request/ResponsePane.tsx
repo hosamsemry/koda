@@ -144,6 +144,16 @@ export function ResponsePane({ response, isLoading, requestError }: ResponsePane
         </div>
       </div>
 
+      {/* Unresolved Variable Warning */}
+      {response.unresolved_variables && response.unresolved_variables.length > 0 && (
+        <div className="mx-3 mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200">
+          Unresolved variables:{" "}
+          <span className="font-mono text-amber-300">
+            {response.unresolved_variables.map((v) => `{{${v}}}`).join(", ")}
+          </span>
+        </div>
+      )}
+
       {/* Network Error Notice */}
       {response.is_error && (
         <div className="m-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
@@ -242,6 +252,10 @@ export function ResponsePane({ response, isLoading, requestError }: ResponsePane
               { label: "Redirects Followed", value: String(response.redirect_count) },
               { label: "Content-Type", value: response.response_content_type || "—" },
               { label: "JSON Detected", value: response.is_json ? "Yes" : "No" },
+              {
+                label: "Variables Resolved",
+                value: String(response.resolved_variables_count ?? 0),
+              },
             ].map((item) => (
               <div
                 key={item.label}

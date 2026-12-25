@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 
+import { useActivateEnvironment, useEnvironments } from "../../hooks/useEnvironments";
 import {
   useCreateWorkspace,
   useDeleteWorkspace,
@@ -8,7 +9,10 @@ import {
   useWorkspaces,
 } from "../../hooks/useWorkspaces";
 import { DEFAULT_SIDEBAR_WIDTH, useAppStore } from "../../store/useAppStore";
+import { useRequestStore } from "../../store/useRequestStore";
 import type { NavSection, Workspace, WorkspacePayload } from "../../types/workspace";
+import { CollectionsPanel } from "../collections/CollectionsPanel";
+import { EnvironmentsPanel } from "../environments/EnvironmentsPanel";
 import { HistoryPanel } from "../history/HistoryPanel";
 import { RequestBuilder } from "../request/RequestBuilder";
 import { WorkspaceModal } from "../workspaces/WorkspaceModal";
@@ -19,8 +23,7 @@ import { TopBar } from "./TopBar";
 const SECTION_META: Record<NavSection, { title: string; phase?: string; summary: string }> = {
   collections: {
     title: "Collections",
-    phase: "Phase 3",
-    summary: "Organize requests into nested folders, duplicate items, and import Postman v2.1.",
+    summary: "Organize requests into nested folders and import/export Postman v2.1.",
   },
   history: {
     title: "History",
@@ -28,7 +31,6 @@ const SECTION_META: Record<NavSection, { title: string; phase?: string; summary:
   },
   environments: {
     title: "Environments",
-    phase: "Phase 3",
     summary: "Manage global, collection, and environment variables with Fernet encryption.",
   },
   tests: {
@@ -81,9 +83,19 @@ export function AppShell() {
     return matched ?? workspaces.find((w) => w.is_default) ?? workspaces[0];
   }, [workspaces, activeWorkspaceId]);
 
+  const { data: environments = [] } = useEnvironments(activeWorkspace?.id ?? null);
+  const activateEnv = useActivateEnvironment();
+  const activeEnvironment = useMemo(
+    () => environments.find((e) => e.is_active) ?? null,
+    [environments]
+  );
+
   useEffect(() => {
-    if (activeWorkspace && activeWorkspace.id !== activeWorkspaceId) {
-      setActiveWorkspaceId(activeWorkspace.id);
+    if (activeWorkspace) {
+      if (activeWorkspace.id !== activeWorkspaceId) {
+        setActiveWorkspaceId(activeWorkspace.id);
+      }
+      useRequestStore.getState().setWorkspace(activeWorkspace.id);
     }
   }, [activeWorkspace, activeWorkspaceId, setActiveWorkspaceId]);
 
@@ -110,6 +122,8 @@ export function AppShell() {
       <TopBar
         workspaces={workspaces}
         activeWorkspace={activeWorkspace}
+        environments={environments}
+        activeEnvironment={activeEnvironment}
         health={health}
         healthError={healthError}
         onSelectWorkspace={setActiveWorkspaceId}
@@ -123,6 +137,11 @@ export function AppShell() {
           setEditingWorkspace(ws);
           setModalOpen(true);
         }}
+        onSelectEnvironment={(environmentId) => {
+          if (!activeWorkspace) return;
+          activateEnv.mutate({ workspace_id: activeWorkspace.id, environment_id: environmentId });
+        }}
+        onManageEnvironments={() => setActiveNavSection("environments")}
       />
 
       <div className="flex min-h-0 flex-1">
@@ -150,20 +169,21 @@ export function AppShell() {
                 )}
               </div>
 
-              {activeNavSection === "history" ? (
+              {activeNavSection === "collections" ? (
+                <div className="min-h-0 flex-1">
+                  <CollectionsPanel workspaceId={activeWorkspace?.id ?? null} />
+                </div>
+              ) : activeNavSection === "history" ? (
                 <div className="min-h-0 flex-1">
                   <HistoryPanel workspaceId={activeWorkspace?.id ?? null} />
+                </div>
+              ) : activeNavSection === "environments" ? (
+                <div className="min-h-0 flex-1">
+                  <EnvironmentsPanel workspaceId={activeWorkspace?.id ?? null} />
                 </div>
               ) : (
                 <div className="flex flex-1 flex-col items-center justify-center p-5 text-center">
                   <p className="text-xs leading-relaxed text-slate-400">{sectionInfo.summary}</p>
-                  <button
-                    type="button"
-                    onClick={() => setActiveNavSection("history")}
-                    className="mt-3 rounded-md border border-slate-800 bg-slate-900 px-2.5 py-1 text-[11px] text-amber-300 hover:bg-slate-800"
-                  >
-                    View Request History →
-                  </button>
                 </div>
               )}
             </aside>
@@ -190,7 +210,10 @@ export function AppShell() {
               </p>
             </div>
           ) : (
-            <RequestBuilder workspaceId={activeWorkspace?.id ?? null} />
+            <RequestBuilder
+              workspaceId={activeWorkspace?.id ?? null}
+              activeEnvironmentId={activeEnvironment?.id ?? null}
+            />
           )}
         </main>
       </div>

@@ -65,12 +65,19 @@ export interface ExecutionResponse {
   redirect_count: number;
   is_error: boolean;
   error_message: string;
+  resolved_variables_count?: number;
+  unresolved_variables?: string[];
 }
 
 export interface RequestTab {
   id: string;
+  savedRequestId?: string | null;
+  collectionId?: string | null;
+  folderId?: string | null;
   title: string;
+  description?: string;
   hasCustomTitle?: boolean;
+  isDirty?: boolean;
   method: HttpMethod;
   url: string;
   queryParams: KeyValueRow[];

@@ -6,12 +6,18 @@ import {
   Loader2,
   Plus,
   Rows2,
+  Save,
   Send,
   Sparkles,
   X,
 } from "lucide-react";
-import { useCallback, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
+import {
+  useCollectionsTree,
+  useCreateSavedRequest,
+  useUpdateSavedRequest,
+} from "../../hooks/useCollections";
 import { useExecuteRequest } from "../../hooks/useExecution";
 import { extractApiError } from "../../lib/api";
 import {
@@ -29,6 +35,7 @@ import {
   type BodyType,
   type HttpMethod,
 } from "../../types/execution";
+import { SaveRequestModal } from "../collections/SaveRequestModal";
 import { ResizeHandle } from "../layout/ResizeHandle";
 import { AuthPanel } from "./AuthPanel";
 import { CodeEditor } from "./CodeEditor";
@@ -37,9 +44,10 @@ import { ResponsePane } from "./ResponsePane";
 
 interface RequestBuilderProps {
   workspaceId: string | null;
+  activeEnvironmentId: string | null;
 }
 
-type RequestEditorTab = "params" | "auth" | "headers" | "body" | "tests" | "settings";
+type RequestEditorTab = "params" | "auth" | "headers" | "body" | "tests" | "docs" | "settings";
 
 const BODY_TYPES: { id: BodyType; label: string }[] = [
   { id: "none", label: "none" },
@@ -49,7 +57,7 @@ const BODY_TYPES: { id: BodyType; label: string }[] = [
   { id: "raw", label: "raw" },
 ];
 
-export function RequestBuilder({ workspaceId }: RequestBuilderProps) {
+export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuilderProps) {
   const {
     tabs,
     activeTabId,
@@ -59,6 +67,7 @@ export function RequestBuilder({ workspaceId }: RequestBuilderProps) {
     setActiveTab,
     updateActiveTab,
     setTabResponse,
+    markTabSaved,
   } = useRequestStore();
 
   const splitDirection = useAppStore((s) => s.splitDirection);
@@ -70,7 +79,13 @@ export function RequestBuilder({ workspaceId }: RequestBuilderProps) {
   const [tabErrors, setTabErrors] = useState<Record<string, string | null>>({});
   const [pendingTabId, setPendingTabId] = useState<string | null>(null);
   const [copiedCurl, setCopiedCurl] = useState(false);
+  const [saveModalOpen, setSaveModalOpen] = useState(false);
+  const [justSaved, setJustSaved] = useState(false);
   const splitContainerRef = useRef<HTMLDivElement>(null);
+
+  const { data: collections = [] } = useCollectionsTree(workspaceId);
+  const createSavedRequest = useCreateSavedRequest();
+  const updateSavedRequest = useUpdateSavedRequest();
 
   const safeSplitRatio = Number.isFinite(splitRatio)
     ? Math.min(0.82, Math.max(0.18, splitRatio))
@@ -124,6 +139,9 @@ export function RequestBuilder({ workspaceId }: RequestBuilderProps) {
     try {
       const response = await executeMutation.mutateAsync({
         workspace_id: workspaceId,
+        request_id: activeTab.savedRequestId ?? null,
+        collection_id: activeTab.collectionId ?? null,
+        environment_id: activeEnvironmentId ?? null,
         method: activeTab.method,
         url: normalizedUrl,
         query_params: activeTab.queryParams.map(({ key, value, enabled }) => ({
@@ -158,6 +176,91 @@ export function RequestBuilder({ workspaceId }: RequestBuilderProps) {
       setPendingTabId((current) => (current === targetTabId ? null : current));
     }
   }
+
+  function buildSavePayload(overrides: {
+    name: string;
+    description: string;
+    collectionId: string;
+    folderId: string | null;
+  }) {
+    const cleanRows = (rows: typeof activeTab.queryParams) =>
+      rows
+        .filter((r) => r.key.trim() !== "" || r.value.trim() !== "")
+        .map(({ key, value, enabled }) => ({ key, value, enabled }));
+
+    return {
+      collection: overrides.collectionId,
+      folder: overrides.folderId,
+      name: overrides.name,
+      description: overrides.description,
+      method: activeTab.method,
+      url: activeTab.url.trim(),
+      query_params: cleanRows(activeTab.queryParams),
+      headers: cleanRows(activeTab.headers),
+      body_type: activeTab.bodyType,
+      body_raw: activeTab.bodyRaw,
+      body_form: cleanRows(activeTab.bodyForm),
+      body_raw_content_type: activeTab.bodyRawContentType,
+      auth_type: activeTab.authType,
+      auth_config: activeTab.authConfig,
+      timeout_ms: activeTab.timeoutMs,
+      follow_redirects: activeTab.followRedirects,
+      verify_ssl: activeTab.verifySsl,
+    };
+  }
+
+  async function handleQuickSave() {
+    if (!workspaceId) return;
+    if (activeTab.savedRequestId && activeTab.collectionId) {
+      const targetTabId = activeTab.id;
+      setTabErrors((prev) => ({ ...prev, [targetTabId]: null }));
+      try {
+        const saved = await updateSavedRequest.mutateAsync({
+          id: activeTab.savedRequestId,
+          payload: buildSavePayload({
+            name: activeTab.title,
+            description: activeTab.description ?? "",
+            collectionId: activeTab.collectionId,
+            folderId: activeTab.folderId ?? null,
+          }),
+        });
+        markTabSaved(targetTabId, saved);
+        setJustSaved(true);
+        setTimeout(() => setJustSaved(false), 1400);
+      } catch (err) {
+        setTabErrors((prev) => ({ ...prev, [targetTabId]: extractApiError(err) }));
+      }
+    } else {
+      setSaveModalOpen(true);
+    }
+  }
+
+  async function handleSaveNew(target: {
+    name: string;
+    description: string;
+    collectionId: string;
+    folderId: string | null;
+  }) {
+    const targetTabId = activeTab.id;
+    const saved = await createSavedRequest.mutateAsync(buildSavePayload(target));
+    markTabSaved(targetTabId, saved);
+    setJustSaved(true);
+    setTimeout(() => setJustSaved(false), 1400);
+  }
+
+  const quickSaveRef = useRef(handleQuickSave);
+  quickSaveRef.current = handleQuickSave;
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        void quickSaveRef.current();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   async function handleCopyCurl() {
     const cmd = buildCurlCommand(activeTab);
@@ -201,6 +304,9 @@ export function RequestBuilder({ workspaceId }: RequestBuilderProps) {
                 {tab.method}
               </span>
               <span className="truncate">{tab.title}</span>
+              {tab.isDirty && (
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400" title="Unsaved changes" />
+              )}
               <button
                 type="button"
                 onClick={(e) => {
@@ -275,12 +381,27 @@ export function RequestBuilder({ workspaceId }: RequestBuilderProps) {
           disabled={executeMutation.isPending || !workspaceId}
           className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
         >
-          {executeMutation.isPending ? (
+          {isActiveTabPending ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
           ) : (
             <Send className="h-3.5 w-3.5" />
           )}
           Send
+        </button>
+
+        <button
+          type="button"
+          onClick={handleQuickSave}
+          disabled={!workspaceId || createSavedRequest.isPending || updateSavedRequest.isPending}
+          title={activeTab.savedRequestId ? "Save request (Ctrl+S)" : "Save to collection (Ctrl+S)"}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-200 hover:border-amber-500/50 hover:bg-slate-800 disabled:opacity-50"
+        >
+          {justSaved ? (
+            <Check className="h-3.5 w-3.5 text-emerald-400" />
+          ) : (
+            <Save className="h-3.5 w-3.5 text-amber-400" />
+          )}
+          <span>{justSaved ? "Saved" : "Save"}</span>
         </button>
 
         <button
@@ -342,6 +463,7 @@ export function RequestBuilder({ workspaceId }: RequestBuilderProps) {
                 { id: "headers", label: "Headers", count: enabledHeadersCount },
                 { id: "body", label: "Body", dot: activeTab.bodyType !== "none" },
                 { id: "tests", label: "Tests" },
+                { id: "docs", label: "Docs", dot: Boolean(activeTab.description?.trim()) },
                 { id: "settings", label: "Settings" },
               ] as { id: RequestEditorTab; label: string; count?: number; dot?: boolean }[]
             ).map((item) => (
@@ -503,6 +625,32 @@ export function RequestBuilder({ workspaceId }: RequestBuilderProps) {
               </div>
             )}
 
+            {editorTab === "docs" && (
+              <div className="max-w-2xl space-y-3 p-4 text-xs">
+                <div>
+                  <label className="mb-1 block text-slate-300">Request Name</label>
+                  <input
+                    type="text"
+                    value={activeTab.title}
+                    onChange={(e) => updateActiveTab({ title: e.target.value })}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-slate-300">
+                    Description / Markdown Documentation
+                  </label>
+                  <textarea
+                    rows={6}
+                    value={activeTab.description ?? ""}
+                    onChange={(e) => updateActiveTab({ description: e.target.value })}
+                    placeholder="Document purpose, expected parameters, or response notes..."
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 p-3 font-mono text-xs text-slate-100 placeholder-slate-600 focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+            )}
+
             {editorTab === "settings" && (
               <div className="max-w-md space-y-4 p-4 text-xs">
                 <div>
@@ -565,6 +713,19 @@ export function RequestBuilder({ workspaceId }: RequestBuilderProps) {
           />
         </div>
       </div>
+
+      <SaveRequestModal
+        open={saveModalOpen}
+        workspaceId={workspaceId}
+        collections={collections}
+        initialName={activeTab.title}
+        initialDescription={activeTab.description ?? ""}
+        initialCollectionId={activeTab.collectionId}
+        initialFolderId={activeTab.folderId}
+        isSubmitting={createSavedRequest.isPending}
+        onClose={() => setSaveModalOpen(false)}
+        onSave={handleSaveNew}
+      />
     </div>
   );
 }

@@ -17,6 +17,9 @@ export const HISTORY_KEY = ["request-history"] as const;
 
 export interface ExecuteRequestPayload {
   workspace_id: string;
+  request_id?: string | null;
+  collection_id?: string | null;
+  environment_id?: string | null;
   method: HttpMethod;
   url: string;
   query_params: { key: string; value: string; enabled: boolean }[];
