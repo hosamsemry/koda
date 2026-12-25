@@ -10,7 +10,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useCallback, useRef, useState, type FormEvent } from "react";
 
 import { useExecuteRequest } from "../../hooks/useExecution";
 import { extractApiError } from "../../lib/api";
@@ -20,12 +20,14 @@ import {
   methodTextClass,
   tryFormatJson,
 } from "../../lib/format";
+import { DEFAULT_SPLIT_RATIO, useAppStore } from "../../store/useAppStore";
 import { useRequestStore } from "../../store/useRequestStore";
 import {
   HTTP_METHODS,
   type BodyType,
   type HttpMethod,
 } from "../../types/execution";
+import { ResizeHandle } from "../layout/ResizeHandle";
 import { AuthPanel } from "./AuthPanel";
 import { CodeEditor } from "./CodeEditor";
 import { KeyValueEditor } from "./KeyValueEditor";
@@ -57,10 +59,28 @@ export function RequestBuilder({ workspaceId }: RequestBuilderProps) {
     setTabResponse,
   } = useRequestStore();
 
+  const splitDirection = useAppStore((s) => s.splitDirection);
+  const splitRatio = useAppStore((s) => s.splitRatio);
+  const setSplitDirection = useAppStore((s) => s.setSplitDirection);
+  const setSplitRatio = useAppStore((s) => s.setSplitRatio);
+
   const [editorTab, setEditorTab] = useState<RequestEditorTab>("params");
-  const [splitDirection, setSplitDirection] = useState<"horizontal" | "vertical">("vertical");
   const [requestError, setRequestError] = useState<string | null>(null);
   const [copiedCurl, setCopiedCurl] = useState(false);
+  const splitContainerRef = useRef<HTMLDivElement>(null);
+
+  const handleSplitResize = useCallback(
+    (deltaPx: number) => {
+      const container = splitContainerRef.current;
+      if (!container) return;
+      const totalSize =
+        splitDirection === "horizontal" ? container.clientWidth : container.clientHeight;
+      if (totalSize <= 0) return;
+      const current = useAppStore.getState().splitRatio;
+      setSplitRatio(current + deltaPx / totalSize);
+    },
+    [splitDirection, setSplitRatio]
+  );
 
   const executeMutation = useExecuteRequest();
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
@@ -256,7 +276,7 @@ export function RequestBuilder({ workspaceId }: RequestBuilderProps) {
         <button
           type="button"
           onClick={() =>
-            setSplitDirection((d) => (d === "vertical" ? "horizontal" : "vertical"))
+            setSplitDirection(splitDirection === "vertical" ? "horizontal" : "vertical")
           }
           title="Toggle split pane layout"
           aria-label="Toggle split pane layout"
@@ -270,16 +290,18 @@ export function RequestBuilder({ workspaceId }: RequestBuilderProps) {
         </button>
       </form>
 
-      {/* Split Pane: Request Editor + Response Viewer */}
+      {/* Resizable Split Pane: Request Editor + Response Viewer */}
       <div
-        className={`grid min-h-0 flex-1 ${
-          splitDirection === "horizontal"
-            ? "grid-cols-1 lg:grid-cols-2 lg:divide-x divide-y lg:divide-y-0 divide-slate-800"
-            : "grid-rows-2 divide-y divide-slate-800"
+        ref={splitContainerRef}
+        className={`flex min-h-0 flex-1 overflow-hidden ${
+          splitDirection === "horizontal" ? "flex-row" : "flex-col"
         }`}
       >
         {/* Request Configuration Pane */}
-        <div className="flex min-h-0 flex-col">
+        <div
+          style={{ flexBasis: `${(splitRatio * 100).toFixed(2)}%` }}
+          className="flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden"
+        >
           <div className="flex items-center gap-1 overflow-x-auto border-b border-slate-800 bg-slate-900/40 px-3 py-1.5">
             {(
               [
@@ -499,12 +521,21 @@ export function RequestBuilder({ workspaceId }: RequestBuilderProps) {
           </div>
         </div>
 
-        {/* Response Viewer Pane */}
-        <ResponsePane
-          response={activeTab.response}
-          isLoading={executeMutation.isPending}
-          requestError={requestError}
+        <ResizeHandle
+          orientation={splitDirection === "horizontal" ? "vertical" : "horizontal"}
+          ariaLabel="Resize request and response panes"
+          onResize={handleSplitResize}
+          onReset={() => setSplitRatio(DEFAULT_SPLIT_RATIO)}
         />
+
+        {/* Response Viewer Pane */}
+        <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
+          <ResponsePane
+            response={activeTab.response}
+            isLoading={executeMutation.isPending}
+            requestError={requestError}
+          />
+        </div>
       </div>
     </div>
   );

@@ -96,5 +96,15 @@ describe("useAppStore", () => {
     const before = useAppStore.getState().sidebarCollapsed;
     store.toggleSidebar();
     expect(useAppStore.getState().sidebarCollapsed).toBe(!before);
+
+    store.setSidebarWidth(100);
+    expect(useAppStore.getState().sidebarWidth).toBe(200);
+    store.setSidebarWidth(900);
+    expect(useAppStore.getState().sidebarWidth).toBe(540);
+
+    store.setSplitRatio(0.05);
+    expect(useAppStore.getState().splitRatio).toBe(0.18);
+    store.setSplitRatio(0.95);
+    expect(useAppStore.getState().splitRatio).toBe(0.82);
   });
 });

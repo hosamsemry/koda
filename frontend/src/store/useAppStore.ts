@@ -7,10 +7,19 @@ interface AppState {
   activeWorkspaceId: string | null;
   activeNavSection: NavSection;
   sidebarCollapsed: boolean;
+  sidebarWidth: number;
+  splitDirection: "vertical" | "horizontal";
+  splitRatio: number;
   setActiveWorkspaceId: (id: string | null) => void;
   setActiveNavSection: (section: NavSection) => void;
   toggleSidebar: () => void;
+  setSidebarWidth: (width: number) => void;
+  setSplitDirection: (dir: "vertical" | "horizontal") => void;
+  setSplitRatio: (ratio: number) => void;
 }
+
+export const DEFAULT_SIDEBAR_WIDTH = 288;
+export const DEFAULT_SPLIT_RATIO = 0.5;
 
 export const useAppStore = create<AppState>()(
   persist(
@@ -18,9 +27,16 @@ export const useAppStore = create<AppState>()(
       activeWorkspaceId: null,
       activeNavSection: "history",
       sidebarCollapsed: false,
+      sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
+      splitDirection: "vertical",
+      splitRatio: DEFAULT_SPLIT_RATIO,
       setActiveWorkspaceId: (id) => set({ activeWorkspaceId: id }),
       setActiveNavSection: (section) => set({ activeNavSection: section }),
       toggleSidebar: () => set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed })),
+      setSidebarWidth: (width) =>
+        set({ sidebarWidth: Math.min(540, Math.max(200, Math.round(width))) }),
+      setSplitDirection: (splitDirection) => set({ splitDirection }),
+      setSplitRatio: (ratio) => set({ splitRatio: Math.min(0.82, Math.max(0.18, ratio)) }),
     }),
     {
       name: "getman-ui-state",
