@@ -102,3 +102,32 @@ class ApiRequest(TimeStampedModel):
 
     def __str__(self) -> str:
         return f"{self.method} {self.name}"
+
+
+class RequestExample(TimeStampedModel):
+    """Saved redacted request/response example used in auto-generated API documentation."""
+
+    request = models.ForeignKey(
+        ApiRequest,
+        on_delete=models.CASCADE,
+        related_name="examples",
+    )
+    name = models.CharField(max_length=160)
+    request_method = models.CharField(
+        max_length=10, choices=HttpMethod.choices, default=HttpMethod.GET
+    )
+    request_url = models.TextField(blank=True, default="")
+    request_headers = models.JSONField(default=dict, blank=True)
+    request_body = models.TextField(blank=True, default="")
+    response_status = models.PositiveSmallIntegerField(default=200)
+    response_headers = models.JSONField(default=dict, blank=True)
+    response_body = models.TextField(blank=True, default="")
+
+    class Meta:
+        ordering = ["created_at"]
+        indexes = [
+            models.Index(fields=["request", "created_at"], name="rex_req_created_idx"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.request.name}: {self.name} ({self.response_status})"

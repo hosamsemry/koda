@@ -7,6 +7,7 @@ import json
 import logging
 from collections.abc import Iterable
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 from django.conf import settings
@@ -138,3 +139,54 @@ def redact_secrets_in_text(text: str, secrets: Iterable[str]) -> str:
     for secret in sorted({s for s in secrets if s}, key=len, reverse=True):
         result = result.replace(secret, REDACTED_VALUE)
     return result
+
+
+def redact_url_query(url: str) -> str:
+    """Redact sensitive query parameter values in a URL while preserving {{templates}}."""
+    if not url or "?" not in url:
+        return url
+    parts = urlsplit(url)
+    if not parts.query:
+        return url
+    pairs = parse_qsl(parts.query, keep_blank_values=True)
+    changed = False
+    redacted_pairs: list[tuple[str, str]] = []
+    for k, v in pairs:
+        if is_sensitive_key(k) and v and not (v.startswith("{{") and v.endswith("}}")):
+            redacted_pairs.append((k, REDACTED_VALUE))
+            changed = True
+        else:
+            redacted_pairs.append((k, v))
+    if not changed:
+        return url
+    return urlunsplit(
+        (
+            parts.scheme,
+            parts.netloc,
+            parts.path,
+            urlencode(redacted_pairs, doseq=True),
+            parts.fragment,
+        )
+    )
+
+
+def redact_json_value(value: Any) -> Any:
+    """Recursively redact sensitive keys in parsed JSON objects or arrays."""
+    if isinstance(value, dict):
+        return redact_mapping(value)
+    if isinstance(value, list):
+        return [redact_json_value(item) for item in value]
+    return value
+
+
+def redact_json_body(raw_body: str) -> str:
+    """If raw_body is JSON, redact sensitive keys recursively; otherwise return as-is."""
+    if not raw_body or not raw_body.strip():
+        return raw_body
+    try:
+        parsed = json.loads(raw_body)
+    except ValueError:
+        return raw_body
+    if not isinstance(parsed, (dict, list)):
+        return raw_body
+    return json.dumps(redact_json_value(parsed), indent=2)

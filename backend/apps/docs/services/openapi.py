@@ -1,0 +1,569 @@
+"""OpenAPI 3.0.x / 3.1.x JSON & YAML import and OpenAPI 3.0.3 export service."""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+from urllib.parse import urlparse
+
+import yaml
+from django.db import transaction
+
+from apps.collections.models import ApiRequest, Collection, Folder, RequestExample
+from apps.collections.services.collections import CollectionService
+from apps.core.exceptions import DomainError
+from apps.core.services.crypto import REDACTED_VALUE, is_sensitive_key, redact_json_value
+from apps.environments.models import Variable, VariableScope
+from apps.execution.models import AuthType, BodyType
+from apps.workspaces.models import Workspace
+
+OPENAPI_HTTP_METHODS = ("get", "post", "put", "patch", "delete", "head", "options")
+_VAR_PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}")
+_PATH_PARAM_RE = re.compile(r"\{([A-Za-z0-9_.-]+)\}")
+
+
+class OpenApiService:
+    """Converts between Getman Collections and OpenAPI 3.0 specifications."""
+
+    @staticmethod
+    def export_openapi_30(collection: Collection) -> dict[str, Any]:
+        folders = {str(f.id): f for f in Folder.objects.filter(collection=collection)}
+        requests = list(
+            ApiRequest.objects.filter(collection=collection)
+            .prefetch_related("examples")
+            .order_by("position", "created_at")
+        )
+
+        servers_seen: list[str] = []
+        paths: dict[str, dict[str, Any]] = {}
+        security_schemes: dict[str, dict[str, Any]] = {}
+        tags_seen: dict[str, str] = {}
+
+        for req in requests:
+            server_url, path_key = _split_server_and_path(req.url)
+            if server_url and server_url not in servers_seen:
+                servers_seen.append(server_url)
+
+            method_lower = req.method.lower()
+            if method_lower not in OPENAPI_HTTP_METHODS:
+                continue
+
+            operation: dict[str, Any] = {
+                "summary": req.name,
+                "description": req.description or "",
+                "responses": {},
+            }
+
+            if req.folder_id and str(req.folder_id) in folders:
+                folder = folders[str(req.folder_id)]
+                operation["tags"] = [folder.name]
+                tags_seen.setdefault(folder.name, folder.description or "")
+
+            # Parameters (path + query + non-sensitive headers)
+            parameters: list[dict[str, Any]] = []
+            seen_path_params: set[str] = set()
+            for pname in _PATH_PARAM_RE.findall(path_key):
+                if pname not in seen_path_params:
+                    seen_path_params.add(pname)
+                    parameters.append(
+                        {
+                            "name": pname,
+                            "in": "path",
+                            "required": True,
+                            "schema": {"type": "string"},
+                        }
+                    )
+            for p in req.query_params or []:
+                if isinstance(p, dict) and p.get("key") and p.get("enabled", True):
+                    pkey = str(p["key"])
+                    pval = REDACTED_VALUE if is_sensitive_key(pkey) else str(p.get("value", ""))
+                    parameters.append(
+                        {
+                            "name": pkey,
+                            "in": "query",
+                            "required": False,
+                            "schema": {"type": "string", "example": pval},
+                        }
+                    )
+            for h in req.headers or []:
+                if (
+                    isinstance(h, dict)
+                    and h.get("key")
+                    and h.get("enabled", True)
+                    and not is_sensitive_key(str(h["key"]))
+                ):
+                    parameters.append(
+                        {
+                            "name": str(h["key"]),
+                            "in": "header",
+                            "required": False,
+                            "schema": {"type": "string", "example": str(h.get("value", ""))},
+                        }
+                    )
+            if parameters:
+                operation["parameters"] = parameters
+
+            # Security scheme (metadata only — never secrets)
+            sec_name = _register_security_scheme(req.auth_type, security_schemes)
+            if sec_name:
+                operation["security"] = [{sec_name: []}]
+
+            # Request body
+            req_body = _build_openapi_request_body(req)
+            if req_body is not None:
+                operation["requestBody"] = req_body
+
+            # Responses from saved RequestExamples (fallback to 200 OK)
+            examples = list(req.examples.all())
+            if examples:
+                for ex in examples:
+                    code_str = str(ex.response_status)
+                    content_obj: dict[str, Any] = {}
+                    if ex.response_body:
+                        try:
+                            parsed = json.loads(ex.response_body)
+                            content_obj["application/json"] = {
+                                "schema": _infer_json_schema(parsed),
+                                "example": parsed,
+                            }
+                        except ValueError:
+                            content_obj["text/plain"] = {
+                                "schema": {"type": "string"},
+                                "example": ex.response_body[:2000],
+                            }
+                    resp_entry: dict[str, Any] = {"description": ex.name}
+                    if content_obj:
+                        resp_entry["content"] = content_obj
+                    operation["responses"][code_str] = resp_entry
+            else:
+                operation["responses"]["200"] = {"description": "Successful response"}
+
+            paths.setdefault(path_key, {})[method_lower] = operation
+
+        spec: dict[str, Any] = {
+            "openapi": "3.0.3",
+            "info": {
+                "title": collection.name,
+                "version": "1.0.0",
+                "description": collection.description or "",
+            },
+            "servers": [{"url": s} for s in servers_seen]
+            if servers_seen
+            else [{"url": "http://localhost:8000"}],
+            "paths": paths,
+        }
+        if tags_seen:
+            spec["tags"] = [{"name": k, "description": v} for k, v in tags_seen.items()]
+        if security_schemes:
+            spec["components"] = {"securitySchemes": security_schemes}
+        return spec
+
+    @classmethod
+    @transaction.atomic
+    def import_openapi(cls, workspace: Workspace, raw_spec: dict[str, Any] | str) -> Collection:
+        if isinstance(raw_spec, str):
+            try:
+                spec = yaml.safe_load(raw_spec)
+            except yaml.YAMLError as exc:
+                raise DomainError(
+                    f"Failed to parse OpenAPI JSON/YAML: {exc}",
+                    code="invalid_openapi_spec",
+                ) from exc
+        else:
+            spec = raw_spec
+
+        if not isinstance(spec, dict) or not (
+            str(spec.get("openapi", "")).startswith("3.") or "paths" in spec
+        ):
+            raise DomainError(
+                "Invalid OpenAPI 3.x document. Expected an object with 'openapi' and 'paths'.",
+                code="invalid_openapi_spec",
+            )
+
+        info = spec.get("info") if isinstance(spec.get("info"), dict) else {}
+        title = str(info.get("title") or "Imported OpenAPI Collection").strip()[:160]
+        description = str(info.get("description") or "")
+
+        collection = CollectionService.create_collection(
+            workspace,
+            {"name": title, "description": description},
+        )
+
+        # Configure {{base_url}} from servers[0]
+        base_url_prefix = ""
+        servers = spec.get("servers")
+        if isinstance(servers, list) and servers and isinstance(servers[0], dict):
+            server_url = str(servers[0].get("url") or "").rstrip("/")
+            if server_url:
+                Variable.objects.create(
+                    workspace=workspace,
+                    scope=VariableScope.COLLECTION,
+                    collection=collection,
+                    key="base_url",
+                    value_plain=server_url,
+                    is_secret=False,
+                    enabled=True,
+                )
+                base_url_prefix = "{{base_url}}"
+
+        components = spec.get("components") if isinstance(spec.get("components"), dict) else {}
+        sec_schemes = (
+            components.get("securitySchemes")
+            if isinstance(components.get("securitySchemes"), dict)
+            else {}
+        )
+        default_auth_type = _infer_auth_type(spec.get("security"), sec_schemes)
+
+        folders_by_tag: dict[str, Folder] = {}
+        req_positions: dict[str | None, int] = {}
+
+        paths = spec.get("paths") if isinstance(spec.get("paths"), dict) else {}
+        for path_str, path_item in paths.items():
+            if not isinstance(path_item, dict):
+                continue
+            path_params = (
+                path_item.get("parameters") if isinstance(path_item.get("parameters"), list) else []
+            )
+
+            for method_lower in OPENAPI_HTTP_METHODS:
+                operation = path_item.get(method_lower)
+                if not isinstance(operation, dict):
+                    continue
+
+                # Determine folder from first tag
+                folder: Folder | None = None
+                tags = operation.get("tags")
+                if isinstance(tags, list) and tags:
+                    tag_name = str(tags[0]).strip()[:160]
+                    if tag_name:
+                        if tag_name not in folders_by_tag:
+                            folders_by_tag[tag_name] = Folder.objects.create(
+                                collection=collection,
+                                name=tag_name,
+                                position=len(folders_by_tag),
+                            )
+                        folder = folders_by_tag[tag_name]
+
+                op_params = list(path_params)
+                if isinstance(operation.get("parameters"), list):
+                    op_params.extend(operation["parameters"])
+
+                query_params: list[dict[str, Any]] = []
+                headers: list[dict[str, Any]] = []
+                for raw_p in op_params:
+                    p = _resolve_ref(raw_p, components)
+                    if not isinstance(p, dict) or not p.get("name"):
+                        continue
+                    loc = str(p.get("in") or "").lower()
+                    sample = _extract_param_example(p)
+                    if loc == "query":
+                        query_params.append(
+                            {"key": str(p["name"]), "value": sample, "enabled": True}
+                        )
+                    elif loc == "header":
+                        headers.append({"key": str(p["name"]), "value": sample, "enabled": True})
+
+                body_type, body_raw, body_form = _parse_openapi_request_body(
+                    operation.get("requestBody"), components
+                )
+                auth_type = (
+                    _infer_auth_type(operation.get("security"), sec_schemes)
+                    if "security" in operation
+                    else default_auth_type
+                )
+
+                # Convert OpenAPI {id} path params into Getman {{id}} templates
+                normalized_path = str(path_str)
+                if not normalized_path.startswith("/"):
+                    normalized_path = f"/{normalized_path}"
+                templated_path = re.sub(r"\{([A-Za-z0-9_.-]+)\}", r"{{\1}}", normalized_path)
+                full_url = (
+                    f"{base_url_prefix}{templated_path}" if base_url_prefix else templated_path
+                )
+
+                fkey = str(folder.id) if folder else None
+                pos = req_positions.get(fkey, 0)
+                req_positions[fkey] = pos + 1
+
+                req_name = str(
+                    operation.get("summary") or f"{method_lower.upper()} {path_str}"
+                ).strip()[:200]
+                api_req = ApiRequest.objects.create(
+                    collection=collection,
+                    folder=folder,
+                    name=req_name,
+                    description=str(operation.get("description") or ""),
+                    method=method_lower.upper(),
+                    url=full_url,
+                    query_params=query_params,
+                    headers=headers,
+                    body_type=body_type,
+                    body_raw=body_raw,
+                    body_form=body_form,
+                    auth_type=auth_type,
+                    position=pos,
+                )
+
+                # Import response examples when present
+                responses = operation.get("responses")
+                if isinstance(responses, dict):
+                    for status_str, raw_resp_obj in responses.items():
+                        if not str(status_str).isdigit():
+                            continue
+                        status_int = int(status_str)
+                        if not (100 <= status_int <= 599):
+                            continue
+                        resp_obj = _resolve_ref(raw_resp_obj, components)
+                        if not isinstance(resp_obj, dict):
+                            continue
+                        resp_example = _extract_response_example(resp_obj, components)
+                        if resp_example is not None:
+                            RequestExample.objects.create(
+                                request=api_req,
+                                name=str(resp_obj.get("description") or f"HTTP {status_str}")[:160],
+                                request_method=api_req.method,
+                                request_url=full_url,
+                                response_status=status_int,
+                                response_body=resp_example,
+                            )
+
+        return collection
+
+
+def _split_server_and_path(raw_url: str) -> tuple[str, str]:
+    url = (raw_url or "").strip()
+    if not url:
+        return "", "/"
+    if url.startswith("{{"):
+        # e.g. {{base_url}}/api/v1/users -> path=/api/v1/users
+        slash_idx = url.find("/")
+        path = url[slash_idx:] if slash_idx != -1 else "/"
+        path = path.split("?", 1)[0]
+        return "", _VAR_PLACEHOLDER_RE.sub(r"{\1}", path) or "/"
+
+    parsed = urlparse(url)
+    server = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else ""
+    path = parsed.path or "/"
+    path = _VAR_PLACEHOLDER_RE.sub(r"{\1}", path)
+    return server, path if path.startswith("/") else f"/{path}"
+
+
+def _register_security_scheme(auth_type: str, schemes: dict[str, dict[str, Any]]) -> str | None:
+    if auth_type == AuthType.BEARER:
+        schemes.setdefault("bearerAuth", {"type": "http", "scheme": "bearer"})
+        return "bearerAuth"
+    if auth_type == AuthType.BASIC:
+        schemes.setdefault("basicAuth", {"type": "http", "scheme": "basic"})
+        return "basicAuth"
+    if auth_type == AuthType.API_KEY:
+        schemes.setdefault("apiKeyAuth", {"type": "apiKey", "in": "header", "name": "X-API-Key"})
+        return "apiKeyAuth"
+    if auth_type == AuthType.OAUTH2:
+        schemes.setdefault(
+            "oauth2Auth",
+            {
+                "type": "oauth2",
+                "flows": {
+                    "clientCredentials": {
+                        "tokenUrl": "https://example.com/oauth/token",
+                        "scopes": {},
+                    }
+                },
+            },
+        )
+        return "oauth2Auth"
+    return None
+
+
+def _build_openapi_request_body(req: ApiRequest) -> dict[str, Any] | None:
+    if req.body_type == BodyType.JSON and req.body_raw.strip():
+        try:
+            parsed = redact_json_value(json.loads(req.body_raw))
+            return {
+                "content": {
+                    "application/json": {
+                        "schema": _infer_json_schema(parsed),
+                        "example": parsed,
+                    }
+                }
+            }
+        except ValueError:
+            return {"content": {"application/json": {"schema": {"type": "object"}}}}
+    if req.body_type == BodyType.URLENCODED and req.body_form:
+        props = {
+            str(r["key"]): {"type": "string"}
+            for r in req.body_form
+            if isinstance(r, dict) and r.get("key")
+        }
+        return {
+            "content": {
+                "application/x-www-form-urlencoded": {
+                    "schema": {"type": "object", "properties": props}
+                }
+            }
+        }
+    if req.body_type == BodyType.FORM_DATA and req.body_form:
+        props = {
+            str(r["key"]): {"type": "string"}
+            for r in req.body_form
+            if isinstance(r, dict) and r.get("key")
+        }
+        return {
+            "content": {"multipart/form-data": {"schema": {"type": "object", "properties": props}}}
+        }
+    if req.body_type == BodyType.RAW and req.body_raw:
+        ct = req.body_raw_content_type or "text/plain"
+        return {"content": {ct: {"schema": {"type": "string"}, "example": req.body_raw[:1000]}}}
+    return None
+
+
+def _infer_json_schema(value: Any) -> dict[str, Any]:
+    if isinstance(value, bool):
+        return {"type": "boolean"}
+    if isinstance(value, int):
+        return {"type": "integer"}
+    if isinstance(value, float):
+        return {"type": "number"}
+    if isinstance(value, str):
+        return {"type": "string"}
+    if isinstance(value, list):
+        item_schema = _infer_json_schema(value[0]) if value else {"type": "string"}
+        return {"type": "array", "items": item_schema}
+    if isinstance(value, dict):
+        return {
+            "type": "object",
+            "properties": {str(k): _infer_json_schema(v) for k, v in value.items()},
+        }
+    return {"type": "string", "nullable": True}
+
+
+def _resolve_ref(obj: Any, components: dict[str, Any], depth: int = 0) -> Any:
+    if depth > 6 or not isinstance(obj, dict) or "$ref" not in obj:
+        return obj
+    ref = str(obj["$ref"])
+    if not ref.startswith("#/components/"):
+        return obj
+    parts = ref[len("#/components/") :].split("/")
+    cur: Any = components
+    for part in parts:
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        else:
+            return obj
+    return _resolve_ref(cur, components, depth + 1)
+
+
+def _sample_from_schema(schema: Any, components: dict[str, Any], depth: int = 0) -> Any:
+    if depth > 5:
+        return None
+    s = _resolve_ref(schema, components)
+    if not isinstance(s, dict):
+        return ""
+    if "example" in s:
+        return s["example"]
+    if "default" in s:
+        return s["default"]
+    if "enum" in s and isinstance(s["enum"], list) and s["enum"]:
+        return s["enum"][0]
+    t = s.get("type")
+    if t == "object" or "properties" in s:
+        props = s.get("properties") if isinstance(s.get("properties"), dict) else {}
+        return {k: _sample_from_schema(v, components, depth + 1) for k, v in props.items()}
+    if t == "array":
+        return [_sample_from_schema(s.get("items", {}), components, depth + 1)]
+    if t == "integer":
+        return 0
+    if t == "number":
+        return 0.0
+    if t == "boolean":
+        return True
+    return "string"
+
+
+def _extract_param_example(param: dict[str, Any]) -> str:
+    if "example" in param:
+        return str(param["example"])
+    schema = param.get("schema")
+    if isinstance(schema, dict):
+        if "example" in schema:
+            return str(schema["example"])
+        if "default" in schema:
+            return str(schema["default"])
+    return ""
+
+
+def _parse_openapi_request_body(
+    req_body: Any, components: dict[str, Any]
+) -> tuple[str, str, list[dict[str, Any]]]:
+    body = _resolve_ref(req_body, components)
+    if not isinstance(body, dict):
+        return BodyType.NONE, "", []
+    content = body.get("content")
+    if not isinstance(content, dict):
+        return BodyType.NONE, "", []
+
+    if "application/json" in content and isinstance(content["application/json"], dict):
+        media = content["application/json"]
+        if "example" in media:
+            sample = media["example"]
+        else:
+            sample = _sample_from_schema(media.get("schema", {}), components)
+        return BodyType.JSON, json.dumps(sample, indent=2), []
+
+    if "application/x-www-form-urlencoded" in content:
+        media = content["application/x-www-form-urlencoded"]
+        schema = (
+            _resolve_ref(media.get("schema", {}), components) if isinstance(media, dict) else {}
+        )
+        props = schema.get("properties", {}) if isinstance(schema, dict) else {}
+        rows = [{"key": str(k), "value": "", "enabled": True} for k in props]
+        return BodyType.URLENCODED, "", rows
+
+    if "multipart/form-data" in content:
+        media = content["multipart/form-data"]
+        schema = (
+            _resolve_ref(media.get("schema", {}), components) if isinstance(media, dict) else {}
+        )
+        props = schema.get("properties", {}) if isinstance(schema, dict) else {}
+        rows = [{"key": str(k), "value": "", "enabled": True} for k in props]
+        return BodyType.FORM_DATA, "", rows
+
+    return BodyType.NONE, "", []
+
+
+def _extract_response_example(resp_obj: dict[str, Any], components: dict[str, Any]) -> str | None:
+    content = resp_obj.get("content")
+    if not isinstance(content, dict):
+        return None
+    if "application/json" in content and isinstance(content["application/json"], dict):
+        media = content["application/json"]
+        if "example" in media:
+            return json.dumps(media["example"], indent=2)
+        if "schema" in media:
+            return json.dumps(_sample_from_schema(media["schema"], components), indent=2)
+    return None
+
+
+def _infer_auth_type(security: Any, schemes: dict[str, Any]) -> str:
+    if not isinstance(security, list) or not security:
+        return AuthType.NONE
+    first = security[0]
+    if not isinstance(first, dict) or not first:
+        return AuthType.NONE
+    scheme_name = next(iter(first.keys()))
+    scheme = schemes.get(scheme_name)
+    if not isinstance(scheme, dict):
+        return AuthType.NONE
+    stype = str(scheme.get("type") or "").lower()
+    if stype == "http":
+        http_scheme = str(scheme.get("scheme") or "").lower()
+        if http_scheme == "bearer":
+            return AuthType.BEARER
+        if http_scheme == "basic":
+            return AuthType.BASIC
+    if stype == "apikey":
+        return AuthType.API_KEY
+    if stype == "oauth2":
+        return AuthType.OAUTH2
+    return AuthType.NONE

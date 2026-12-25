@@ -45,6 +45,7 @@ INSTALLED_APPS = [
     "apps.testing",
     "apps.monitoring",
     "apps.analytics",
+    "apps.docs",
 ]
 
 MIDDLEWARE = [
