@@ -1,3 +1,15 @@
+x-backend-env: &backend-env
+  DJANGO_SETTINGS_MODULE: ${DJANGO_SETTINGS_MODULE:-config.settings.dev}
+  POSTGRES_DB: ${POSTGRES_DB:-getman}
+  POSTGRES_USER: ${POSTGRES_USER:-getman}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-getman_dev_password}
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: 5432
+  REDIS_URL: redis://redis:6379/0
+  CELERY_BROKER_URL: redis://redis:6379/1
+  CELERY_RESULT_BACKEND: redis://redis:6379/2
+  REWRITE_LOCALHOST_FOR_DOCKER: ${DOCKER_REWRITE_LOCALHOST:-true}
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -7,7 +19,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-getman}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-getman_dev_password}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - getman_pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -20,7 +32,7 @@ services:
     image: redis:7-alpine
     restart: unless-stopped
     ports:
-      - "${REDIS_PORT:-6379}:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     volumes:
       - getman_redisdata:/data
     healthcheck:
@@ -30,6 +42,7 @@ services:
       retries: 10
 
   api:
+    image: getman-backend:local
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -38,18 +51,12 @@ services:
       - path: .env
         required: false
     environment:
-      DJANGO_SETTINGS_MODULE: ${DJANGO_SETTINGS_MODULE:-config.settings.dev}
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: 5432
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/1
-      CELERY_RESULT_BACKEND: redis://redis:6379/2
-      REWRITE_LOCALHOST_FOR_DOCKER: ${REWRITE_LOCALHOST_FOR_DOCKER:-true}
+      <<: *backend-env
     command: >
       sh -c "python manage.py migrate --noinput &&
-             python manage.py runserver 0.0.0.0:8000"
+             exec gunicorn config.wsgi:application --bind 0.0.0.0:8000 --worker-class gthread --workers 3 --threads 8 --timeout 195"
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     healthcheck:
@@ -58,7 +65,7 @@ services:
           "CMD",
           "python",
           "-c",
-          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/')",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/', timeout=4)",
         ]
       interval: 5s
       timeout: 5s
@@ -70,6 +77,7 @@ services:
         condition: service_healthy
 
   worker:
+    image: getman-backend:local
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -78,21 +86,22 @@ services:
       - path: .env
         required: false
     environment:
-      DJANGO_SETTINGS_MODULE: ${DJANGO_SETTINGS_MODULE:-config.settings.dev}
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: 5432
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/1
-      CELERY_RESULT_BACKEND: redis://redis:6379/2
-      REWRITE_LOCALHOST_FOR_DOCKER: ${REWRITE_LOCALHOST_FOR_DOCKER:-true}
+      <<: *backend-env
     command: celery -A config worker --loglevel=info --concurrency=4
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A config inspect ping -d celery@$$HOSTNAME --timeout=4 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
     depends_on:
       api:
         condition: service_healthy
 
   beat:
+    image: getman-backend:local
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -101,12 +110,7 @@ services:
       - path: .env
         required: false
     environment:
-      DJANGO_SETTINGS_MODULE: ${DJANGO_SETTINGS_MODULE:-config.settings.dev}
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: 5432
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/1
-      CELERY_RESULT_BACKEND: redis://redis:6379/2
+      <<: *backend-env
     command: celery -A config beat --loglevel=info
     depends_on:
       api:
@@ -116,9 +120,16 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/api/v1}
     restart: unless-stopped
     ports:
-      - "3000:80"
+      - "127.0.0.1:3000:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:80/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
     depends_on:
       api:
         condition: service_healthy

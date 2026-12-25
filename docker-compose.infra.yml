@@ -1,6 +1,6 @@
 # Lightweight infrastructure-only compose file for native Windows / Linux development.
-# Runs PostgreSQL + Redis while Django, Celery (--pool=threads on Windows), and React run natively
-# so requests to localhost / 127.0.0.1 hit host services directly with zero Docker networking overhead.
+# Runs PostgreSQL + Redis bound to 127.0.0.1 while Django, Celery (--pool=threads on Windows),
+# and React run natively so requests to localhost / 127.0.0.1 hit host services directly.
 
 services:
   postgres:
@@ -11,7 +11,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-getman}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-getman_dev_password}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - getman_infra_pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -24,7 +24,7 @@ services:
     image: redis:7-alpine
     restart: unless-stopped
     ports:
-      - "${REDIS_PORT:-6379}:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     volumes:
       - getman_infra_redisdata:/data
     healthcheck:

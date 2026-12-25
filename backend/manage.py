@@ -5,6 +5,9 @@ import sys
 
 
 def main() -> None:
+    from config.env import load_project_env
+
+    load_project_env()
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings.dev")
     try:
         from django.core.management import execute_from_command_line

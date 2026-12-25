@@ -15,21 +15,37 @@ fi
 
 if [[ ! -x "$BACKEND_DIR/.venv/bin/python" ]]; then
   python3 -m venv "$BACKEND_DIR/.venv"
+fi
+
+REQ_HASH="$(cat "$BACKEND_DIR/requirements.txt" "$BACKEND_DIR/requirements-dev.txt" | sha256sum | awk '{print $1}')"
+REQ_STAMP="$BACKEND_DIR/.venv/.deps.sha256"
+if [[ ! -f "$REQ_STAMP" ]] || [[ "$(cat "$REQ_STAMP")" != "$REQ_HASH" ]]; then
   "$BACKEND_DIR/.venv/bin/pip" install -r "$BACKEND_DIR/requirements-dev.txt"
+  echo "$REQ_HASH" > "$REQ_STAMP"
 fi
 
 (cd "$BACKEND_DIR" && .venv/bin/python manage.py migrate --noinput)
 
-if [[ ! -d "$FRONTEND_DIR/node_modules" ]]; then
+LOCK_HASH="$(sha256sum "$FRONTEND_DIR/package-lock.json" | awk '{print $1}')"
+LOCK_STAMP="$FRONTEND_DIR/node_modules/.lock.sha256"
+if [[ ! -d "$FRONTEND_DIR/node_modules" ]] || [[ ! -f "$LOCK_STAMP" ]] || [[ "$(cat "$LOCK_STAMP")" != "$LOCK_HASH" ]]; then
   (cd "$FRONTEND_DIR" && npm install)
+  echo "$LOCK_HASH" > "$LOCK_STAMP"
 fi
 
-trap 'kill 0' EXIT
+PIDS=()
+cleanup() {
+  for pid in "${PIDS[@]:-}"; do
+    kill "$pid" 2>/dev/null || true
+  done
+  wait 2>/dev/null || true
+}
+trap cleanup INT TERM EXIT
 
-(cd "$BACKEND_DIR" && .venv/bin/python manage.py runserver 127.0.0.1:8000) &
-(cd "$BACKEND_DIR" && .venv/bin/celery -A config worker --loglevel=info --concurrency=4) &
-(cd "$BACKEND_DIR" && .venv/bin/celery -A config beat --loglevel=info) &
-(cd "$FRONTEND_DIR" && npm run dev) &
+(cd "$BACKEND_DIR" && .venv/bin/python manage.py runserver 127.0.0.1:8000) & PIDS+=($!)
+(cd "$BACKEND_DIR" && .venv/bin/celery -A config worker --loglevel=info --concurrency=4) & PIDS+=($!)
+(cd "$BACKEND_DIR" && .venv/bin/celery -A config beat --loglevel=info) & PIDS+=($!)
+(cd "$FRONTEND_DIR" && npm run dev) & PIDS+=($!)
 
-echo "Getman running -> UI: http://localhost:5173 | API: http://127.0.0.1:8000/api/v1/health/"
-wait
+echo "Getman running -> UI: http://127.0.0.1:5173 | API: http://127.0.0.1:8000/api/v1/health/"
+wait -n "${PIDS[@]}"
