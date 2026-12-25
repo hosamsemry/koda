@@ -77,7 +77,7 @@ npm run build
 ## Build Phases
 - [x] **Phase 1:** Foundation, PostgreSQL + Redis + Celery setup, Fernet encryption, structured logging, multi-workspace API & React Workspace Shell, Windows & Docker setup.
 - [x] **Phase 2:** HTTP Request Execution Engine, Auth Tabs, Request History & Split-Pane Request Builder UI.
-- [ ] **Phase 3:** Collections, Nested Folders, Scoped Environments & Postman v2.1 Import/Export.
+- [x] **Phase 3:** Collections, Nested Folders, Scoped Environments & Postman v2.1 Import/Export.
 - [ ] **Phase 4:** Automated Test Suites, Declarative Assertions, Chained Extractors & Scheduled Runs.
 - [ ] **Phase 5:** API Monitoring, In-App Alerts & Analytics Dashboard.
 - [ ] **Phase 6:** Auto-Generated API Docs, OpenAPI 3.x Import/Export & Hardening.
