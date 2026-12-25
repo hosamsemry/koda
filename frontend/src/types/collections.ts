@@ -1,4 +1,5 @@
 import type { AuthConfig, AuthType, BodyType, HttpMethod } from "./execution";
+import type { AssertionRule, VariableExtractorRule } from "./testing";
 
 export interface SavedKeyValue {
   key: string;
@@ -30,6 +31,8 @@ export interface SavedApiRequest extends SavedRequestSummary {
   timeout_ms: number | null;
   follow_redirects: boolean;
   verify_ssl: boolean;
+  assertions?: AssertionRule[];
+  extractors?: VariableExtractorRule[];
   created_at: string;
 }
 

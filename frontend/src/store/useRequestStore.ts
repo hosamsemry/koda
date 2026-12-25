@@ -36,6 +36,8 @@ export function createDefaultTab(overrides?: Partial<RequestTab>): RequestTab {
     bodyRawContentType: "text/plain",
     authType: "none",
     authConfig: {},
+    assertions: [],
+    extractors: [],
     timeoutMs: null,
     followRedirects: true,
     verifySsl: true,
@@ -230,6 +232,8 @@ export const useRequestStore = create<RequestBuilderState>((set, get) => ({
       headers: source.headers.map((r) => ({ ...r, id: uid() })),
       bodyForm: source.bodyForm.map((r) => ({ ...r, id: uid() })),
       authConfig: { ...source.authConfig },
+      assertions: (source.assertions || []).map((a) => ({ ...a, id: uid() })),
+      extractors: (source.extractors || []).map((e) => ({ ...e, id: uid() })),
       response: null,
     };
     set((state) => ({
@@ -300,6 +304,8 @@ export const useRequestStore = create<RequestBuilderState>((set, get) => ({
       bodyRawContentType: req.body_raw_content_type || "text/plain",
       authType: req.auth_type,
       authConfig: { ...(req.auth_config || {}) },
+      assertions: (req.assertions || []).map((a) => ({ ...a, id: a.id || uid() })),
+      extractors: (req.extractors || []).map((e) => ({ ...e, id: e.id || uid() })),
       timeoutMs: req.timeout_ms,
       followRedirects: req.follow_redirects,
       verifySsl: req.verify_ssl,

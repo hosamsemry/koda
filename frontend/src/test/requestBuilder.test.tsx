@@ -1,6 +1,8 @@
+import { fireEvent, render, screen } from "@testing-library/react";
 import { AxiosError } from "axios";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
+import { TestsPanel } from "../components/request/TestsPanel";
 import { extractApiError } from "../lib/api";
 import {
   buildCurlCommand,
@@ -211,5 +213,31 @@ describe("URL normalization and API error extraction", () => {
       },
     });
     expect(extractApiError(err)).toBe("name: Workspace name cannot be blank.");
+  });
+});
+
+describe("TestsPanel declarative assertions and extractors", () => {
+  it("adds assertion and extractor rules via buttons", () => {
+    const onAssertions = vi.fn();
+    const onExtractors = vi.fn();
+
+    render(
+      <TestsPanel
+        assertions={[]}
+        extractors={[]}
+        onChangeAssertions={onAssertions}
+        onChangeExtractors={onExtractors}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Add Assertion/i }));
+    expect(onAssertions).toHaveBeenCalledWith([
+      expect.objectContaining({ target: "status_code", operator: "eq", expected_value: "200" }),
+    ]);
+
+    fireEvent.click(screen.getByRole("button", { name: /Add Extractor/i }));
+    expect(onExtractors).toHaveBeenCalledWith([
+      expect.objectContaining({ source: "json_path", target_variable: "extracted_id" }),
+    ]);
   });
 });

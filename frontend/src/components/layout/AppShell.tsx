@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 
 import { useActivateEnvironment, useEnvironments } from "../../hooks/useEnvironments";
+import { useTestSuites } from "../../hooks/useTesting";
 import {
   useCreateWorkspace,
   useDeleteWorkspace,
@@ -10,11 +11,14 @@ import {
 } from "../../hooks/useWorkspaces";
 import { DEFAULT_SIDEBAR_WIDTH, useAppStore } from "../../store/useAppStore";
 import { useRequestStore } from "../../store/useRequestStore";
+import type { TestRunDetail } from "../../types/testing";
 import type { NavSection, Workspace, WorkspacePayload } from "../../types/workspace";
 import { CollectionsPanel } from "../collections/CollectionsPanel";
 import { EnvironmentsPanel } from "../environments/EnvironmentsPanel";
 import { HistoryPanel } from "../history/HistoryPanel";
 import { RequestBuilder } from "../request/RequestBuilder";
+import { TestSuitesPanel } from "../testing/TestSuitesPanel";
+import { TestSuiteWorkspace } from "../testing/TestSuiteWorkspace";
 import { WorkspaceModal } from "../workspaces/WorkspaceModal";
 import { NavRail } from "./NavRail";
 import { ResizeHandle } from "./ResizeHandle";
@@ -35,7 +39,6 @@ const SECTION_META: Record<NavSection, { title: string; phase?: string; summary:
   },
   tests: {
     title: "Test Suites",
-    phase: "Phase 4",
     summary: "Chain requests declaratively with JSONPath extractors, assertions, and schedules.",
   },
   monitors: {
@@ -76,6 +79,8 @@ export function AppShell() {
   const [modalOpen, setModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState<"create" | "edit">("create");
   const [editingWorkspace, setEditingWorkspace] = useState<Workspace | null>(null);
+  const [selectedSuiteId, setSelectedSuiteId] = useState<string | null>(null);
+  const [quickSuiteRun, setQuickSuiteRun] = useState<TestRunDetail | null>(null);
 
   const activeWorkspace = useMemo(() => {
     if (workspaces.length === 0) return null;
@@ -84,20 +89,28 @@ export function AppShell() {
   }, [workspaces, activeWorkspaceId]);
 
   const { data: environments = [] } = useEnvironments(activeWorkspace?.id ?? null);
+  const { data: testSuites = [] } = useTestSuites(activeWorkspace?.id ?? null);
   const activateEnv = useActivateEnvironment();
   const activeEnvironment = useMemo(
     () => environments.find((e) => e.is_active) ?? null,
     [environments]
   );
+  const selectedSuite = useMemo(
+    () => testSuites.find((s) => s.id === selectedSuiteId) ?? null,
+    [testSuites, selectedSuiteId]
+  );
+
+  const resolvedWorkspaceId = activeWorkspace?.id ?? null;
 
   useEffect(() => {
-    if (activeWorkspace) {
-      if (activeWorkspace.id !== activeWorkspaceId) {
-        setActiveWorkspaceId(activeWorkspace.id);
-      }
-      useRequestStore.getState().setWorkspace(activeWorkspace.id);
+    if (!resolvedWorkspaceId) return;
+    if (resolvedWorkspaceId !== activeWorkspaceId) {
+      setActiveWorkspaceId(resolvedWorkspaceId);
     }
-  }, [activeWorkspace, activeWorkspaceId, setActiveWorkspaceId]);
+    useRequestStore.getState().setWorkspace(resolvedWorkspaceId);
+    setSelectedSuiteId(null);
+    setQuickSuiteRun(null);
+  }, [resolvedWorkspaceId, activeWorkspaceId, setActiveWorkspaceId]);
 
   async function handleModalSubmit(payload: WorkspacePayload) {
     if (modalMode === "create") {
@@ -181,6 +194,21 @@ export function AppShell() {
                 <div className="min-h-0 flex-1">
                   <EnvironmentsPanel workspaceId={activeWorkspace?.id ?? null} />
                 </div>
+              ) : activeNavSection === "tests" ? (
+                <div className="min-h-0 flex-1">
+                  <TestSuitesPanel
+                    workspaceId={activeWorkspace?.id ?? null}
+                    selectedSuiteId={selectedSuiteId}
+                    onSelectSuite={(id) => {
+                      setQuickSuiteRun(null);
+                      setSelectedSuiteId(id);
+                    }}
+                    onQuickRunComplete={(suiteId, run) => {
+                      setSelectedSuiteId(suiteId);
+                      setQuickSuiteRun(run);
+                    }}
+                  />
+                </div>
               ) : (
                 <div className="flex flex-1 flex-col items-center justify-center p-5 text-center">
                   <p className="text-xs leading-relaxed text-slate-400">{sectionInfo.summary}</p>
@@ -209,6 +237,17 @@ export function AppShell() {
                 startup scripts).
               </p>
             </div>
+          ) : activeNavSection === "tests" && selectedSuite && activeWorkspace ? (
+            <TestSuiteWorkspace
+              workspaceId={activeWorkspace.id}
+              suite={selectedSuite}
+              environments={environments}
+              initialRun={quickSuiteRun}
+              onBackToBuilder={() => {
+                setSelectedSuiteId(null);
+                setActiveNavSection("collections");
+              }}
+            />
           ) : (
             <RequestBuilder
               workspaceId={activeWorkspace?.id ?? null}

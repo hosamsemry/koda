@@ -2,7 +2,6 @@ import {
   Check,
   Columns2,
   Copy,
-  FlaskConical,
   Loader2,
   Plus,
   Rows2,
@@ -19,6 +18,7 @@ import {
   useUpdateSavedRequest,
 } from "../../hooks/useCollections";
 import { useExecuteRequest } from "../../hooks/useExecution";
+import { useSyncRequestRules } from "../../hooks/useTesting";
 import { extractApiError } from "../../lib/api";
 import {
   buildCurlCommand,
@@ -41,6 +41,7 @@ import { AuthPanel } from "./AuthPanel";
 import { CodeEditor } from "./CodeEditor";
 import { KeyValueEditor } from "./KeyValueEditor";
 import { ResponsePane } from "./ResponsePane";
+import { TestsPanel } from "./TestsPanel";
 
 interface RequestBuilderProps {
   workspaceId: string | null;
@@ -86,6 +87,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
   const { data: collections = [] } = useCollectionsTree(workspaceId);
   const createSavedRequest = useCreateSavedRequest();
   const updateSavedRequest = useUpdateSavedRequest();
+  const syncRequestRules = useSyncRequestRules();
 
   const safeSplitRatio = Number.isFinite(splitRatio)
     ? Math.min(0.82, Math.max(0.18, splitRatio))
@@ -168,6 +170,15 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
         follow_redirects: activeTab.followRedirects,
         verify_ssl: activeTab.verifySsl,
         save_history: true,
+        assertions: (activeTab.assertions || []).map(
+          ({ target, property, operator, expected_value, enabled }) => ({
+            target,
+            property,
+            operator,
+            expected_value,
+            enabled,
+          })
+        ),
       });
       setTabResponse(targetTabId, response);
     } catch (err) {
@@ -224,6 +235,27 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
             folderId: activeTab.folderId ?? null,
           }),
         });
+        await syncRequestRules.mutateAsync({
+          requestId: saved.id,
+          assertions: (activeTab.assertions || []).map(
+            ({ target, property, operator, expected_value, enabled }) => ({
+              target,
+              property,
+              operator,
+              expected_value,
+              enabled,
+            })
+          ),
+          extractors: (activeTab.extractors || [])
+            .filter((e) => e.target_variable.trim())
+            .map(({ source, expression, target_variable, is_secret, enabled }) => ({
+              source,
+              expression,
+              target_variable: target_variable.trim(),
+              is_secret,
+              enabled,
+            })),
+        });
         markTabSaved(targetTabId, saved);
         setJustSaved(true);
         setTimeout(() => setJustSaved(false), 1400);
@@ -243,6 +275,29 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
   }) {
     const targetTabId = activeTab.id;
     const saved = await createSavedRequest.mutateAsync(buildSavePayload(target));
+    if ((activeTab.assertions?.length ?? 0) > 0 || (activeTab.extractors?.length ?? 0) > 0) {
+      await syncRequestRules.mutateAsync({
+        requestId: saved.id,
+        assertions: (activeTab.assertions || []).map(
+          ({ target: aTarget, property, operator, expected_value, enabled }) => ({
+            target: aTarget,
+            property,
+            operator,
+            expected_value,
+            enabled,
+          })
+        ),
+        extractors: (activeTab.extractors || [])
+          .filter((e) => e.target_variable.trim())
+          .map(({ source, expression, target_variable, is_secret, enabled }) => ({
+            source,
+            expression,
+            target_variable: target_variable.trim(),
+            is_secret,
+            enabled,
+          })),
+      });
+    }
     markTabSaved(targetTabId, saved);
     setJustSaved(true);
     setTimeout(() => setJustSaved(false), 1400);
@@ -462,7 +517,13 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
                 },
                 { id: "headers", label: "Headers", count: enabledHeadersCount },
                 { id: "body", label: "Body", dot: activeTab.bodyType !== "none" },
-                { id: "tests", label: "Tests" },
+                {
+                  id: "tests",
+                  label: "Tests",
+                  count:
+                    (activeTab.assertions?.filter((a) => a.enabled).length ?? 0) +
+                    (activeTab.extractors?.filter((e) => e.enabled).length ?? 0),
+                },
                 { id: "docs", label: "Docs", dot: Boolean(activeTab.description?.trim()) },
                 { id: "settings", label: "Settings" },
               ] as { id: RequestEditorTab; label: string; count?: number; dot?: boolean }[]
@@ -613,16 +674,12 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
             )}
 
             {editorTab === "tests" && (
-              <div className="flex flex-col items-center justify-center gap-2 p-8 text-center">
-                <FlaskConical className="h-5 w-5 text-amber-400" />
-                <p className="text-xs font-medium text-slate-300">
-                  Declarative Assertions & Variable Extractors
-                </p>
-                <p className="max-w-sm text-[11px] text-slate-500">
-                  Arriving in Phase 4 — validate status codes, JSONPath fields, headers, and
-                  response latency thresholds without executing scripts on the server.
-                </p>
-              </div>
+              <TestsPanel
+                assertions={activeTab.assertions ?? []}
+                extractors={activeTab.extractors ?? []}
+                onChangeAssertions={(assertions) => updateActiveTab({ assertions })}
+                onChangeExtractors={(extractors) => updateActiveTab({ extractors })}
+              />
             )}
 
             {editorTab === "docs" && (

@@ -34,6 +34,13 @@ export interface ExecuteRequestPayload {
   follow_redirects: boolean;
   verify_ssl: boolean;
   save_history?: boolean;
+  assertions?: {
+    target: string;
+    property: string;
+    operator: string;
+    expected_value: string;
+    enabled: boolean;
+  }[];
 }
 
 export function useExecuteRequest() {

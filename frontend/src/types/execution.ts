@@ -1,3 +1,5 @@
+import type { AssertionResult, AssertionRule, VariableExtractorRule } from "./testing";
+
 export type HttpMethod =
   | "GET"
   | "POST"
@@ -67,6 +69,7 @@ export interface ExecutionResponse {
   error_message: string;
   resolved_variables_count?: number;
   unresolved_variables?: string[];
+  assertion_results?: AssertionResult[];
 }
 
 export interface RequestTab {
@@ -88,6 +91,8 @@ export interface RequestTab {
   bodyRawContentType: string;
   authType: AuthType;
   authConfig: AuthConfig;
+  assertions: AssertionRule[];
+  extractors: VariableExtractorRule[];
   timeoutMs: number | null;
   followRedirects: boolean;
   verifySsl: boolean;

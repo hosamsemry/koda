@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, Copy, Loader2, Send } from "lucide-react";
+import { AlertTriangle, Check, CheckCircle2, Copy, Loader2, Send, XCircle } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import {
@@ -17,7 +17,7 @@ interface ResponsePaneProps {
   requestError: string | null;
 }
 
-type ResponseTab = "body" | "headers" | "metrics";
+type ResponseTab = "body" | "headers" | "tests" | "metrics";
 
 function detectLanguage(contentType: string, isJson: boolean): "json" | "xml" | "html" | "text" {
   const ct = contentType.toLowerCase();
@@ -87,6 +87,9 @@ export function ResponsePane({ response, isLoading, requestError }: ResponsePane
   }
 
   const headerEntries = Object.entries(response.response_headers || {});
+  const assertionResults = response.assertion_results ?? [];
+  const passedTests = assertionResults.filter((r) => r.passed).length;
+  const failedTests = assertionResults.length - passedTests;
   const lang = detectLanguage(response.response_content_type, response.is_json);
 
   return (
@@ -94,7 +97,7 @@ export function ResponsePane({ response, isLoading, requestError }: ResponsePane
       {/* Metrics & Status Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/50 px-3 py-2">
         <div className="flex items-center gap-1">
-          {(["body", "headers", "metrics"] as ResponseTab[]).map((tab) => (
+          {(["body", "headers", "tests", "metrics"] as ResponseTab[]).map((tab) => (
             <button
               key={tab}
               type="button"
@@ -105,10 +108,21 @@ export function ResponsePane({ response, isLoading, requestError }: ResponsePane
                   : "text-slate-400 hover:bg-slate-800/50 hover:text-slate-200"
               }`}
             >
-              {tab}
+              {tab === "tests" ? "Test Results" : tab}
               {tab === "headers" && (
                 <span className="ml-1.5 rounded bg-slate-950 px-1 py-0.2 font-mono text-[10px] text-slate-400">
                   {headerEntries.length}
+                </span>
+              )}
+              {tab === "tests" && assertionResults.length > 0 && (
+                <span
+                  className={`ml-1.5 rounded px-1.5 py-0.2 font-mono text-[10px] ${
+                    failedTests === 0
+                      ? "bg-emerald-500/20 text-emerald-300"
+                      : "bg-rose-500/20 text-rose-300"
+                  }`}
+                >
+                  {passedTests}/{assertionResults.length}
                 </span>
               )}
             </button>
@@ -231,6 +245,50 @@ export function ResponsePane({ response, isLoading, requestError }: ResponsePane
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {/* Test Results Tab */}
+      {activeTab === "tests" && (
+        <div className="min-h-0 flex-1 overflow-y-auto p-3">
+          {assertionResults.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-slate-800 p-6 text-center text-xs text-slate-500">
+              No assertions were evaluated for this request. Add rules in the{" "}
+              <span className="font-medium text-slate-300">Tests</span> tab and click Send.
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {assertionResults.map((res, idx) => (
+                <div
+                  key={idx}
+                  className={`flex items-start justify-between gap-3 rounded-lg border px-3 py-2 text-xs ${
+                    res.passed
+                      ? "border-emerald-500/20 bg-emerald-500/5"
+                      : "border-rose-500/30 bg-rose-500/10"
+                  }`}
+                >
+                  <div className="flex items-start gap-2">
+                    {res.passed ? (
+                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                    ) : (
+                      <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+                    )}
+                    <div>
+                      <div className="font-mono text-slate-200">
+                        {res.target}
+                        {res.property ? `(${res.property})` : ""}{" "}
+                        <span className="text-amber-300">{res.operator}</span> {res.expected}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-slate-400">{res.message}</div>
+                    </div>
+                  </div>
+                  <div className="shrink-0 font-mono text-[11px] text-slate-400">
+                    actual: <span className="text-slate-200">{res.actual}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
