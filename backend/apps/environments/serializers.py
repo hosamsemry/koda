@@ -39,10 +39,12 @@ class EnvironmentSerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance: Environment) -> dict:
         data = super().to_representation(instance)
-        vars_qs = Variable.objects.filter(
-            environment=instance, scope=VariableScope.ENVIRONMENT
-        ).order_by("key", "created_at")
-        data["variables"] = [VariableService.serialize_variable(v) for v in vars_qs]
+        vars_list = getattr(instance, "prefetched_env_variables", None)
+        if vars_list is None:
+            vars_list = Variable.objects.filter(
+                environment=instance, scope=VariableScope.ENVIRONMENT
+            ).order_by("key", "created_at")
+        data["variables"] = [VariableService.serialize_variable(v) for v in vars_list]
         return data
 
 

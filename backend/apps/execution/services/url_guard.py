@@ -6,6 +6,7 @@ import ipaddress
 import socket
 from urllib.parse import urlparse, urlunparse
 
+import httpx
 from django.conf import settings
 from rest_framework import status
 
@@ -25,7 +26,8 @@ def _is_blocked_ip(ip_str: str) -> bool:
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
     return (
-        ip.is_private
+        not ip.is_global
+        or ip.is_private
         or ip.is_loopback
         or ip.is_link_local
         or ip.is_multicast
@@ -60,6 +62,19 @@ class UrlSafetyService:
         if not hostname:
             raise UrlSafetyError("Request URL must include a valid hostname.", code="invalid_url")
 
+        try:
+            port = parsed.port
+        except ValueError as exc:
+            raise UrlSafetyError(
+                "Request URL contains an invalid port number (check unresolved {{variables}}).",
+                code="invalid_url",
+            ) from exc
+
+        try:
+            httpx.URL(url)
+        except httpx.InvalidURL as exc:
+            raise UrlSafetyError(f"Malformed request URL: {exc}", code="invalid_url") from exc
+
         should_block = (
             getattr(settings, "GETMAN_BLOCK_PRIVATE_IPS", False)
             if block_private_ips is None
@@ -73,13 +88,13 @@ class UrlSafetyService:
 
         if should_block:
             UrlSafetyService._assert_public_host(
-                hostname, parsed.port or (443 if scheme == "https" else 80)
+                hostname, port or (443 if scheme == "https" else 80)
             )
 
         if should_rewrite and hostname.lower() in LOCALHOST_HOSTS:
             netloc = "host.docker.internal"
-            if parsed.port:
-                netloc = f"{netloc}:{parsed.port}"
+            if port:
+                netloc = f"{netloc}:{port}"
             if parsed.username:
                 auth = parsed.username
                 if parsed.password:

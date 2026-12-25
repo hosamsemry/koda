@@ -28,7 +28,11 @@ def run_scheduled_test_suite(test_suite_id: str) -> dict[str, str]:
 @shared_task(name="apps.testing.tasks.run_test_suite_async")
 def run_test_suite_async(test_suite_id: str, environment_id: str | None = None) -> dict[str, str]:
     """Background Celery worker task for on-demand async test suite execution."""
-    suite = TestSuite.objects.select_related("workspace", "environment").get(id=test_suite_id)
+    try:
+        suite = TestSuite.objects.select_related("workspace", "environment").get(id=test_suite_id)
+    except TestSuite.DoesNotExist:
+        logger.warning("Async test suite %s no longer exists.", test_suite_id)
+        return {"status": "missing", "test_suite_id": test_suite_id}
     env = Environment.objects.filter(id=environment_id).first() if environment_id else None
     run = TestSuiteRunnerService.run_suite(
         suite,

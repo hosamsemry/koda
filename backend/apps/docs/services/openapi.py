@@ -185,9 +185,21 @@ class OpenApiService:
         title = str(info.get("title") or "Imported OpenAPI Collection").strip()[:160]
         description = str(info.get("description") or "")
 
+        components = spec.get("components") if isinstance(spec.get("components"), dict) else {}
+        sec_schemes = (
+            components.get("securitySchemes")
+            if isinstance(components.get("securitySchemes"), dict)
+            else {}
+        )
+        default_auth_type = _infer_auth_type(spec.get("security"), sec_schemes)
+
         collection = CollectionService.create_collection(
             workspace,
-            {"name": title, "description": description},
+            {
+                "name": title,
+                "description": description,
+                "default_auth_type": default_auth_type,
+            },
         )
 
         # Configure {{base_url}} from servers[0]
@@ -206,14 +218,6 @@ class OpenApiService:
                     enabled=True,
                 )
                 base_url_prefix = "{{base_url}}"
-
-        components = spec.get("components") if isinstance(spec.get("components"), dict) else {}
-        sec_schemes = (
-            components.get("securitySchemes")
-            if isinstance(components.get("securitySchemes"), dict)
-            else {}
-        )
-        default_auth_type = _infer_auth_type(spec.get("security"), sec_schemes)
 
         folders_by_tag: dict[str, Folder] = {}
         req_positions: dict[str | None, int] = {}
@@ -509,14 +513,15 @@ def _parse_openapi_request_body(
             sample = media["example"]
         else:
             sample = _sample_from_schema(media.get("schema", {}), components)
-        return BodyType.JSON, json.dumps(sample, indent=2), []
+        return BodyType.JSON, json.dumps(sample, indent=2, default=str), []
 
     if "application/x-www-form-urlencoded" in content:
         media = content["application/x-www-form-urlencoded"]
         schema = (
             _resolve_ref(media.get("schema", {}), components) if isinstance(media, dict) else {}
         )
-        props = schema.get("properties", {}) if isinstance(schema, dict) else {}
+        raw_props = schema.get("properties") if isinstance(schema, dict) else None
+        props = raw_props if isinstance(raw_props, dict) else {}
         rows = [{"key": str(k), "value": "", "enabled": True} for k in props]
         return BodyType.URLENCODED, "", rows
 
@@ -525,7 +530,8 @@ def _parse_openapi_request_body(
         schema = (
             _resolve_ref(media.get("schema", {}), components) if isinstance(media, dict) else {}
         )
-        props = schema.get("properties", {}) if isinstance(schema, dict) else {}
+        raw_props = schema.get("properties") if isinstance(schema, dict) else None
+        props = raw_props if isinstance(raw_props, dict) else {}
         rows = [{"key": str(k), "value": "", "enabled": True} for k in props]
         return BodyType.FORM_DATA, "", rows
 
@@ -539,9 +545,10 @@ def _extract_response_example(resp_obj: dict[str, Any], components: dict[str, An
     if "application/json" in content and isinstance(content["application/json"], dict):
         media = content["application/json"]
         if "example" in media:
-            return json.dumps(media["example"], indent=2)
+            return json.dumps(media["example"], indent=2, default=str)
         if "schema" in media:
-            return json.dumps(_sample_from_schema(media["schema"], components), indent=2)
+            sample = _sample_from_schema(media["schema"], components)
+            return json.dumps(sample, indent=2, default=str)
     return None
 
 

@@ -87,6 +87,30 @@ class OAuth2TokenRequestSerializer(serializers.Serializer):
     client_secret = serializers.CharField(max_length=2048, allow_blank=True, default="")
     scope = serializers.CharField(max_length=512, allow_blank=True, required=False, default="")
     audience = serializers.CharField(max_length=512, allow_blank=True, required=False, default="")
+    workspace_id = serializers.PrimaryKeyRelatedField(
+        queryset=Workspace.objects.all(),
+        required=False,
+        allow_null=True,
+        source="workspace",
+    )
+    request_id = serializers.PrimaryKeyRelatedField(
+        queryset=ApiRequest.objects.select_related("collection").all(),
+        required=False,
+        allow_null=True,
+        source="api_request",
+    )
+    collection_id = serializers.PrimaryKeyRelatedField(
+        queryset=Collection.objects.all(),
+        required=False,
+        allow_null=True,
+        source="collection",
+    )
+    environment_id = serializers.PrimaryKeyRelatedField(
+        queryset=Environment.objects.all(),
+        required=False,
+        allow_null=True,
+        source="environment",
+    )
 
 
 class RequestHistoryListSerializer(serializers.ModelSerializer):

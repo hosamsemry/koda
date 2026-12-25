@@ -1,5 +1,6 @@
 from typing import Any
 
+from django.db.models import Prefetch
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.request import Request
@@ -23,7 +24,15 @@ class EnvironmentViewSet(viewsets.ModelViewSet):
     pagination_class = None
 
     def get_queryset(self):
-        qs = Environment.objects.all()
+        qs = Environment.objects.prefetch_related(
+            Prefetch(
+                "variables",
+                queryset=Variable.objects.filter(scope=VariableScope.ENVIRONMENT).order_by(
+                    "key", "created_at"
+                ),
+                to_attr="prefetched_env_variables",
+            )
+        ).all()
         workspace_id = self.request.query_params.get("workspace")
         if workspace_id:
             qs = qs.filter(workspace_id=workspace_id)

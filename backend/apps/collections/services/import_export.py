@@ -152,7 +152,7 @@ class CollectionTransferService:
                 items.append(_to_postman_request_item(req))
             return items
 
-        return {
+        exported: dict[str, Any] = {
             "info": {
                 "_postman_id": str(collection.id),
                 "name": collection.name,
@@ -170,6 +170,13 @@ class CollectionTransferService:
                 for v in variables
             ],
         }
+        col_auth = _to_postman_auth(
+            collection.default_auth_type,
+            _sanitized_auth_for_export(collection.default_auth_config_encrypted),
+        )
+        if col_auth:
+            exported["auth"] = col_auth
+        return exported
 
     @classmethod
     @transaction.atomic
@@ -192,41 +199,59 @@ class CollectionTransferService:
 
     @classmethod
     def _import_native(cls, workspace: Workspace, data: dict[str, Any]) -> Collection:
-        name = str(data.get("name") or "Imported Collection").strip()[:160]
+        name = (str(data.get("name") or "").strip() or "Imported Collection")[:160]
+        raw_col_auth = data.get("default_auth_config")
         collection = CollectionService.create_collection(
             workspace,
             {
                 "name": name,
                 "description": str(data.get("description") or ""),
                 "default_auth_type": _safe_auth_type(data.get("default_auth_type")),
-                "default_auth_config": data.get("default_auth_config") or {},
+                "default_auth_config": raw_col_auth if isinstance(raw_col_auth, dict) else {},
             },
         )
 
-        cls._import_variables(workspace, collection, data.get("variables") or [])
+        raw_vars = data.get("variables")
+        cls._import_variables(workspace, collection, raw_vars if isinstance(raw_vars, list) else [])
 
-        def walk_folders(folder_list: list[Any], parent: Folder | None) -> None:
+        def _safe_timeout(val: Any) -> int | None:
+            if val is None or isinstance(val, bool):
+                return None
+            try:
+                num = int(val)
+            except (TypeError, ValueError):
+                return None
+            if 1_000 <= num <= 120_000:
+                return num
+            return None
+
+        def walk_folders(folder_list: Any, parent: Folder | None) -> None:
+            if not isinstance(folder_list, list):
+                return
             for idx, entry in enumerate(folder_list):
                 if not isinstance(entry, dict):
                     continue
                 fld = Folder.objects.create(
                     collection=collection,
                     parent=parent,
-                    name=str(entry.get("name") or "Folder").strip()[:160],
+                    name=(str(entry.get("name") or "").strip() or "Folder")[:160],
                     description=str(entry.get("description") or ""),
                     position=idx,
                 )
-                walk_folders(entry.get("folders") or [], fld)
-                walk_requests(entry.get("requests") or [], fld)
+                walk_folders(entry.get("folders"), fld)
+                walk_requests(entry.get("requests"), fld)
 
-        def walk_requests(req_list: list[Any], folder: Folder | None) -> None:
+        def walk_requests(req_list: Any, folder: Folder | None) -> None:
+            if not isinstance(req_list, list):
+                return
             for idx, entry in enumerate(req_list):
                 if not isinstance(entry, dict):
                     continue
+                raw_auth = entry.get("auth_config")
                 ApiRequest.objects.create(
                     collection=collection,
                     folder=folder,
-                    name=str(entry.get("name") or "Request").strip()[:200],
+                    name=(str(entry.get("name") or "").strip() or "Request")[:200],
                     description=str(entry.get("description") or ""),
                     method=_safe_method(entry.get("method")),
                     url=str(entry.get("url") or ""),
@@ -235,19 +260,21 @@ class CollectionTransferService:
                     body_type=_safe_body_type(entry.get("body_type")),
                     body_raw=str(entry.get("body_raw") or ""),
                     body_form=_clean_kv_list(entry.get("body_form")),
-                    body_raw_content_type=str(entry.get("body_raw_content_type") or "text/plain"),
+                    body_raw_content_type=str(
+                        entry.get("body_raw_content_type") or "text/plain"
+                    )[:120],
                     auth_type=_safe_auth_type(entry.get("auth_type")),
                     auth_config_encrypted=merge_and_encrypt_auth_config(
-                        entry.get("auth_config") or {}
+                        raw_auth if isinstance(raw_auth, dict) else {}
                     ),
-                    timeout_ms=entry.get("timeout_ms"),
+                    timeout_ms=_safe_timeout(entry.get("timeout_ms")),
                     follow_redirects=bool(entry.get("follow_redirects", True)),
                     verify_ssl=bool(entry.get("verify_ssl", True)),
                     position=idx,
                 )
 
-        walk_folders(data.get("folders") or [], None)
-        walk_requests(data.get("requests") or [], None)
+        walk_folders(data.get("folders"), None)
+        walk_requests(data.get("requests"), None)
         return collection
 
     @classmethod
@@ -398,8 +425,12 @@ def _to_postman_request_item(req: ApiRequest) -> dict[str, Any]:
         url_obj["protocol"] = parsed.scheme
     if host_parts:
         url_obj["host"] = host_parts
-    if parsed.port:
-        url_obj["port"] = str(parsed.port)
+    try:
+        parsed_port = parsed.port
+    except ValueError:
+        parsed_port = None
+    if parsed_port:
+        url_obj["port"] = str(parsed_port)
     if path_parts:
         url_obj["path"] = path_parts
     if query_items:
@@ -626,11 +657,9 @@ def _create_request_from_postman(
         mode = str(pm_body.get("mode") or "").lower()
         if mode == "raw":
             body_raw = str(pm_body.get("raw") or "")
-            lang = (
-                pm_body.get("options", {}).get("raw", {}).get("language", "")
-                if isinstance(pm_body.get("options"), dict)
-                else ""
-            )
+            opts = pm_body.get("options")
+            raw_opts = opts.get("raw") if isinstance(opts, dict) else None
+            lang = raw_opts.get("language", "") if isinstance(raw_opts, dict) else ""
             if str(lang).lower() == "json":
                 body_type = BodyType.JSON
             else:

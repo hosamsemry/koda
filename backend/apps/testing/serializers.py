@@ -85,10 +85,10 @@ class TestSuiteStepReadSerializer(serializers.ModelSerializer):
         ]
 
     def get_assertion_count(self, obj: TestSuiteStep) -> int:
-        return obj.request.assertions.filter(enabled=True).count()
+        return sum(1 for a in obj.request.assertions.all() if a.enabled)
 
     def get_extractor_count(self, obj: TestSuiteStep) -> int:
-        return obj.request.extractors.filter(enabled=True).count()
+        return sum(1 for e in obj.request.extractors.all() if e.enabled)
 
 
 class TestRunSummarySerializer(serializers.ModelSerializer):

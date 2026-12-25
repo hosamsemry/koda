@@ -75,6 +75,23 @@ class Variable(TimeStampedModel):
             models.Index(fields=["environment", "key"], name="var_env_key_idx"),
             models.Index(fields=["collection", "key"], name="var_col_key_idx"),
         ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["workspace", "key"],
+                condition=models.Q(scope=VariableScope.GLOBAL),
+                name="var_global_ws_key_uniq",
+            ),
+            models.UniqueConstraint(
+                fields=["collection", "key"],
+                condition=models.Q(scope=VariableScope.COLLECTION),
+                name="var_col_key_uniq",
+            ),
+            models.UniqueConstraint(
+                fields=["environment", "key"],
+                condition=models.Q(scope=VariableScope.ENVIRONMENT),
+                name="var_env_key_uniq",
+            ),
+        ]
 
     def __str__(self) -> str:
         return f"{self.scope}:{self.key}"

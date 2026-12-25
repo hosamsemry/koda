@@ -129,5 +129,9 @@ class MonitorAlertViewSet(
         serializer = AcknowledgeAllAlertsSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         workspace = serializer.validated_data["workspace"]
-        updated = MonitorService.acknowledge_all_workspace_alerts(str(workspace.id))
+        monitor = serializer.validated_data.get("monitor")
+        updated = MonitorService.acknowledge_all_workspace_alerts(
+            str(workspace.id),
+            monitor_id=str(monitor.id) if monitor else None,
+        )
         return Response({"acknowledged_count": updated})

@@ -101,3 +101,9 @@ class AcknowledgeAllAlertsSerializer(serializers.Serializer):
         queryset=Workspace.objects.all(),
         source="workspace",
     )
+    monitor_id = serializers.PrimaryKeyRelatedField(
+        queryset=Monitor.objects.all(),
+        required=False,
+        allow_null=True,
+        source="monitor",
+    )

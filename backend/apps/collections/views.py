@@ -126,7 +126,11 @@ class ApiRequestViewSet(viewsets.ModelViewSet):
     pagination_class = None
 
     def get_queryset(self):
-        qs = ApiRequest.objects.select_related("collection", "folder").all()
+        qs = (
+            ApiRequest.objects.select_related("collection", "folder")
+            .prefetch_related("assertions", "extractors")
+            .all()
+        )
         collection_id = self.request.query_params.get("collection")
         if collection_id:
             qs = qs.filter(collection_id=collection_id)

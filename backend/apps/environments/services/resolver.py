@@ -111,13 +111,15 @@ class VariableResolverService:
         return VAR_PATTERN.sub(replacer, text)
 
     @classmethod
+    def resolve_value(cls, value: Any, ctx: VariableContext) -> Any:
+        if isinstance(value, str):
+            return cls.resolve_text(value, ctx)
+        if isinstance(value, dict):
+            return cls.resolve_dict(value, ctx)
+        if isinstance(value, list):
+            return [cls.resolve_value(item, ctx) for item in value]
+        return value
+
+    @classmethod
     def resolve_dict(cls, data: dict[str, Any], ctx: VariableContext) -> dict[str, Any]:
-        resolved: dict[str, Any] = {}
-        for k, v in data.items():
-            if isinstance(v, str):
-                resolved[k] = cls.resolve_text(v, ctx)
-            elif isinstance(v, dict):
-                resolved[k] = cls.resolve_dict(v, ctx)
-            else:
-                resolved[k] = v
-        return resolved
+        return {k: cls.resolve_value(v, ctx) for k, v in data.items()}

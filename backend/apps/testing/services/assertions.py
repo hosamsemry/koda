@@ -152,6 +152,8 @@ class AssertionEvaluatorService:
         elif spec.target == AssertionTarget.JSON_PATH:
             if json_parsed_ok:
                 found, actual = resolve_json_path(parsed_json, spec.property)
+            elif spec.operator == AssertionOperator.NOT_EXISTS:
+                found, actual = False, None
             else:
                 return {
                     "target": spec.target,
@@ -243,8 +245,10 @@ class AssertionEvaluatorService:
             return ok, "Matched." if ok else f"Expected value not to contain '{expected}'."
 
         if operator == AssertionOperator.REGEX:
+            if len(expected) > 500:
+                return False, "Regex pattern exceeds maximum allowed length (500 chars)."
             try:
-                ok = re.search(expected, str(actual)) is not None
+                ok = re.search(expected, str(actual)[:262_144]) is not None
             except re.error as exc:
                 return False, f"Invalid regex pattern: {exc}"
             return ok, "Matched." if ok else f"Value did not match regex '{expected}'."

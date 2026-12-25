@@ -79,6 +79,19 @@ def _build_safe_curl(req: ApiRequest) -> str:
                 parts.extend(["-F", shlex.quote(f"{row['key']}={row['value']}")])
 
     safe_url = redact_url_query(req.url or "http://localhost:8000")
+    enabled_params = [p for p in _redact_kv_rows(req.query_params) if p["enabled"]]
+    if enabled_params:
+        from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+        sp = urlsplit(safe_url)
+        existing_pairs = parse_qsl(sp.query, keep_blank_values=True)
+        existing_keys = {k for k, _ in existing_pairs}
+        for p in enabled_params:
+            if p["key"] not in existing_keys:
+                existing_pairs.append((p["key"], p["value"]))
+        safe_url = urlunsplit(
+            (sp.scheme, sp.netloc, sp.path, urlencode(existing_pairs, doseq=True), sp.fragment)
+        )
     parts.append(shlex.quote(safe_url))
     return " ".join(parts)
 
@@ -465,6 +478,7 @@ def create_redacted_example(
 ) -> RequestExample:
     """Persist a RequestExample with sensitive headers, query params, and JSON body scrubbed."""
     safe_req_body = redact_json_body(request_body or "")
+    safe_resp_body = redact_json_body(response_body or "")
     return RequestExample.objects.create(
         request=request_obj,
         name=name.strip()[:160],
@@ -474,5 +488,5 @@ def create_redacted_example(
         request_body=safe_req_body[:262_144],
         response_status=response_status,
         response_headers=redact_mapping(response_headers or {}),
-        response_body=(response_body or "")[:262_144],
+        response_body=safe_resp_body[:262_144],
     )

@@ -101,15 +101,33 @@ class AuthInjectorService:
             form_data["audience"] = audience.strip()
 
         timeout = httpx.Timeout(timeout_ms / 1000.0)
+        max_token_bytes = 256 * 1024
         try:
             with httpx.Client(
                 timeout=timeout, transport=transport, follow_redirects=False
             ) as client:
-                response = client.post(
+                with client.stream(
+                    "POST",
                     safe_url,
                     data=form_data,
                     headers={"Accept": "application/json"},
-                )
+                ) as response:
+                    status_code = response.status_code
+                    chunks: list[bytes] = []
+                    total = 0
+                    for chunk in response.iter_bytes():
+                        total += len(chunk)
+                        if total > max_token_bytes:
+                            raise DomainError(
+                                "OAuth 2.0 token endpoint response exceeded maximum allowed size.",
+                                code="oauth2_response_too_large",
+                                status_code=status.HTTP_502_BAD_GATEWAY,
+                            )
+                        chunks.append(chunk)
+                    encoding = response.encoding or "utf-8"
+                    raw_body = b"".join(chunks).decode(encoding, errors="replace")
+        except DomainError:
+            raise
         except httpx.TimeoutException as exc:
             raise DomainError(
                 "OAuth 2.0 token request timed out.",
@@ -124,21 +142,30 @@ class AuthInjectorService:
             ) from exc
 
         try:
-            payload = response.json()
+            import json as _json
+
+            payload = _json.loads(raw_body)
         except ValueError as exc:
             raise DomainError(
                 "OAuth 2.0 token endpoint returned non-JSON response "
-                f"(HTTP {response.status_code}).",
+                f"(HTTP {status_code}).",
                 code="oauth2_invalid_response",
                 status_code=status.HTTP_502_BAD_GATEWAY,
             ) from exc
 
-        if response.status_code >= 400 or "access_token" not in payload:
+        if not isinstance(payload, dict):
+            raise DomainError(
+                f"OAuth 2.0 token endpoint returned unexpected JSON payload (HTTP {status_code}).",
+                code="oauth2_invalid_response",
+                status_code=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        if status_code >= 400 or "access_token" not in payload:
             err_msg = (
                 payload.get("error_description") or payload.get("error") or "Token fetch failed"
             )
             raise DomainError(
-                f"OAuth 2.0 token endpoint error ({response.status_code}): {err_msg}",
+                f"OAuth 2.0 token endpoint error ({status_code}): {err_msg}",
                 code="oauth2_token_error",
                 status_code=status.HTTP_400_BAD_REQUEST,
             )

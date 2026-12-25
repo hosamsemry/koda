@@ -9,7 +9,8 @@ _TOKEN_RE = re.compile(
     r"""
     \.([A-Za-z0-9_\-$]+)            # .field
     |\[\s*(-?\d+)\s*\]              # [0] or [-1]
-    |\[\s*['"]([^'"]+)['"]\s*\]     # ['quoted.key'] or ["quoted.key"]
+    |\[\s*'([^']+)'\s*\]            # ['quoted.key']
+    |\[\s*"([^"]+)"\s*\]            # ["quoted.key"]
     """,
     re.VERBOSE,
 )
@@ -26,7 +27,9 @@ def resolve_json_path(data: Any, path: str) -> tuple[bool, Any]:
     Returns (found, value).
     """
     expr = (path or "").strip()
-    if not expr or expr == "$":
+    if not expr:
+        return False, None
+    if expr == "$":
         return True, data
 
     if expr.startswith("$"):
@@ -46,6 +49,8 @@ def resolve_json_path(data: Any, path: str) -> tuple[bool, Any]:
             tokens.append(("index", int(match.group(2))))
         elif match.group(3) is not None:
             tokens.append(("key", match.group(3)))
+        elif match.group(4) is not None:
+            tokens.append(("key", match.group(4)))
 
     if pos != len(expr):
         return False, None

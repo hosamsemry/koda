@@ -7,10 +7,17 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
-from apps.core.services.crypto import REDACTED_VALUE, redact_mapping
+from apps.core.services.crypto import REDACTED_VALUE, redact_mapping, redact_url_query
 
 _BEARER_PATTERN = re.compile(r"(Bearer\s+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE)
 _BASIC_PATTERN = re.compile(r"(Basic\s+)[A-Za-z0-9+/=]+", re.IGNORECASE)
+_URL_PATTERN = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
+
+
+def _scrub_log_text(text: str) -> str:
+    sanitized = _BEARER_PATTERN.sub(rf"\1{REDACTED_VALUE}", text)
+    sanitized = _BASIC_PATTERN.sub(rf"\1{REDACTED_VALUE}", sanitized)
+    return _URL_PATTERN.sub(lambda m: redact_url_query(m.group(0)), sanitized)
 
 _STANDARD_RECORD_ATTRS = frozenset(
     {
@@ -42,13 +49,15 @@ _STANDARD_RECORD_ATTRS = frozenset(
 
 
 class SecretRedactionFilter(logging.Filter):
-    """Scrub Bearer/Basic tokens from formatted log messages."""
+    """Scrub Bearer/Basic tokens and sensitive URL query params from formatted log messages."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        if isinstance(record.msg, str):
-            sanitized = _BEARER_PATTERN.sub(rf"\1{REDACTED_VALUE}", record.msg)
-            sanitized = _BASIC_PATTERN.sub(rf"\1{REDACTED_VALUE}", sanitized)
-            record.msg = sanitized
+        try:
+            rendered = record.getMessage()
+        except Exception:
+            rendered = str(record.msg)
+        record.msg = _scrub_log_text(rendered)
+        record.args = ()
         return True
 
 
@@ -60,7 +69,7 @@ class JsonLogFormatter(logging.Formatter):
             "timestamp": datetime.fromtimestamp(record.created, tz=UTC).isoformat(),
             "level": record.levelname,
             "logger": record.name,
-            "message": record.getMessage(),
+            "message": _scrub_log_text(record.getMessage()),
         }
 
         extras = {
@@ -72,6 +81,6 @@ class JsonLogFormatter(logging.Formatter):
             payload["context"] = redact_mapping(extras)
 
         if record.exc_info:
-            payload["exception"] = self.formatException(record.exc_info)
+            payload["exception"] = _scrub_log_text(self.formatException(record.exc_info))
 
         return json.dumps(payload, default=str)

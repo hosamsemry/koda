@@ -93,11 +93,12 @@ class EnvironmentService:
     @staticmethod
     @transaction.atomic
     def duplicate_environment(env: Environment) -> Environment:
-        base_name = f"{env.name} (copy)"
-        candidate = base_name[:120]
+        suffix = " (copy)"
+        candidate = f"{env.name[: 120 - len(suffix)]}{suffix}"
         counter = 2
         while Environment.objects.filter(workspace=env.workspace, name__iexact=candidate).exists():
-            candidate = f"{env.name} (copy {counter})"[:120]
+            suffix = f" (copy {counter})"
+            candidate = f"{env.name[: 120 - len(suffix)]}{suffix}"
             counter += 1
 
         cloned = Environment.objects.create(
@@ -214,7 +215,15 @@ class VariableService:
             enabled = bool(item.get("enabled", True))
             item_id = str(item["id"]) if item.get("id") else None
 
+            if item_id and item_id in kept_ids:
+                raise DomainError(
+                    f"Duplicate variable id '{item_id}' in sync payload.",
+                    code="duplicate_variable_id",
+                )
+
             existing = existing_by_id.get(item_id) if item_id else existing_by_key.get(key)
+            if existing is not None and str(existing.id) in kept_ids:
+                existing = None
 
             # Determine stored plaintext/ciphertext
             if is_secret:

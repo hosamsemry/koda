@@ -9,7 +9,7 @@ from apps.workspaces.models import Workspace
 
 class CollectionSerializer(serializers.ModelSerializer):
     name = serializers.CharField(max_length=160, trim_whitespace=True)
-    default_auth_config = serializers.DictField(required=False, default=dict)
+    default_auth_config = serializers.DictField(required=False)
 
     class Meta:
         model = Collection
@@ -68,7 +68,7 @@ class ApiRequestSerializer(serializers.ModelSerializer):
     body_type = serializers.ChoiceField(choices=BodyType.choices, default=BodyType.NONE)
     body_form = KeyValueItemSerializer(many=True, required=False, default=list)
     auth_type = serializers.ChoiceField(choices=AuthType.choices, default=AuthType.NONE)
-    auth_config = serializers.DictField(required=False, default=dict)
+    auth_config = serializers.DictField(required=False)
     timeout_ms = serializers.IntegerField(
         min_value=1_000, max_value=120_000, required=False, allow_null=True
     )

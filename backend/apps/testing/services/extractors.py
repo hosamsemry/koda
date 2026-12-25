@@ -79,14 +79,24 @@ class VariableExtractorService:
                     )
                     continue
             elif spec.source == ExtractorSource.REGEX:
+                if len(spec.expression) > 500:
+                    warnings.append(
+                        f"Extractor '{var_name}' skipped: regex exceeds 500 character limit."
+                    )
+                    continue
                 try:
-                    match = re.search(spec.expression, response_body or "")
+                    match = re.search(spec.expression, (response_body or "")[:262_144])
                 except re.error as exc:
                     warnings.append(f"Extractor '{var_name}' has invalid regex: {exc}")
                     continue
                 if match is not None:
                     found = True
-                    value = match.group(1) if match.groups() else match.group(0)
+                    groups = match.groups()
+                    value = (
+                        next((g for g in groups if g is not None), match.group(0))
+                        if groups
+                        else match.group(0)
+                    )
 
             if found and value is not None:
                 if isinstance(value, (dict, list)):

@@ -8,6 +8,8 @@ from apps.workspaces.models import Workspace
 class RequestExampleSerializer(serializers.ModelSerializer):
     name = serializers.CharField(max_length=160, trim_whitespace=True)
     request_method = serializers.ChoiceField(choices=HttpMethod.choices, default=HttpMethod.GET)
+    request_headers = serializers.DictField(required=False, default=dict)
+    response_headers = serializers.DictField(required=False, default=dict)
     response_status = serializers.IntegerField(min_value=100, max_value=599, default=200)
 
     class Meta:

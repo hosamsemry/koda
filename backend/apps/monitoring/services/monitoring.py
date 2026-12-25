@@ -199,23 +199,31 @@ class MonitorService:
         return alert
 
     @staticmethod
-    def acknowledge_all_workspace_alerts(workspace_id: str) -> int:
-        return MonitorAlert.objects.filter(
+    def acknowledge_all_workspace_alerts(
+        workspace_id: str,
+        *,
+        monitor_id: str | None = None,
+    ) -> int:
+        qs = MonitorAlert.objects.filter(
             monitor__workspace_id=workspace_id,
             is_acknowledged=False,
-        ).update(is_acknowledged=True)
+        )
+        if monitor_id:
+            qs = qs.filter(monitor_id=monitor_id)
+        return qs.update(is_acknowledged=True)
 
 
 class MonitorRunnerService:
     """Executes an endpoint health check and drives the monitor status/alert state machine."""
 
     @staticmethod
-    @transaction.atomic
     def execute_check(
         monitor: Monitor,
         *,
         transport: httpx.BaseTransport | None = None,
     ) -> MonitorCheck:
+        from apps.core.services.crypto import redact_secrets_in_text
+
         req_obj = monitor.request
         auth_config = decrypt_auth_config(req_obj.auth_config_encrypted)
 
@@ -270,7 +278,9 @@ class MonitorRunnerService:
         is_up = False
         is_degraded = False
         error_message = ""
+        secret_values: list[str] = []
 
+        # Execute external HTTP I/O outside any DB transaction to avoid holding connections open
         try:
             resp = RequestExecutionService.execute(exec_req, transport=transport)
             status_code = resp.status_code
@@ -284,6 +294,7 @@ class MonitorRunnerService:
                     collection_id=str(req_obj.collection_id),
                     environment_id=str(monitor.environment_id) if monitor.environment_id else None,
                 )
+                secret_values = list(var_ctx.secret_values)
                 specs = [
                     AssertionSpec(
                         target=a.target,
@@ -324,93 +335,133 @@ class MonitorRunnerService:
             assertions_passed = False
             error_message = exc.message
 
-        if (
-            is_up
-            and monitor.latency_threshold_ms
-            and response_time_ms > monitor.latency_threshold_ms
-        ):
-            is_degraded = True
+        safe_error_message = redact_secrets_in_text(error_message, secret_values)
 
-        check = MonitorCheck.objects.create(
-            monitor=monitor,
-            status_code=status_code,
-            response_time_ms=response_time_ms,
-            is_up=is_up,
-            is_degraded=is_degraded,
-            assertions_passed=assertions_passed,
-            error_message=error_message,
-        )
+        # Acquire row lock inside a short transaction to prevent lost-update / duplicate-alert races
+        with transaction.atomic():
+            try:
+                locked = Monitor.objects.select_for_update().get(pk=monitor.pk)
+            except Monitor.DoesNotExist:
+                return MonitorCheck(
+                    monitor_id=monitor.pk,
+                    status_code=status_code,
+                    response_time_ms=response_time_ms,
+                    is_up=is_up,
+                    is_degraded=is_degraded,
+                    assertions_passed=assertions_passed,
+                    error_message=safe_error_message,
+                )
 
-        # Update monitor state machine & generate in-app alerts
-        prev_status = monitor.current_status
-        now = timezone.now()
-        monitor.last_checked_at = now
-        monitor.last_response_time_ms = response_time_ms
-        monitor.last_status_code = status_code
+            if (
+                is_up
+                and locked.latency_threshold_ms
+                and response_time_ms > locked.latency_threshold_ms
+            ):
+                is_degraded = True
 
-        if not is_up:
-            monitor.consecutive_failures += 1
-            if monitor.consecutive_failures >= monitor.failure_threshold:
-                monitor.current_status = MonitorStatus.DOWN
-                if prev_status != MonitorStatus.DOWN:
-                    MonitorAlert.objects.create(
-                        monitor=monitor,
-                        alert_type=AlertType.DOWN,
-                        message=(
-                            f"Monitor '{monitor.name}' is DOWN after "
-                            f"{monitor.consecutive_failures} consecutive failure(s): "
-                            f"{error_message or 'check failed'}"
-                        ),
-                    )
-            elif prev_status == MonitorStatus.UNKNOWN:
-                monitor.current_status = MonitorStatus.DEGRADED
-        else:
-            monitor.consecutive_failures = 0
-            if prev_status == MonitorStatus.DOWN:
-                MonitorAlert.objects.filter(
-                    monitor=monitor,
-                    resolved_at__isnull=True,
-                    alert_type=AlertType.DOWN,
-                ).update(resolved_at=now)
-            if is_degraded:
-                monitor.current_status = MonitorStatus.DEGRADED
-                if prev_status != MonitorStatus.DEGRADED:
-                    MonitorAlert.objects.create(
-                        monitor=monitor,
-                        alert_type=AlertType.HIGH_LATENCY,
-                        message=(
-                            f"Monitor '{monitor.name}' latency ({response_time_ms} ms) exceeded "
-                            f"threshold ({monitor.latency_threshold_ms} ms)."
-                        ),
-                    )
+            check = MonitorCheck.objects.create(
+                monitor=locked,
+                status_code=status_code,
+                response_time_ms=response_time_ms,
+                is_up=is_up,
+                is_degraded=is_degraded,
+                assertions_passed=assertions_passed,
+                error_message=safe_error_message,
+            )
+
+            # Update monitor state machine & generate in-app alerts
+            now = timezone.now()
+            locked.last_checked_at = now
+            locked.last_response_time_ms = response_time_ms
+            locked.last_status_code = status_code
+
+            has_open_down = MonitorAlert.objects.filter(
+                monitor=locked,
+                resolved_at__isnull=True,
+                alert_type=AlertType.DOWN,
+            ).exists()
+            has_open_latency = MonitorAlert.objects.filter(
+                monitor=locked,
+                resolved_at__isnull=True,
+                alert_type=AlertType.HIGH_LATENCY,
+            ).exists()
+
+            if not is_up:
+                locked.consecutive_failures += 1
+                if locked.consecutive_failures >= locked.failure_threshold:
+                    locked.current_status = MonitorStatus.DOWN
+                    if has_open_latency:
+                        MonitorAlert.objects.filter(
+                            monitor=locked,
+                            resolved_at__isnull=True,
+                            alert_type=AlertType.HIGH_LATENCY,
+                        ).update(resolved_at=now)
+                    if not has_open_down:
+                        MonitorAlert.objects.create(
+                            monitor=locked,
+                            alert_type=AlertType.DOWN,
+                            message=(
+                                f"Monitor '{locked.name}' is DOWN after "
+                                f"{locked.consecutive_failures} consecutive failure(s): "
+                                f"{safe_error_message or 'check failed'}"
+                            ),
+                        )
+                elif locked.current_status == MonitorStatus.UNKNOWN:
+                    locked.current_status = MonitorStatus.DEGRADED
             else:
-                monitor.current_status = MonitorStatus.UP
-                if prev_status in {MonitorStatus.DOWN, MonitorStatus.DEGRADED}:
+                locked.consecutive_failures = 0
+                if has_open_down:
                     MonitorAlert.objects.filter(
-                        monitor=monitor,
+                        monitor=locked,
                         resolved_at__isnull=True,
-                        alert_type__in=[AlertType.DOWN, AlertType.HIGH_LATENCY],
+                        alert_type=AlertType.DOWN,
                     ).update(resolved_at=now)
-                    MonitorAlert.objects.create(
-                        monitor=monitor,
-                        alert_type=AlertType.RECOVERED,
-                        message=(
-                            f"Monitor '{monitor.name}' recovered (HTTP {status_code}, "
-                            f"{response_time_ms} ms)."
-                        ),
-                        resolved_at=now,
-                    )
+                if is_degraded:
+                    locked.current_status = MonitorStatus.DEGRADED
+                    if not has_open_latency:
+                        MonitorAlert.objects.create(
+                            monitor=locked,
+                            alert_type=AlertType.HIGH_LATENCY,
+                            message=(
+                                f"Monitor '{locked.name}' latency ({response_time_ms} ms) "
+                                f"exceeded threshold ({locked.latency_threshold_ms} ms)."
+                            ),
+                        )
+                else:
+                    locked.current_status = MonitorStatus.UP
+                    if has_open_down or has_open_latency:
+                        MonitorAlert.objects.filter(
+                            monitor=locked,
+                            resolved_at__isnull=True,
+                            alert_type__in=[AlertType.DOWN, AlertType.HIGH_LATENCY],
+                        ).update(resolved_at=now)
+                        MonitorAlert.objects.create(
+                            monitor=locked,
+                            alert_type=AlertType.RECOVERED,
+                            message=(
+                                f"Monitor '{locked.name}' recovered (HTTP {status_code}, "
+                                f"{response_time_ms} ms)."
+                            ),
+                            resolved_at=now,
+                        )
 
-        monitor.save(
-            update_fields=[
-                "consecutive_failures",
-                "current_status",
-                "last_checked_at",
-                "last_response_time_ms",
-                "last_status_code",
-                "updated_at",
-            ]
-        )
+            locked.save(
+                update_fields=[
+                    "consecutive_failures",
+                    "current_status",
+                    "last_checked_at",
+                    "last_response_time_ms",
+                    "last_status_code",
+                    "updated_at",
+                ]
+            )
+
+            # Sync in-memory monitor instance for callers holding the reference
+            monitor.consecutive_failures = locked.consecutive_failures
+            monitor.current_status = locked.current_status
+            monitor.last_checked_at = locked.last_checked_at
+            monitor.last_response_time_ms = locked.last_response_time_ms
+            monitor.last_status_code = locked.last_status_code
 
         logger.info(
             "Executed monitor health check",

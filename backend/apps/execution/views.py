@@ -82,10 +82,43 @@ class OAuth2TokenView(APIView):
     throttle_scope = "request_execution"
 
     def post(self, request: Request) -> Response:
+        from apps.collections.services.auth_crypto import resolve_execution_auth_config
+        from apps.environments.services.resolver import VariableResolverService
+
         serializer = OAuth2TokenRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        d = serializer.validated_data
+
+        api_req = d.get("api_request")
+        workspace = d.get("workspace") or (api_req.collection.workspace if api_req else None)
+        collection = d.get("collection") or (api_req.collection if api_req else None)
+        environment = d.get("environment")
+
+        raw_cfg = {
+            "token_url": d["token_url"],
+            "client_id": d["client_id"],
+            "client_secret": d["client_secret"],
+            "scope": d.get("scope", ""),
+            "audience": d.get("audience", ""),
+        }
+        decrypted_cfg = resolve_execution_auth_config(
+            raw_cfg,
+            api_req.auth_config_encrypted if api_req else "",
+        )
+        if workspace is not None:
+            var_ctx = VariableResolverService.build_context(
+                workspace=workspace,
+                collection=collection,
+                environment=environment,
+            )
+            decrypted_cfg = VariableResolverService.resolve_dict(decrypted_cfg, var_ctx)
+
         token_data = AuthInjectorService.fetch_oauth2_client_credentials(
-            **serializer.validated_data
+            token_url=str(decrypted_cfg.get("token_url") or ""),
+            client_id=str(decrypted_cfg.get("client_id") or ""),
+            client_secret=str(decrypted_cfg.get("client_secret") or ""),
+            scope=str(decrypted_cfg.get("scope") or ""),
+            audience=str(decrypted_cfg.get("audience") or ""),
         )
         return Response(token_data, status=status.HTTP_200_OK)
 

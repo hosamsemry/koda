@@ -14,13 +14,18 @@ from django.conf import settings
 from rest_framework import status
 
 from apps.collections.models import ApiRequest, Collection
-from apps.collections.services.auth_crypto import resolve_execution_auth_config
+from apps.collections.services.auth_crypto import (
+    decrypt_auth_config,
+    resolve_execution_auth_config,
+)
 from apps.core.exceptions import DomainError
 from apps.core.services.crypto import (
     REDACTED_VALUE,
     is_sensitive_key,
+    redact_json_value,
     redact_mapping,
     redact_secrets_in_text,
+    redact_url_query,
 )
 from apps.environments.models import Environment
 from apps.environments.services.resolver import VariableResolverService
@@ -163,15 +168,27 @@ class RequestExecutionService:
             if item.enabled and item.key.strip()
         ]
 
-        # Decrypt stored masked auth placeholders for saved requests, then interpolate variables
-        merged_auth_config = resolve_execution_auth_config(
-            req.auth_config,
-            req.api_request.auth_config_encrypted if req.api_request else "",
-        )
+        # Decrypt stored masked auth placeholders for saved requests, inheriting collection
+        # default auth when the request has auth_type == NONE and the collection defines one.
+        effective_auth_type = req.auth_type
+        if (
+            effective_auth_type == AuthType.NONE
+            and effective_collection is not None
+            and effective_collection.default_auth_type != AuthType.NONE
+        ):
+            effective_auth_type = effective_collection.default_auth_type
+            merged_auth_config = decrypt_auth_config(
+                effective_collection.default_auth_config_encrypted
+            )
+        else:
+            merged_auth_config = resolve_execution_auth_config(
+                req.auth_config,
+                req.api_request.auth_config_encrypted if req.api_request else "",
+            )
         resolved_auth_config = VariableResolverService.resolve_dict(merged_auth_config, var_ctx)
 
         # Apply auth injection
-        auth_result = AuthInjectorService.build_auth(req.auth_type, resolved_auth_config)
+        auth_result = AuthInjectorService.build_auth(effective_auth_type, resolved_auth_config)
         all_secrets = list(auth_result.secrets) + list(var_ctx.secret_values)
         # Respect explicit user-supplied auth headers (case-insensitive)
         existing_lower = {k.lower() for k in outgoing_headers}
@@ -202,13 +219,18 @@ class RequestExecutionService:
         )
 
         # Resolve timeout bounds
+        default_timeout_ms = getattr(settings, "GETMAN_DEFAULT_REQUEST_TIMEOUT_MS", 30_000)
         max_timeout_ms = getattr(settings, "GETMAN_MAX_REQUEST_TIMEOUT_MS", 120_000)
-        requested_timeout_ms = req.timeout_ms or req.workspace.default_timeout_ms
+        requested_timeout_ms = (
+            req.timeout_ms or req.workspace.default_timeout_ms or default_timeout_ms
+        )
         effective_timeout_ms = max(1_000, min(requested_timeout_ms, max_timeout_ms))
         max_response_bytes = getattr(settings, "GETMAN_MAX_RESPONSE_SIZE_BYTES", 10 * 1024 * 1024)
 
         def _validate_redirect_request(httpx_req: httpx.Request) -> None:
-            UrlSafetyService.validate_and_prepare(str(httpx_req.url))
+            rewritten = UrlSafetyService.validate_and_prepare(str(httpx_req.url))
+            if rewritten != str(httpx_req.url):
+                httpx_req.url = httpx.URL(rewritten)
 
         started = time.perf_counter()
         status_code: int | None = None
@@ -270,10 +292,18 @@ class RequestExecutionService:
                     raw_bytes = b"".join(chunks)
                     response_size = total_bytes
                     encoding = resp.encoding or "utf-8"
-                    response_body = raw_bytes.decode(encoding, errors="replace")
+                    response_body = raw_bytes.decode(encoding, errors="replace").replace(
+                        "\x00", "\ufffd"
+                    )
 
         except DomainError:
             raise
+        except httpx.InvalidURL as exc:
+            raise DomainError(
+                f"Invalid request URL: {exc}",
+                code="invalid_url",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            ) from exc
         except httpx.TimeoutException:
             is_error = True
             error_message = f"Request timed out after {effective_timeout_ms} ms."
@@ -325,8 +355,8 @@ class RequestExecutionService:
         return ExecutionResponse(
             history_id=history_id,
             method=method,
-            url=redact_secrets_in_text(final_request_url, all_secrets),
-            final_url=redact_secrets_in_text(final_url, all_secrets),
+            url=_redact_url_query(redact_secrets_in_text(final_request_url, all_secrets)),
+            final_url=_redact_url_query(redact_secrets_in_text(final_url, all_secrets)),
             status_code=status_code,
             status_text=status_text,
             response_headers=response_headers,
@@ -339,7 +369,7 @@ class RequestExecutionService:
             response_time_ms=elapsed_ms,
             redirect_count=redirect_count,
             is_error=is_error,
-            error_message=error_message,
+            error_message=redact_url_query(redact_secrets_in_text(error_message, all_secrets)),
             resolved_variables_count=var_ctx.resolved_count,
             unresolved_variables=sorted(var_ctx.unresolved),
         )
@@ -459,7 +489,10 @@ def _persist_redacted_history(
     is_error: bool,
     error_message: str,
 ) -> RequestHistory:
-    redacted_headers = redact_mapping(outgoing_headers)
+    redacted_headers = {
+        k: v if v == REDACTED_VALUE else redact_secrets_in_text(str(v), secrets)
+        for k, v in redact_mapping(outgoing_headers).items()
+    }
     redacted_url = _redact_url_query(redact_secrets_in_text(resolved_url, secrets))
     redacted_params = [
         {
@@ -475,13 +508,21 @@ def _persist_redacted_history(
         body_type=req.body_type,
         body_snapshot=body_snapshot,
         secrets=secrets,
-    )[:MAX_HISTORY_BODY_CHARS]
+    ).replace("\x00", "\ufffd")[:MAX_HISTORY_BODY_CHARS]
 
-    stored_response_body = response_body
+    stored_response_body = response_body.replace("\x00", "\ufffd")
     stored_truncated = truncated
     if len(stored_response_body) > MAX_HISTORY_BODY_CHARS:
         stored_response_body = stored_response_body[:MAX_HISTORY_BODY_CHARS]
         stored_truncated = True
+
+    redacted_response_headers = {
+        k: v if v == REDACTED_VALUE else redact_secrets_in_text(str(v), secrets)
+        for k, v in redact_mapping(response_headers).items()
+    }
+    redacted_error_message = redact_url_query(
+        redact_secrets_in_text(error_message, secrets)
+    ).replace("\x00", "\ufffd")
 
     return RequestHistory.objects.create(
         workspace=req.workspace,
@@ -496,14 +537,14 @@ def _persist_redacted_history(
         auth_type=req.auth_type,
         status_code=status_code,
         status_text=status_text,
-        response_headers=response_headers,
+        response_headers=redacted_response_headers,
         response_body=stored_response_body,
         response_body_truncated=stored_truncated,
         response_content_type=content_type[:255],
         response_size_bytes=response_size,
         response_time_ms=elapsed_ms,
         is_error=is_error,
-        error_message=error_message,
+        error_message=redacted_error_message,
     )
 
 
@@ -523,8 +564,8 @@ def _redact_body_snapshot(*, body_type: str, body_snapshot: str, secrets: list[s
     if body_type == BodyType.JSON:
         try:
             parsed = json.loads(body_snapshot)
-            if isinstance(parsed, dict):
-                cleaned = json.dumps(redact_mapping(parsed), indent=2)
+            if isinstance(parsed, (dict, list)):
+                cleaned = json.dumps(redact_json_value(parsed), indent=2)
                 return redact_secrets_in_text(cleaned, secrets)
         except ValueError:
             pass

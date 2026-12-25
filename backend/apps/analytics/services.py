@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
 from typing import Any
 
@@ -14,6 +15,8 @@ from apps.core.exceptions import DomainError
 from apps.execution.models import RequestHistory
 from apps.monitoring.models import Monitor, MonitorAlert, MonitorCheck, MonitorStatus
 from apps.testing.models import TestRun, TestRunStatus, TestSuite
+
+logger = logging.getLogger(__name__)
 
 RANGE_WINDOWS: dict[str, timedelta | None] = {
     "24h": timedelta(hours=24),
@@ -43,9 +46,15 @@ class AnalyticsService:
 
         cache_key = f"getman:analytics:v1:{workspace_id}:{range_key}"
         if not bypass_cache:
-            cached = cache.get(cache_key)
-            if cached is not None:
-                return cached
+            try:
+                cached = cache.get(cache_key)
+                if cached is not None:
+                    return cached
+            except Exception:
+                logger.warning(
+                    "Analytics cache read failed; falling back to database.",
+                    exc_info=True,
+                )
 
         now = timezone.now()
         delta = RANGE_WINDOWS[range_key]
@@ -230,5 +239,8 @@ class AnalyticsService:
             },
         }
 
-        cache.set(cache_key, payload, timeout=ANALYTICS_CACHE_TTL_SECONDS)
+        try:
+            cache.set(cache_key, payload, timeout=ANALYTICS_CACHE_TTL_SECONDS)
+        except Exception:
+            logger.warning("Analytics cache write failed.", exc_info=True)
         return payload

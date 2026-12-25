@@ -298,173 +298,200 @@ class TestSuiteRunnerService:
         halted = False
         had_error = False
 
-        for idx, step in enumerate(steps):
-            req_obj = step.request
+        try:
+            for idx, step in enumerate(steps):
+                req_obj = step.request
 
-            if not step.enabled or halted:
-                skipped_count += 1
-                TestStepResult.objects.create(
-                    test_run=test_run,
-                    step=step,
-                    request_name=req_obj.name,
+                if not step.enabled or halted:
+                    skipped_count += 1
+                    TestStepResult.objects.create(
+                        test_run=test_run,
+                        step=step,
+                        request_name=req_obj.name,
+                        method=req_obj.method,
+                        resolved_url="",
+                        status=StepResultStatus.SKIPPED,
+                        error_message=(
+                            "Skipped because a previous step failed."
+                            if halted
+                            else "Step is disabled."
+                        ),
+                        position=idx,
+                    )
+                    continue
+
+                auth_config = decrypt_auth_config(req_obj.auth_config_encrypted)
+                exec_req = ExecutionRequest(
+                    workspace=suite.workspace,
+                    api_request=req_obj,
+                    collection=req_obj.collection,
+                    environment=effective_env,
                     method=req_obj.method,
-                    resolved_url="",
-                    status=StepResultStatus.SKIPPED,
-                    error_message=(
-                        "Skipped because a previous step failed." if halted else "Step is disabled."
-                    ),
-                    position=idx,
+                    url=req_obj.url,
+                    query_params=[
+                        KeyValueItem(
+                            key=str(p.get("key", "")),
+                            value=str(p.get("value", "")),
+                            enabled=bool(p.get("enabled", True)),
+                        )
+                        for p in (req_obj.query_params or [])
+                        if isinstance(p, dict)
+                    ],
+                    headers=[
+                        KeyValueItem(
+                            key=str(h.get("key", "")),
+                            value=str(h.get("value", "")),
+                            enabled=bool(h.get("enabled", True)),
+                        )
+                        for h in (req_obj.headers or [])
+                        if isinstance(h, dict)
+                    ],
+                    body_type=req_obj.body_type,
+                    body_raw=req_obj.body_raw,
+                    body_form=[
+                        KeyValueItem(
+                            key=str(f.get("key", "")),
+                            value=str(f.get("value", "")),
+                            enabled=bool(f.get("enabled", True)),
+                        )
+                        for f in (req_obj.body_form or [])
+                        if isinstance(f, dict)
+                    ],
+                    body_raw_content_type=req_obj.body_raw_content_type,
+                    auth_type=req_obj.auth_type,
+                    auth_config=auth_config,
+                    timeout_ms=req_obj.timeout_ms,
+                    follow_redirects=req_obj.follow_redirects,
+                    verify_ssl=req_obj.verify_ssl,
+                    save_history=True,
+                    runtime_variables=dict(runtime_vars),
                 )
-                continue
 
-            auth_config = decrypt_auth_config(req_obj.auth_config_encrypted)
-            exec_req = ExecutionRequest(
-                workspace=suite.workspace,
-                api_request=req_obj,
-                collection=req_obj.collection,
-                environment=effective_env,
-                method=req_obj.method,
-                url=req_obj.url,
-                query_params=[
-                    KeyValueItem(
-                        key=str(p.get("key", "")),
-                        value=str(p.get("value", "")),
-                        enabled=bool(p.get("enabled", True)),
+                try:
+                    exec_resp = RequestExecutionService.execute(exec_req, transport=transport)
+                except DomainError as exc:
+                    had_error = True
+                    failed_count += 1
+                    TestStepResult.objects.create(
+                        test_run=test_run,
+                        step=step,
+                        request_name=req_obj.name,
+                        method=req_obj.method,
+                        resolved_url="",
+                        status=StepResultStatus.ERROR,
+                        error_message=exc.message,
+                        position=idx,
                     )
-                    for p in (req_obj.query_params or [])
-                    if isinstance(p, dict)
-                ],
-                headers=[
-                    KeyValueItem(
-                        key=str(h.get("key", "")),
-                        value=str(h.get("value", "")),
-                        enabled=bool(h.get("enabled", True)),
-                    )
-                    for h in (req_obj.headers or [])
-                    if isinstance(h, dict)
-                ],
-                body_type=req_obj.body_type,
-                body_raw=req_obj.body_raw,
-                body_form=[
-                    KeyValueItem(
-                        key=str(f.get("key", "")),
-                        value=str(f.get("value", "")),
-                        enabled=bool(f.get("enabled", True)),
-                    )
-                    for f in (req_obj.body_form or [])
-                    if isinstance(f, dict)
-                ],
-                body_raw_content_type=req_obj.body_raw_content_type,
-                auth_type=req_obj.auth_type,
-                auth_config=auth_config,
-                timeout_ms=req_obj.timeout_ms,
-                follow_redirects=req_obj.follow_redirects,
-                verify_ssl=req_obj.verify_ssl,
-                save_history=True,
-                runtime_variables=dict(runtime_vars),
-            )
+                    if suite.stop_on_failure and not step.continue_on_failure:
+                        halted = True
+                    continue
 
-            try:
-                exec_resp = RequestExecutionService.execute(exec_req, transport=transport)
-            except DomainError as exc:
-                had_error = True
-                failed_count += 1
-                TestStepResult.objects.create(
-                    test_run=test_run,
-                    step=step,
-                    request_name=req_obj.name,
-                    method=req_obj.method,
-                    resolved_url="",
-                    status=StepResultStatus.ERROR,
-                    error_message=exc.message,
-                    position=idx,
+                total_duration_ms += exec_resp.response_time_ms
+
+                var_ctx = VariableResolverService.build_context(
+                    workspace_id=str(suite.workspace_id),
+                    collection_id=str(req_obj.collection_id),
+                    environment_id=str(effective_env.id) if effective_env else None,
+                    runtime_overrides=dict(runtime_vars),
                 )
-                if suite.stop_on_failure and not step.continue_on_failure:
-                    halted = True
-                continue
-
-            total_duration_ms += exec_resp.response_time_ms
-
-            var_ctx = VariableResolverService.build_context(
-                workspace_id=str(suite.workspace_id),
-                collection_id=str(req_obj.collection_id),
-                environment_id=str(effective_env.id) if effective_env else None,
-                runtime_overrides=dict(runtime_vars),
-            )
-            assertion_specs = [
-                AssertionSpec(
-                    target=a.target,
-                    operator=a.operator,
-                    property=a.property,
-                    expected_value=VariableResolverService.resolve_text(a.expected_value, var_ctx),
-                    enabled=a.enabled,
-                )
-                for a in req_obj.assertions.all()
-            ]
-            assertion_results = AssertionEvaluatorService.evaluate_all(
-                assertion_specs,
-                status_code=exec_resp.status_code,
-                response_headers=exec_resp.response_headers,
-                response_body=exec_resp.response_body,
-                response_time_ms=exec_resp.response_time_ms,
-                is_error=exec_resp.is_error,
-                error_message=exec_resp.error_message,
-            )
-
-            extracted_names: list[str] = []
-            if not exec_resp.is_error:
-                extractor_specs = [
-                    ExtractorSpec(
-                        source=e.source,
-                        expression=e.expression,
-                        target_variable=e.target_variable,
-                        is_secret=e.is_secret,
-                        enabled=e.enabled,
+                assertion_specs = [
+                    AssertionSpec(
+                        target=a.target,
+                        operator=a.operator,
+                        property=a.property,
+                        expected_value=VariableResolverService.resolve_text(
+                            a.expected_value, var_ctx
+                        ),
+                        enabled=a.enabled,
                     )
-                    for e in req_obj.extractors.all()
+                    for a in req_obj.assertions.all()
                 ]
-                outcome = VariableExtractorService.extract(
-                    extractor_specs,
+                assertion_results = AssertionEvaluatorService.evaluate_all(
+                    assertion_specs,
                     status_code=exec_resp.status_code,
                     response_headers=exec_resp.response_headers,
                     response_body=exec_resp.response_body,
+                    response_time_ms=exec_resp.response_time_ms,
+                    is_error=exec_resp.is_error,
+                    error_message=exec_resp.error_message,
                 )
-                runtime_vars.update(outcome.runtime_variables)
-                extracted_names = outcome.extracted_names
 
-            all_assertions_passed = all(r["passed"] for r in assertion_results)
-            if exec_resp.is_error:
-                step_status = StepResultStatus.ERROR
-                had_error = True
-                failed_count += 1
-            elif not all_assertions_passed:
-                step_status = StepResultStatus.FAILED
-                failed_count += 1
-            else:
-                step_status = StepResultStatus.PASSED
-                passed_count += 1
+                extracted_names: list[str] = []
+                if not exec_resp.is_error:
+                    extractor_specs = [
+                        ExtractorSpec(
+                            source=e.source,
+                            expression=e.expression,
+                            target_variable=e.target_variable,
+                            is_secret=e.is_secret,
+                            enabled=e.enabled,
+                        )
+                        for e in req_obj.extractors.all()
+                    ]
+                    outcome = VariableExtractorService.extract(
+                        extractor_specs,
+                        status_code=exec_resp.status_code,
+                        response_headers=exec_resp.response_headers,
+                        response_body=exec_resp.response_body,
+                    )
+                    runtime_vars.update(outcome.runtime_variables)
+                    extracted_names = outcome.extracted_names
 
-            TestStepResult.objects.create(
-                test_run=test_run,
-                step=step,
-                request_name=req_obj.name,
-                method=req_obj.method,
-                resolved_url=exec_resp.url,
-                status=step_status,
-                status_code=exec_resp.status_code,
-                response_time_ms=exec_resp.response_time_ms,
-                assertion_results=assertion_results,
-                extracted_var_names=extracted_names,
-                error_message=exec_resp.error_message,
-                position=idx,
-            )
+                from apps.core.services.crypto import redact_secrets_in_text
 
-            if (
-                step_status in {StepResultStatus.FAILED, StepResultStatus.ERROR}
-                and suite.stop_on_failure
-                and not step.continue_on_failure
-            ):
-                halted = True
+                secrets = list(var_ctx.secret_values)
+                safe_assertion_results = [
+                    {
+                        **r,
+                        "expected": redact_secrets_in_text(str(r.get("expected", "")), secrets),
+                        "actual": redact_secrets_in_text(str(r.get("actual", "")), secrets),
+                        "message": redact_secrets_in_text(str(r.get("message", "")), secrets),
+                    }
+                    for r in assertion_results
+                ]
+
+                all_assertions_passed = all(r["passed"] for r in assertion_results)
+                if exec_resp.is_error:
+                    step_status = StepResultStatus.ERROR
+                    had_error = True
+                    failed_count += 1
+                elif not all_assertions_passed:
+                    step_status = StepResultStatus.FAILED
+                    failed_count += 1
+                else:
+                    step_status = StepResultStatus.PASSED
+                    passed_count += 1
+
+                TestStepResult.objects.create(
+                    test_run=test_run,
+                    step=step,
+                    request_name=req_obj.name,
+                    method=req_obj.method,
+                    resolved_url=exec_resp.url,
+                    status=step_status,
+                    status_code=exec_resp.status_code,
+                    response_time_ms=exec_resp.response_time_ms,
+                    assertion_results=safe_assertion_results,
+                    extracted_var_names=extracted_names,
+                    error_message=redact_secrets_in_text(exec_resp.error_message, secrets),
+                    position=idx,
+                )
+
+                if (
+                    step_status in {StepResultStatus.FAILED, StepResultStatus.ERROR}
+                    and suite.stop_on_failure
+                    and not step.continue_on_failure
+                ):
+                    halted = True
+        except Exception:
+            test_run.status = TestRunStatus.ERROR
+            test_run.passed_steps = passed_count
+            test_run.failed_steps = failed_count
+            test_run.skipped_steps = skipped_count
+            test_run.total_duration_ms = total_duration_ms
+            test_run.finished_at = timezone.now()
+            test_run.save()
+            raise
 
         if failed_count > 0:
             final_status = (
