@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 
 import { useActivateEnvironment, useEnvironments } from "../../hooks/useEnvironments";
+import { useMonitorAlerts, useMonitors } from "../../hooks/useMonitoring";
 import { useTestSuites } from "../../hooks/useTesting";
 import {
   useCreateWorkspace,
@@ -13,9 +14,12 @@ import { DEFAULT_SIDEBAR_WIDTH, useAppStore } from "../../store/useAppStore";
 import { useRequestStore } from "../../store/useRequestStore";
 import type { TestRunDetail } from "../../types/testing";
 import type { NavSection, Workspace, WorkspacePayload } from "../../types/workspace";
+import { AnalyticsDashboard } from "../analytics/AnalyticsDashboard";
 import { CollectionsPanel } from "../collections/CollectionsPanel";
 import { EnvironmentsPanel } from "../environments/EnvironmentsPanel";
 import { HistoryPanel } from "../history/HistoryPanel";
+import { MonitorsPanel } from "../monitoring/MonitorsPanel";
+import { MonitorWorkspace } from "../monitoring/MonitorWorkspace";
 import { RequestBuilder } from "../request/RequestBuilder";
 import { TestSuitesPanel } from "../testing/TestSuitesPanel";
 import { TestSuiteWorkspace } from "../testing/TestSuiteWorkspace";
@@ -43,7 +47,6 @@ const SECTION_META: Record<NavSection, { title: string; phase?: string; summary:
   },
   monitors: {
     title: "Monitors",
-    phase: "Phase 5",
     summary: "Track endpoint uptime, latency thresholds, and in-app failure/recovery alerts.",
   },
   docs: {
@@ -53,7 +56,6 @@ const SECTION_META: Record<NavSection, { title: string; phase?: string; summary:
   },
   analytics: {
     title: "Analytics",
-    phase: "Phase 5",
     summary: "Visualize request volume, success rates, slowest endpoints, and uptime history.",
   },
 };
@@ -80,6 +82,7 @@ export function AppShell() {
   const [modalMode, setModalMode] = useState<"create" | "edit">("create");
   const [editingWorkspace, setEditingWorkspace] = useState<Workspace | null>(null);
   const [selectedSuiteId, setSelectedSuiteId] = useState<string | null>(null);
+  const [selectedMonitorId, setSelectedMonitorId] = useState<string | null>(null);
   const [quickSuiteRun, setQuickSuiteRun] = useState<TestRunDetail | null>(null);
 
   const activeWorkspace = useMemo(() => {
@@ -90,6 +93,11 @@ export function AppShell() {
 
   const { data: environments = [] } = useEnvironments(activeWorkspace?.id ?? null);
   const { data: testSuites = [] } = useTestSuites(activeWorkspace?.id ?? null);
+  const { data: monitors = [] } = useMonitors(activeWorkspace?.id ?? null);
+  const { data: unreadAlerts = [] } = useMonitorAlerts({
+    workspaceId: activeWorkspace?.id ?? null,
+    unacknowledgedOnly: true,
+  });
   const activateEnv = useActivateEnvironment();
   const activeEnvironment = useMemo(
     () => environments.find((e) => e.is_active) ?? null,
@@ -98,6 +106,10 @@ export function AppShell() {
   const selectedSuite = useMemo(
     () => testSuites.find((s) => s.id === selectedSuiteId) ?? null,
     [testSuites, selectedSuiteId]
+  );
+  const selectedMonitor = useMemo(
+    () => monitors.find((m) => m.id === selectedMonitorId) ?? null,
+    [monitors, selectedMonitorId]
   );
 
   const resolvedWorkspaceId = activeWorkspace?.id ?? null;
@@ -109,6 +121,7 @@ export function AppShell() {
     }
     useRequestStore.getState().setWorkspace(resolvedWorkspaceId);
     setSelectedSuiteId(null);
+    setSelectedMonitorId(null);
     setQuickSuiteRun(null);
   }, [resolvedWorkspaceId, activeWorkspaceId, setActiveWorkspaceId]);
 
@@ -161,11 +174,12 @@ export function AppShell() {
         <NavRail
           activeSection={activeNavSection}
           sidebarCollapsed={sidebarCollapsed}
+          unreadAlertsCount={unreadAlerts.length}
           onSelectSection={setActiveNavSection}
           onToggleSidebar={toggleSidebar}
         />
 
-        {!sidebarCollapsed && (
+        {!sidebarCollapsed && activeNavSection !== "analytics" && (
           <>
             <aside
               style={{ width: `${sidebarWidth}px` }}
@@ -209,6 +223,16 @@ export function AppShell() {
                     }}
                   />
                 </div>
+              ) : activeNavSection === "monitors" ? (
+                <div className="min-h-0 flex-1">
+                  <MonitorsPanel
+                    workspaceId={activeWorkspace?.id ?? null}
+                    environments={environments}
+                    selectedMonitorId={selectedMonitorId}
+                    unacknowledgedAlerts={unreadAlerts.length}
+                    onSelectMonitor={setSelectedMonitorId}
+                  />
+                </div>
               ) : (
                 <div className="flex flex-1 flex-col items-center justify-center p-5 text-center">
                   <p className="text-xs leading-relaxed text-slate-400">{sectionInfo.summary}</p>
@@ -237,6 +261,18 @@ export function AppShell() {
                 startup scripts).
               </p>
             </div>
+          ) : activeNavSection === "analytics" ? (
+            <AnalyticsDashboard workspaceId={activeWorkspace?.id ?? null} />
+          ) : activeNavSection === "monitors" && selectedMonitor && activeWorkspace ? (
+            <MonitorWorkspace
+              workspaceId={activeWorkspace.id}
+              monitor={selectedMonitor}
+              environments={environments}
+              onBackToBuilder={() => {
+                setSelectedMonitorId(null);
+                setActiveNavSection("collections");
+              }}
+            />
           ) : activeNavSection === "tests" && selectedSuite && activeWorkspace ? (
             <TestSuiteWorkspace
               workspaceId={activeWorkspace.id}

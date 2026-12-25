@@ -15,6 +15,7 @@ import type { NavSection } from "../../types/workspace";
 interface NavRailProps {
   activeSection: NavSection;
   sidebarCollapsed: boolean;
+  unreadAlertsCount?: number;
   onSelectSection: (section: NavSection) => void;
   onToggleSidebar: () => void;
 }
@@ -32,6 +33,7 @@ const NAV_ITEMS: { id: NavSection; label: string; icon: typeof FolderKanban }[] 
 export function NavRail({
   activeSection,
   sidebarCollapsed,
+  unreadAlertsCount = 0,
   onSelectSection,
   onToggleSidebar,
 }: NavRailProps) {
@@ -58,6 +60,12 @@ export function NavRail({
                 <span className="absolute left-0 h-5 w-0.5 rounded-r bg-amber-400" />
               )}
               <Icon className="h-4 w-4" />
+              {id === "monitors" && unreadAlertsCount > 0 && (
+                <span
+                  className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-rose-500 ring-2 ring-slate-900"
+                  title={`${unreadAlertsCount} unread alert(s)`}
+                />
+              )}
             </button>
           );
         })}
