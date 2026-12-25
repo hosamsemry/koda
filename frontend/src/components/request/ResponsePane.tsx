@@ -1,0 +1,256 @@
+import { AlertTriangle, Check, Copy, Loader2, Send } from "lucide-react";
+import { useMemo, useState } from "react";
+
+import {
+  formatBytes,
+  formatDuration,
+  statusBadgeClass,
+  tryFormatJson,
+} from "../../lib/format";
+import type { ExecutionResponse } from "../../types/execution";
+import { CodeEditor } from "./CodeEditor";
+
+interface ResponsePaneProps {
+  response: ExecutionResponse | null;
+  isLoading: boolean;
+  requestError: string | null;
+}
+
+type ResponseTab = "body" | "headers" | "metrics";
+
+function detectLanguage(contentType: string, isJson: boolean): "json" | "xml" | "html" | "text" {
+  const ct = contentType.toLowerCase();
+  if (isJson || ct.includes("json")) return "json";
+  if (ct.includes("html")) return "html";
+  if (ct.includes("xml")) return "xml";
+  return "text";
+}
+
+export function ResponsePane({ response, isLoading, requestError }: ResponsePaneProps) {
+  const [activeTab, setActiveTab] = useState<ResponseTab>("body");
+  const [prettyMode, setPrettyMode] = useState(true);
+  const [copied, setCopied] = useState(false);
+
+  const formattedBody = useMemo(() => {
+    if (!response?.response_body) return "";
+    if (prettyMode && response.is_json) {
+      return tryFormatJson(response.response_body).formatted;
+    }
+    return response.response_body;
+  }, [response, prettyMode]);
+
+  async function handleCopyBody() {
+    if (!response) return;
+    await navigator.clipboard.writeText(formattedBody || response.response_body);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1600);
+  }
+
+  if (isLoading) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3 bg-slate-950/60 p-6 text-slate-400">
+        <Loader2 className="h-6 w-6 animate-spin text-amber-400" />
+        <p className="text-xs">Sending request...</p>
+      </div>
+    );
+  }
+
+  if (requestError) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center p-6">
+        <div className="max-w-md rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-200">
+          <div className="flex items-center gap-2 font-semibold text-rose-300">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            Request Validation / Execution Error
+          </div>
+          <p className="mt-1.5 leading-relaxed">{requestError}</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!response) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-2 bg-slate-950/40 p-6 text-center">
+        <div className="flex h-10 w-10 items-center justify-center rounded-full border border-slate-800 bg-slate-900 text-slate-500">
+          <Send className="h-4 w-4" />
+        </div>
+        <p className="text-xs font-medium text-slate-400">Enter a URL and hit Send</p>
+        <p className="text-[11px] text-slate-600">
+          Supports localhost, LAN IPs, and public HTTP/HTTPS endpoints.
+        </p>
+      </div>
+    );
+  }
+
+  const headerEntries = Object.entries(response.response_headers || {});
+  const lang = detectLanguage(response.response_content_type, response.is_json);
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-slate-950/50">
+      {/* Metrics & Status Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/50 px-3 py-2">
+        <div className="flex items-center gap-1">
+          {(["body", "headers", "metrics"] as ResponseTab[]).map((tab) => (
+            <button
+              key={tab}
+              type="button"
+              onClick={() => setActiveTab(tab)}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium capitalize transition-colors ${
+                activeTab === tab
+                  ? "bg-slate-800 text-amber-300"
+                  : "text-slate-400 hover:bg-slate-800/50 hover:text-slate-200"
+              }`}
+            >
+              {tab}
+              {tab === "headers" && (
+                <span className="ml-1.5 rounded bg-slate-950 px-1 py-0.2 font-mono text-[10px] text-slate-400">
+                  {headerEntries.length}
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+          <span
+            className={`rounded border px-2 py-0.5 font-semibold ${statusBadgeClass(
+              response.status_code,
+              response.is_error
+            )}`}
+          >
+            {response.is_error
+              ? "ERROR"
+              : `${response.status_code} ${response.status_text}`.trim()}
+          </span>
+          <span className="text-slate-400">
+            Time: <strong className="text-emerald-300">{formatDuration(response.response_time_ms)}</strong>
+          </span>
+          <span className="text-slate-400">
+            Size: <strong className="text-sky-300">{formatBytes(response.response_size_bytes)}</strong>
+          </span>
+          <button
+            type="button"
+            onClick={handleCopyBody}
+            className="inline-flex items-center gap-1 rounded border border-slate-800 bg-slate-900 px-2 py-0.5 text-[11px] text-slate-300 hover:border-slate-700 hover:text-slate-100"
+            title="Copy response body"
+          >
+            {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+            {copied ? "Copied" : "Copy"}
+          </button>
+        </div>
+      </div>
+
+      {/* Network Error Notice */}
+      {response.is_error && (
+        <div className="m-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+          <strong className="text-rose-300">Connection Error: </strong>
+          {response.error_message}
+        </div>
+      )}
+
+      {/* Body Tab */}
+      {activeTab === "body" && !response.is_error && (
+        <div className="flex min-h-0 flex-1 flex-col p-3">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900 p-0.5">
+              <button
+                type="button"
+                onClick={() => setPrettyMode(true)}
+                className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+                  prettyMode ? "bg-slate-800 text-slate-100" : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                Pretty
+              </button>
+              <button
+                type="button"
+                onClick={() => setPrettyMode(false)}
+                className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+                  !prettyMode ? "bg-slate-800 text-slate-100" : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                Raw
+              </button>
+            </div>
+
+            <span className="truncate font-mono text-[11px] text-slate-500">
+              {response.response_content_type || "unknown content-type"}
+            </span>
+          </div>
+
+          {response.response_body_truncated && (
+            <div className="mb-2 rounded border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-300">
+              Response body exceeded the configured size limit and was truncated.
+            </div>
+          )}
+
+          <div className="min-h-0 flex-1">
+            {prettyMode ? (
+              <CodeEditor value={formattedBody} language={lang} readOnly height="100%" />
+            ) : (
+              <pre className="h-full overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-3 font-mono text-xs whitespace-pre-wrap break-all text-slate-200">
+                {response.response_body}
+              </pre>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Headers Tab */}
+      {activeTab === "headers" && (
+        <div className="min-h-0 flex-1 overflow-y-auto p-3">
+          <div className="overflow-hidden rounded-lg border border-slate-800">
+            <table className="w-full text-left font-mono text-xs">
+              <thead className="border-b border-slate-800 bg-slate-900/80 text-[11px] text-slate-400">
+                <tr>
+                  <th className="w-1/3 px-3 py-2 font-medium">Header</th>
+                  <th className="px-3 py-2 font-medium">Value</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/70">
+                {headerEntries.map(([key, value]) => (
+                  <tr key={key} className="hover:bg-slate-900/40">
+                    <td className="px-3 py-1.5 font-semibold text-amber-300/90">{key}</td>
+                    <td className="break-all px-3 py-1.5 text-slate-300">{value}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Metrics Tab */}
+      {activeTab === "metrics" && (
+        <div className="min-h-0 flex-1 overflow-y-auto p-4">
+          <div className="grid gap-3 sm:grid-cols-2">
+            {[
+              { label: "Final URL", value: response.final_url },
+              {
+                label: "Status",
+                value: response.status_code
+                  ? `${response.status_code} ${response.status_text}`
+                  : "Network Error",
+              },
+              { label: "Execution Time", value: formatDuration(response.response_time_ms) },
+              { label: "Body Size", value: formatBytes(response.response_size_bytes) },
+              { label: "Headers Size", value: formatBytes(response.response_headers_size_bytes) },
+              { label: "Redirects Followed", value: String(response.redirect_count) },
+              { label: "Content-Type", value: response.response_content_type || "—" },
+              { label: "JSON Detected", value: response.is_json ? "Yes" : "No" },
+            ].map((item) => (
+              <div
+                key={item.label}
+                className="rounded-lg border border-slate-800 bg-slate-900/50 p-3"
+              >
+                <div className="text-[11px] text-slate-500">{item.label}</div>
+                <div className="mt-1 break-all font-mono text-xs text-slate-200">{item.value}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

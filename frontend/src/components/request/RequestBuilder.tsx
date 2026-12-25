@@ -1,0 +1,511 @@
+import {
+  Check,
+  Columns2,
+  Copy,
+  FlaskConical,
+  Loader2,
+  Plus,
+  Rows2,
+  Send,
+  Sparkles,
+  X,
+} from "lucide-react";
+import { useState, type FormEvent } from "react";
+
+import { useExecuteRequest } from "../../hooks/useExecution";
+import { extractApiError } from "../../lib/api";
+import {
+  buildCurlCommand,
+  methodBadgeClass,
+  methodTextClass,
+  tryFormatJson,
+} from "../../lib/format";
+import { useRequestStore } from "../../store/useRequestStore";
+import {
+  HTTP_METHODS,
+  type BodyType,
+  type HttpMethod,
+} from "../../types/execution";
+import { AuthPanel } from "./AuthPanel";
+import { CodeEditor } from "./CodeEditor";
+import { KeyValueEditor } from "./KeyValueEditor";
+import { ResponsePane } from "./ResponsePane";
+
+interface RequestBuilderProps {
+  workspaceId: string | null;
+}
+
+type RequestEditorTab = "params" | "auth" | "headers" | "body" | "tests" | "settings";
+
+const BODY_TYPES: { id: BodyType; label: string }[] = [
+  { id: "none", label: "none" },
+  { id: "json", label: "JSON" },
+  { id: "form_data", label: "form-data" },
+  { id: "urlencoded", label: "x-www-form-urlencoded" },
+  { id: "raw", label: "raw" },
+];
+
+export function RequestBuilder({ workspaceId }: RequestBuilderProps) {
+  const {
+    tabs,
+    activeTabId,
+    createTab,
+    closeTab,
+    duplicateTab,
+    setActiveTab,
+    updateActiveTab,
+    setTabResponse,
+  } = useRequestStore();
+
+  const [editorTab, setEditorTab] = useState<RequestEditorTab>("params");
+  const [splitDirection, setSplitDirection] = useState<"horizontal" | "vertical">("vertical");
+  const [requestError, setRequestError] = useState<string | null>(null);
+  const [copiedCurl, setCopiedCurl] = useState(false);
+
+  const executeMutation = useExecuteRequest();
+  const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
+
+  const enabledParamsCount = activeTab.queryParams.filter((p) => p.enabled && p.key.trim()).length;
+  const enabledHeadersCount = activeTab.headers.filter((h) => h.enabled && h.key.trim()).length;
+
+  async function handleSend(e?: FormEvent) {
+    e?.preventDefault();
+    if (!workspaceId) return;
+    setRequestError(null);
+
+    if (!activeTab.url.trim()) {
+      setRequestError("Please enter a target URL (e.g. http://127.0.0.1:8000/api/v1/health/).");
+      return;
+    }
+
+    try {
+      const response = await executeMutation.mutateAsync({
+        workspace_id: workspaceId,
+        method: activeTab.method,
+        url: activeTab.url.trim(),
+        query_params: activeTab.queryParams.map(({ key, value, enabled }) => ({
+          key,
+          value,
+          enabled,
+        })),
+        headers: activeTab.headers.map(({ key, value, enabled }) => ({
+          key,
+          value,
+          enabled,
+        })),
+        body_type: activeTab.bodyType,
+        body_raw: activeTab.bodyRaw,
+        body_form: activeTab.bodyForm.map(({ key, value, enabled }) => ({
+          key,
+          value,
+          enabled,
+        })),
+        body_raw_content_type: activeTab.bodyRawContentType,
+        auth_type: activeTab.authType,
+        auth_config: activeTab.authConfig,
+        timeout_ms: activeTab.timeoutMs,
+        follow_redirects: activeTab.followRedirects,
+        verify_ssl: activeTab.verifySsl,
+        save_history: true,
+      });
+      setTabResponse(activeTab.id, response);
+    } catch (err) {
+      setRequestError(extractApiError(err));
+    }
+  }
+
+  async function handleCopyCurl() {
+    const cmd = buildCurlCommand(activeTab);
+    await navigator.clipboard.writeText(cmd);
+    setCopiedCurl(true);
+    setTimeout(() => setCopiedCurl(false), 1600);
+  }
+
+  function handleBeautifyJson() {
+    const { formatted, valid } = tryFormatJson(activeTab.bodyRaw);
+    if (valid) {
+      updateActiveTab({ bodyRaw: formatted });
+    }
+  }
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-slate-950">
+      {/* Multi-Tab Strip */}
+      <div className="flex items-center gap-1 overflow-x-auto border-b border-slate-800 bg-slate-900/70 px-2 pt-1.5">
+        {tabs.map((tab) => {
+          const isCurrent = tab.id === activeTab.id;
+          return (
+            <div
+              key={tab.id}
+              onClick={() => {
+                setActiveTab(tab.id);
+                setRequestError(null);
+              }}
+              role="tab"
+              aria-selected={isCurrent}
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") setActiveTab(tab.id);
+              }}
+              className={`group flex max-w-52 cursor-pointer items-center gap-2 rounded-t-lg border-x border-t px-2.5 py-1.5 text-xs transition-colors ${
+                isCurrent
+                  ? "border-slate-800 bg-slate-950 text-slate-100"
+                  : "border-transparent bg-transparent text-slate-400 hover:bg-slate-800/60 hover:text-slate-200"
+              }`}
+            >
+              <span className={`font-mono text-[10px] font-bold ${methodTextClass(tab.method)}`}>
+                {tab.method}
+              </span>
+              <span className="truncate">{tab.title}</span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  duplicateTab(tab.id);
+                }}
+                title="Duplicate tab"
+                className="rounded p-0.5 text-slate-600 opacity-0 hover:bg-slate-800 hover:text-slate-200 group-hover:opacity-100"
+              >
+                <Copy className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  closeTab(tab.id);
+                }}
+                title="Close tab"
+                aria-label={`Close ${tab.title}`}
+                className="rounded p-0.5 text-slate-500 hover:bg-slate-800 hover:text-slate-200"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          );
+        })}
+
+        <button
+          type="button"
+          onClick={() => createTab()}
+          title="New Request Tab"
+          aria-label="New Request Tab"
+          className="mb-1 ml-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+        >
+          <Plus className="h-4 w-4" />
+        </button>
+      </div>
+
+      {/* URL Bar */}
+      <form
+        onSubmit={handleSend}
+        className="flex flex-wrap items-center gap-2 border-b border-slate-800 bg-slate-900/40 px-3 py-2.5"
+      >
+        <div className="flex min-w-0 flex-1 items-center overflow-hidden rounded-lg border border-slate-700 bg-slate-950 focus-within:border-amber-500">
+          <select
+            value={activeTab.method}
+            onChange={(e) => updateActiveTab({ method: e.target.value as HttpMethod })}
+            aria-label="HTTP Method"
+            className={`border-r border-slate-800 bg-slate-900 px-3 py-2 font-mono text-xs font-bold focus:outline-none ${methodBadgeClass(
+              activeTab.method
+            )}`}
+          >
+            {HTTP_METHODS.map((m) => (
+              <option key={m} value={m} className="bg-slate-900 text-slate-100">
+                {m}
+              </option>
+            ))}
+          </select>
+
+          <input
+            type="text"
+            value={activeTab.url}
+            onChange={(e) => updateActiveTab({ url: e.target.value })}
+            placeholder="http://127.0.0.1:8000/api/v1/health/"
+            aria-label="Request URL"
+            className="min-w-0 flex-1 bg-transparent px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:outline-none"
+          />
+        </div>
+
+        <button
+          type="submit"
+          disabled={executeMutation.isPending || !workspaceId}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+        >
+          {executeMutation.isPending ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Send className="h-3.5 w-3.5" />
+          )}
+          Send
+        </button>
+
+        <button
+          type="button"
+          onClick={handleCopyCurl}
+          title="Copy as cURL"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-2 text-xs text-slate-300 hover:border-slate-700 hover:text-slate-100"
+        >
+          {copiedCurl ? (
+            <Check className="h-3.5 w-3.5 text-emerald-400" />
+          ) : (
+            <Copy className="h-3.5 w-3.5" />
+          )}
+          <span className="hidden sm:inline">{copiedCurl ? "Copied cURL" : "cURL"}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() =>
+            setSplitDirection((d) => (d === "vertical" ? "horizontal" : "vertical"))
+          }
+          title="Toggle split pane layout"
+          aria-label="Toggle split pane layout"
+          className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-700 hover:text-slate-200"
+        >
+          {splitDirection === "vertical" ? (
+            <Columns2 className="h-3.5 w-3.5" />
+          ) : (
+            <Rows2 className="h-3.5 w-3.5" />
+          )}
+        </button>
+      </form>
+
+      {/* Split Pane: Request Editor + Response Viewer */}
+      <div
+        className={`grid min-h-0 flex-1 ${
+          splitDirection === "horizontal"
+            ? "grid-cols-1 lg:grid-cols-2 lg:divide-x divide-y lg:divide-y-0 divide-slate-800"
+            : "grid-rows-2 divide-y divide-slate-800"
+        }`}
+      >
+        {/* Request Configuration Pane */}
+        <div className="flex min-h-0 flex-col">
+          <div className="flex items-center gap-1 overflow-x-auto border-b border-slate-800 bg-slate-900/40 px-3 py-1.5">
+            {(
+              [
+                { id: "params", label: "Params", count: enabledParamsCount },
+                {
+                  id: "auth",
+                  label: "Authorization",
+                  dot: activeTab.authType !== "none",
+                },
+                { id: "headers", label: "Headers", count: enabledHeadersCount },
+                { id: "body", label: "Body", dot: activeTab.bodyType !== "none" },
+                { id: "tests", label: "Tests" },
+                { id: "settings", label: "Settings" },
+              ] as { id: RequestEditorTab; label: string; count?: number; dot?: boolean }[]
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setEditorTab(item.id)}
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                  editorTab === item.id
+                    ? "bg-slate-800 text-amber-300"
+                    : "text-slate-400 hover:bg-slate-800/50 hover:text-slate-200"
+                }`}
+              >
+                {item.label}
+                {item.count ? (
+                  <span className="rounded bg-amber-500/15 px-1.5 py-0.2 font-mono text-[10px] text-amber-300">
+                    {item.count}
+                  </span>
+                ) : null}
+                {item.dot ? <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" /> : null}
+              </button>
+            ))}
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            {editorTab === "params" && (
+              <KeyValueEditor
+                rows={activeTab.queryParams}
+                keyPlaceholder="param_name"
+                valuePlaceholder="value"
+                onChange={(queryParams) => updateActiveTab({ queryParams })}
+              />
+            )}
+
+            {editorTab === "auth" && (
+              <AuthPanel
+                authType={activeTab.authType}
+                authConfig={activeTab.authConfig}
+                onChangeType={(authType) => updateActiveTab({ authType })}
+                onChangeConfig={(authConfig) => updateActiveTab({ authConfig })}
+              />
+            )}
+
+            {editorTab === "headers" && (
+              <KeyValueEditor
+                rows={activeTab.headers}
+                keyPlaceholder="Header-Name"
+                valuePlaceholder="value"
+                onChange={(headers) => updateActiveTab({ headers })}
+              />
+            )}
+
+            {editorTab === "body" && (
+              <div className="flex h-full min-h-0 flex-col">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-3 py-2">
+                  <div className="flex flex-wrap items-center gap-3">
+                    {BODY_TYPES.map((bt) => (
+                      <label
+                        key={bt.id}
+                        className="flex cursor-pointer items-center gap-1.5 text-xs text-slate-300"
+                      >
+                        <input
+                          type="radio"
+                          name={`body-type-${activeTab.id}`}
+                          checked={activeTab.bodyType === bt.id}
+                          onChange={() => updateActiveTab({ bodyType: bt.id })}
+                          className="accent-amber-500"
+                        />
+                        {bt.label}
+                      </label>
+                    ))}
+                  </div>
+
+                  {activeTab.bodyType === "json" && (
+                    <button
+                      type="button"
+                      onClick={handleBeautifyJson}
+                      className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-amber-300 hover:bg-slate-800"
+                    >
+                      <Sparkles className="h-3 w-3" />
+                      Format JSON
+                    </button>
+                  )}
+
+                  {activeTab.bodyType === "raw" && (
+                    <select
+                      value={activeTab.bodyRawContentType}
+                      onChange={(e) => updateActiveTab({ bodyRawContentType: e.target.value })}
+                      className="rounded border border-slate-700 bg-slate-950 px-2 py-0.5 font-mono text-[11px] text-slate-300 focus:border-amber-500 focus:outline-none"
+                    >
+                      <option value="text/plain">text/plain</option>
+                      <option value="application/xml">application/xml</option>
+                      <option value="text/html">text/html</option>
+                      <option value="application/javascript">application/javascript</option>
+                    </select>
+                  )}
+                </div>
+
+                <div className="min-h-0 flex-1">
+                  {activeTab.bodyType === "none" && (
+                    <div className="p-4 text-xs text-slate-500">
+                      This request does not include a body.
+                    </div>
+                  )}
+
+                  {activeTab.bodyType === "json" && (
+                    <div className="h-full p-2.5">
+                      <CodeEditor
+                        value={activeTab.bodyRaw}
+                        language="json"
+                        height="100%"
+                        placeholder='{"key": "value"}'
+                        onChange={(bodyRaw) => updateActiveTab({ bodyRaw })}
+                      />
+                    </div>
+                  )}
+
+                  {activeTab.bodyType === "raw" && (
+                    <div className="h-full p-2.5">
+                      <CodeEditor
+                        value={activeTab.bodyRaw}
+                        language={
+                          activeTab.bodyRawContentType.includes("xml")
+                            ? "xml"
+                            : activeTab.bodyRawContentType.includes("html")
+                              ? "html"
+                              : "text"
+                        }
+                        height="100%"
+                        placeholder="Raw request payload..."
+                        onChange={(bodyRaw) => updateActiveTab({ bodyRaw })}
+                      />
+                    </div>
+                  )}
+
+                  {(activeTab.bodyType === "form_data" ||
+                    activeTab.bodyType === "urlencoded") && (
+                    <KeyValueEditor
+                      rows={activeTab.bodyForm}
+                      keyPlaceholder="field_name"
+                      valuePlaceholder="value"
+                      onChange={(bodyForm) => updateActiveTab({ bodyForm })}
+                    />
+                  )}
+                </div>
+              </div>
+            )}
+
+            {editorTab === "tests" && (
+              <div className="flex flex-col items-center justify-center gap-2 p-8 text-center">
+                <FlaskConical className="h-5 w-5 text-amber-400" />
+                <p className="text-xs font-medium text-slate-300">
+                  Declarative Assertions & Variable Extractors
+                </p>
+                <p className="max-w-sm text-[11px] text-slate-500">
+                  Arriving in Phase 4 — validate status codes, JSONPath fields, headers, and
+                  response latency thresholds without executing scripts on the server.
+                </p>
+              </div>
+            )}
+
+            {editorTab === "settings" && (
+              <div className="max-w-md space-y-4 p-4 text-xs">
+                <div>
+                  <label className="mb-1 block text-slate-300">
+                    Request Timeout Override (ms)
+                  </label>
+                  <input
+                    type="number"
+                    min={1000}
+                    max={120000}
+                    step={1000}
+                    value={activeTab.timeoutMs ?? ""}
+                    onChange={(e) =>
+                      updateActiveTab({
+                        timeoutMs: e.target.value ? Number(e.target.value) : null,
+                      })
+                    }
+                    placeholder="Use workspace default"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+
+                <label className="flex cursor-pointer items-center gap-2.5 text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={activeTab.followRedirects}
+                    onChange={(e) => updateActiveTab({ followRedirects: e.target.checked })}
+                    className="h-4 w-4 rounded accent-amber-500"
+                  />
+                  Automatically follow HTTP redirects (max 10)
+                </label>
+
+                <label className="flex cursor-pointer items-center gap-2.5 text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={activeTab.verifySsl}
+                    onChange={(e) => updateActiveTab({ verifySsl: e.target.checked })}
+                    className="h-4 w-4 rounded accent-amber-500"
+                  />
+                  Verify SSL/TLS certificates (uncheck for self-signed local certs)
+                </label>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Response Viewer Pane */}
+        <ResponsePane
+          response={activeTab.response}
+          isLoading={executeMutation.isPending}
+          requestError={requestError}
+        />
+      </div>
+    </div>
+  );
+}

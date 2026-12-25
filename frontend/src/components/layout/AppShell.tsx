@@ -1,4 +1,3 @@
-import { Clock, Database, ShieldCheck, Sliders, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import {
@@ -10,20 +9,21 @@ import {
 } from "../../hooks/useWorkspaces";
 import { useAppStore } from "../../store/useAppStore";
 import type { NavSection, Workspace, WorkspacePayload } from "../../types/workspace";
+import { HistoryPanel } from "../history/HistoryPanel";
+import { RequestBuilder } from "../request/RequestBuilder";
 import { WorkspaceModal } from "../workspaces/WorkspaceModal";
 import { NavRail } from "./NavRail";
 import { TopBar } from "./TopBar";
 
-const SECTION_META: Record<NavSection, { title: string; phase: string; summary: string }> = {
+const SECTION_META: Record<NavSection, { title: string; phase?: string; summary: string }> = {
   collections: {
     title: "Collections",
     phase: "Phase 3",
     summary: "Organize requests into nested folders, duplicate items, and import Postman v2.1.",
   },
   history: {
-    title: "Request History",
-    phase: "Phase 2",
-    summary: "Inspect past executions, filter by method/status/URL, and rerun with one click.",
+    title: "History",
+    summary: "Filter and rerun previous requests in this workspace.",
   },
   environments: {
     title: "Environments",
@@ -31,22 +31,22 @@ const SECTION_META: Record<NavSection, { title: string; phase: string; summary: 
     summary: "Manage global, collection, and environment variables with Fernet encryption.",
   },
   tests: {
-    title: "Automated Test Suites",
+    title: "Test Suites",
     phase: "Phase 4",
-    summary: "Chain requests declaratively with JSONPath extractors, assertions, and Celery schedules.",
+    summary: "Chain requests declaratively with JSONPath extractors, assertions, and schedules.",
   },
   monitors: {
-    title: "API Monitors",
+    title: "Monitors",
     phase: "Phase 5",
     summary: "Track endpoint uptime, latency thresholds, and in-app failure/recovery alerts.",
   },
   docs: {
-    title: "API Documentation",
+    title: "API Docs",
     phase: "Phase 6",
     summary: "Generate shareable Markdown/HTML docs and import/export OpenAPI 3.x specs.",
   },
   analytics: {
-    title: "Dashboard & Analytics",
+    title: "Analytics",
     phase: "Phase 5",
     summary: "Visualize request volume, success rates, slowest endpoints, and uptime history.",
   },
@@ -131,22 +131,38 @@ export function AppShell() {
         />
 
         {!sidebarCollapsed && (
-          <aside className="flex w-64 shrink-0 flex-col border-r border-slate-800 bg-slate-900/40">
+          <aside className="flex w-72 shrink-0 flex-col border-r border-slate-800 bg-slate-900/40">
             <div className="flex items-center justify-between border-b border-slate-800 px-3.5 py-2.5">
               <span className="text-xs font-semibold tracking-wide text-slate-300 uppercase">
                 {sectionInfo.title}
               </span>
-              <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-amber-400">
-                {sectionInfo.phase}
-              </span>
+              {sectionInfo.phase && (
+                <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-amber-400">
+                  {sectionInfo.phase}
+                </span>
+              )}
             </div>
-            <div className="flex flex-1 flex-col items-center justify-center p-5 text-center">
-              <p className="text-xs leading-relaxed text-slate-400">{sectionInfo.summary}</p>
-            </div>
+
+            {activeNavSection === "history" ? (
+              <div className="min-h-0 flex-1">
+                <HistoryPanel workspaceId={activeWorkspace?.id ?? null} />
+              </div>
+            ) : (
+              <div className="flex flex-1 flex-col items-center justify-center p-5 text-center">
+                <p className="text-xs leading-relaxed text-slate-400">{sectionInfo.summary}</p>
+                <button
+                  type="button"
+                  onClick={() => setActiveNavSection("history")}
+                  className="mt-3 rounded-md border border-slate-800 bg-slate-900 px-2.5 py-1 text-[11px] text-amber-300 hover:bg-slate-800"
+                >
+                  View Request History →
+                </button>
+              </div>
+            )}
           </aside>
         )}
 
-        <main className="flex min-w-0 flex-1 flex-col overflow-y-auto p-6">
+        <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
           {isLoading ? (
             <div className="flex flex-1 items-center justify-center text-sm text-slate-400">
               Connecting to local Getman API...
@@ -159,92 +175,9 @@ export function AppShell() {
                 startup scripts).
               </p>
             </div>
-          ) : activeWorkspace ? (
-            <div className="mx-auto w-full max-w-4xl space-y-6">
-              <div className="flex flex-wrap items-start justify-between gap-4 rounded-xl border border-slate-800 bg-slate-900/60 p-5">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h1 className="text-lg font-semibold text-slate-100">{activeWorkspace.name}</h1>
-                    {activeWorkspace.is_default && (
-                      <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-300 ring-1 ring-amber-500/30">
-                        Default
-                      </span>
-                    )}
-                  </div>
-                  <p className="mt-1 text-sm text-slate-400">
-                    {activeWorkspace.description || "Local workspace ready for API testing."}
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setModalMode("edit");
-                    setEditingWorkspace(activeWorkspace);
-                    setModalOpen(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
-                >
-                  <Sliders className="h-3.5 w-3.5" />
-                  Workspace Settings
-                </button>
-              </div>
-
-              <div className="grid gap-4 sm:grid-cols-3">
-                <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-                  <div className="flex items-center gap-2 text-xs text-slate-400">
-                    <Clock className="h-3.5 w-3.5 text-amber-400" />
-                    Default Timeout
-                  </div>
-                  <div className="mt-2 font-mono text-xl font-semibold text-slate-100">
-                    {(activeWorkspace.default_timeout_ms / 1000).toFixed(0)}s
-                  </div>
-                  <div className="mt-0.5 font-mono text-[11px] text-slate-500">
-                    {activeWorkspace.default_timeout_ms} ms
-                  </div>
-                </div>
-
-                <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-                  <div className="flex items-center gap-2 text-xs text-slate-400">
-                    <Database className="h-3.5 w-3.5 text-sky-400" />
-                    History Retention
-                  </div>
-                  <div className="mt-2 font-mono text-xl font-semibold text-slate-100">
-                    {activeWorkspace.history_retention_days} days
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-slate-500">
-                    Auto-pruned by Celery Beat
-                  </div>
-                </div>
-
-                <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-                  <div className="flex items-center gap-2 text-xs text-slate-400">
-                    <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
-                    Security Mode
-                  </div>
-                  <div className="mt-2 font-mono text-xl font-semibold text-slate-100">
-                    Local Open
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-slate-500">
-                    Fernet secrets · Any IP allowed
-                  </div>
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/30 p-6">
-                <div className="flex items-center gap-2 text-xs font-semibold text-amber-400">
-                  <Sparkles className="h-4 w-4" />
-                  Phase 1 Foundation Active
-                </div>
-                <p className="mt-2 text-sm text-slate-300">
-                  Workspaces, PostgreSQL + Redis health checks, Fernet encryption, structured
-                  logging, and Celery worker infrastructure are live. Next up in{" "}
-                  <span className="font-semibold text-slate-100">Phase 2</span>: the split-pane
-                  HTTP Request Builder, authentication tabs, and Request History engine.
-                </p>
-              </div>
-            </div>
-          ) : null}
+          ) : (
+            <RequestBuilder workspaceId={activeWorkspace?.id ?? null} />
+          )}
         </main>
       </div>
 

@@ -1,0 +1,134 @@
+import type { HttpMethod, RequestTab } from "../types/execution";
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function formatDuration(ms: number): string {
+  if (ms < 1000) return `${ms} ms`;
+  return `${(ms / 1000).toFixed(2)} s`;
+}
+
+export function tryFormatJson(raw: string): { formatted: string; valid: boolean } {
+  try {
+    const parsed = JSON.parse(raw);
+    return { formatted: JSON.stringify(parsed, null, 2), valid: true };
+  } catch {
+    return { formatted: raw, valid: false };
+  }
+}
+
+export function methodBadgeClass(method: HttpMethod): string {
+  switch (method) {
+    case "GET":
+      return "text-emerald-400 bg-emerald-500/10 border-emerald-500/30";
+    case "POST":
+      return "text-amber-400 bg-amber-500/10 border-amber-500/30";
+    case "PUT":
+      return "text-sky-400 bg-sky-500/10 border-sky-500/30";
+    case "PATCH":
+      return "text-violet-400 bg-violet-500/10 border-violet-500/30";
+    case "DELETE":
+      return "text-rose-400 bg-rose-500/10 border-rose-500/30";
+    case "HEAD":
+      return "text-teal-400 bg-teal-500/10 border-teal-500/30";
+    case "OPTIONS":
+      return "text-slate-300 bg-slate-500/10 border-slate-500/30";
+  }
+}
+
+export function methodTextClass(method: HttpMethod): string {
+  switch (method) {
+    case "GET":
+      return "text-emerald-400";
+    case "POST":
+      return "text-amber-400";
+    case "PUT":
+      return "text-sky-400";
+    case "PATCH":
+      return "text-violet-400";
+    case "DELETE":
+      return "text-rose-400";
+    case "HEAD":
+      return "text-teal-400";
+    case "OPTIONS":
+      return "text-slate-300";
+  }
+}
+
+export function statusBadgeClass(statusCode: number | null, isError = false): string {
+  if (isError || statusCode === null) {
+    return "border-rose-500/30 bg-rose-500/15 text-rose-300";
+  }
+  if (statusCode >= 200 && statusCode < 300) {
+    return "border-emerald-500/30 bg-emerald-500/15 text-emerald-300";
+  }
+  if (statusCode >= 300 && statusCode < 400) {
+    return "border-sky-500/30 bg-sky-500/15 text-sky-300";
+  }
+  if (statusCode >= 400 && statusCode < 500) {
+    return "border-amber-500/30 bg-amber-500/15 text-amber-300";
+  }
+  return "border-rose-500/30 bg-rose-500/15 text-rose-300";
+}
+
+function shellEscape(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+export function buildCurlCommand(tab: RequestTab): string {
+  const parts: string[] = ["curl", "-X", tab.method];
+
+  let targetUrl = tab.url.trim() || "http://localhost:8000";
+  const enabledParams = tab.queryParams.filter((p) => p.enabled && p.key.trim());
+  if (enabledParams.length > 0) {
+    const qs = enabledParams
+      .map((p) => `${encodeURIComponent(p.key.trim())}=${encodeURIComponent(p.value)}`)
+      .join("&");
+    targetUrl += (targetUrl.includes("?") ? "&" : "?") + qs;
+  }
+
+  for (const h of tab.headers) {
+    if (h.enabled && h.key.trim()) {
+      parts.push("-H", shellEscape(`${h.key.trim()}: ${h.value}`));
+    }
+  }
+
+  if (tab.authType === "bearer" && tab.authConfig.token) {
+    const prefix = tab.authConfig.prefix || "Bearer";
+    parts.push("-H", shellEscape(`Authorization: ${prefix} ${tab.authConfig.token}`));
+  } else if (tab.authType === "oauth2" && tab.authConfig.access_token) {
+    const prefix = tab.authConfig.header_prefix || "Bearer";
+    parts.push("-H", shellEscape(`Authorization: ${prefix} ${tab.authConfig.access_token}`));
+  } else if (tab.authType === "basic" && tab.authConfig.username) {
+    parts.push("-u", shellEscape(`${tab.authConfig.username}:${tab.authConfig.password ?? ""}`));
+  } else if (tab.authType === "api_key" && tab.authConfig.key && tab.authConfig.value) {
+    if ((tab.authConfig.add_to || "header") === "header") {
+      parts.push("-H", shellEscape(`${tab.authConfig.key}: ${tab.authConfig.value}`));
+    } else {
+      const sep = targetUrl.includes("?") ? "&" : "?";
+      targetUrl += `${sep}${encodeURIComponent(tab.authConfig.key)}=${encodeURIComponent(tab.authConfig.value)}`;
+    }
+  }
+
+  if (tab.bodyType === "json" && tab.bodyRaw.trim()) {
+    parts.push("-H", shellEscape("Content-Type: application/json"));
+    parts.push("--data-raw", shellEscape(tab.bodyRaw));
+  } else if (tab.bodyType === "raw" && tab.bodyRaw) {
+    parts.push("-H", shellEscape(`Content-Type: ${tab.bodyRawContentType || "text/plain"}`));
+    parts.push("--data-raw", shellEscape(tab.bodyRaw));
+  } else if (tab.bodyType === "urlencoded") {
+    for (const f of tab.bodyForm.filter((r) => r.enabled && r.key.trim())) {
+      parts.push("--data-urlencode", shellEscape(`${f.key.trim()}=${f.value}`));
+    }
+  } else if (tab.bodyType === "form_data") {
+    for (const f of tab.bodyForm.filter((r) => r.enabled && r.key.trim())) {
+      parts.push("-F", shellEscape(`${f.key.trim()}=${f.value}`));
+    }
+  }
+
+  parts.push(shellEscape(targetUrl));
+  return parts.join(" ");
+}

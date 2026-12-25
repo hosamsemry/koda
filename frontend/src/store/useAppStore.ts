@@ -16,7 +16,7 @@ export const useAppStore = create<AppState>()(
   persist(
     (set) => ({
       activeWorkspaceId: null,
-      activeNavSection: "collections",
+      activeNavSection: "history",
       sidebarCollapsed: false,
       setActiveWorkspaceId: (id) => set({ activeWorkspaceId: id }),
       setActiveNavSection: (section) => set({ activeNavSection: section }),
