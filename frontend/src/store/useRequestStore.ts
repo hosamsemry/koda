@@ -142,6 +142,7 @@ interface RequestBuilderState {
   loadFromHistory: (item: HistoryDetailItem) => void;
   openSavedRequest: (req: SavedApiRequest) => void;
   markTabSaved: (tabId: string, saved: SavedApiRequest) => void;
+  syncRenamedRequest: (savedRequestId: string, name: string) => void;
   unlinkDeletedRequest: (savedRequestId: string) => void;
   unlinkDeletedFolder: (folderId: string) => void;
   unlinkDeletedCollection: (collectionId: string) => void;
@@ -326,6 +327,15 @@ export const useRequestStore = create<RequestBuilderState>((set, get) => ({
               isDirty: false,
               authConfig: { ...(saved.auth_config || {}) },
             }
+          : tab
+      ),
+    })),
+
+  syncRenamedRequest: (savedRequestId, name) =>
+    set((state) => ({
+      tabs: state.tabs.map((tab) =>
+        tab.savedRequestId === savedRequestId
+          ? { ...tab, title: name, hasCustomTitle: true }
           : tab
       ),
     })),

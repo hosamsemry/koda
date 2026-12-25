@@ -31,6 +31,7 @@ import {
   useReorderCollection,
   useUpdateCollection,
   useUpdateFolder,
+  useUpdateSavedRequest,
 } from "../../hooks/useCollections";
 import { extractApiError } from "../../lib/api";
 import { methodTextClass } from "../../lib/format";
@@ -50,6 +51,7 @@ type CollectionDialogState =
   | { kind: "new-folder"; collectionId: string; parentId: string | null; parentName: string }
   | { kind: "rename-collection"; col: CollectionTreeNode }
   | { kind: "rename-folder"; folder: FolderTreeNode }
+  | { kind: "rename-request"; req: SavedRequestSummary }
   | null;
 
 type ConfirmDeleteState =
@@ -80,11 +82,13 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
   const updateFolder = useUpdateFolder();
   const deleteFolder = useDeleteFolder();
   const createSavedRequest = useCreateSavedRequest();
+  const updateSavedRequest = useUpdateSavedRequest();
   const deleteSavedRequest = useDeleteSavedRequest();
   const duplicateSavedRequest = useDuplicateSavedRequest();
   const reorderCollection = useReorderCollection();
 
   const openSavedRequest = useRequestStore((s) => s.openSavedRequest);
+  const syncRenamedRequest = useRequestStore((s) => s.syncRenamedRequest);
   const unlinkDeletedRequest = useRequestStore((s) => s.unlinkDeletedRequest);
   const unlinkDeletedFolder = useRequestStore((s) => s.unlinkDeletedFolder);
   const unlinkDeletedCollection = useRequestStore((s) => s.unlinkDeletedCollection);
@@ -185,6 +189,17 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
     if (dialog.kind === "rename-folder") {
       if (value !== dialog.folder.name) {
         await updateFolder.mutateAsync({ id: dialog.folder.id, payload: { name: value } });
+      }
+      return;
+    }
+
+    if (dialog.kind === "rename-request") {
+      if (value !== dialog.req.name) {
+        await updateSavedRequest.mutateAsync({
+          id: dialog.req.id,
+          payload: { name: value },
+        });
+        syncRenamedRequest(dialog.req.id, value);
       }
     }
   }
@@ -311,6 +326,17 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
               <ArrowDown className="h-3 w-3" />
             </button>
           )}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setDialog({ kind: "rename-request", req });
+            }}
+            title="Rename request"
+            className="rounded p-0.5 text-slate-500 hover:bg-slate-700 hover:text-slate-200"
+          >
+            <Pencil className="h-3 w-3" />
+          </button>
           <button
             type="button"
             onClick={(e) => {
@@ -649,7 +675,9 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
               ? "New Folder"
               : dialog?.kind === "rename-collection"
                 ? "Rename Collection"
-                : "Rename Folder"
+                : dialog?.kind === "rename-folder"
+                  ? "Rename Folder"
+                  : "Rename Request"
         }
         subtitle={
           dialog?.kind === "new-request" || dialog?.kind === "new-folder"
@@ -657,14 +685,14 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
             : undefined
         }
         label={
-          dialog?.kind === "new-request"
+          dialog?.kind === "new-request" || dialog?.kind === "rename-request"
             ? "Request Name"
             : dialog?.kind === "new-folder" || dialog?.kind === "rename-folder"
               ? "Folder Name"
               : "Collection Name"
         }
         placeholder={
-          dialog?.kind === "new-request"
+          dialog?.kind === "new-request" || dialog?.kind === "rename-request"
             ? "e.g. Get User Profile"
             : dialog?.kind === "new-folder"
               ? "e.g. Authentication"
@@ -675,7 +703,9 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
             ? dialog.col.name
             : dialog?.kind === "rename-folder"
               ? dialog.folder.name
-              : ""
+              : dialog?.kind === "rename-request"
+                ? dialog.req.name
+                : ""
         }
         confirmLabel={
           dialog?.kind === "new-request"
