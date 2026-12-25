@@ -80,16 +80,21 @@ export function ResizeHandle({
       title="Drag to resize · Double-click to reset"
       onPointerDown={handlePointerDown}
       onDoubleClick={onReset}
-      className={`group relative z-20 flex shrink-0 touch-none select-none items-center justify-center transition-colors ${
+      className={`group relative z-20 flex shrink-0 touch-none select-none items-center justify-center bg-transparent transition-colors ${
         isVertical
-          ? "h-full w-2 cursor-col-resize border-x border-slate-800/80 bg-slate-900/90 hover:bg-amber-500/25"
-          : "h-2 w-full cursor-row-resize border-y border-slate-800/80 bg-slate-900/90 hover:bg-amber-500/25"
-      } ${dragging ? "bg-amber-500/40" : ""}`}
+          ? "h-full w-1.5 cursor-col-resize hover:bg-emerald-500/15"
+          : "h-1.5 w-full cursor-row-resize hover:bg-emerald-500/15"
+      } ${dragging ? "bg-emerald-500/25" : ""}`}
     >
       <div
-        className={`rounded-full transition-colors ${
-          isVertical ? "h-8 w-0.5" : "h-0.5 w-12"
-        } ${dragging ? "bg-amber-400" : "bg-slate-600 group-hover:bg-amber-400"}`}
+        className={`transition-colors ${
+          isVertical ? "h-full w-px" : "h-px w-full"
+        } ${dragging ? "bg-emerald-400" : "bg-slate-800 group-hover:bg-emerald-400"}`}
+      />
+      <div
+        className={`pointer-events-none absolute rounded-full opacity-0 transition-opacity group-hover:opacity-100 ${
+          isVertical ? "h-8 w-0.5" : "h-0.5 w-10"
+        } ${dragging ? "bg-emerald-400 opacity-100" : "bg-emerald-400"}`}
       />
     </div>
   );

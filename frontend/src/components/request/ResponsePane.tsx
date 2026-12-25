@@ -79,7 +79,7 @@ export function ResponsePane({
   if (isLoading) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 bg-slate-950/60 p-6 text-slate-400">
-        <Loader2 className="h-6 w-6 animate-spin text-amber-400" />
+        <Loader2 className="h-6 w-6 animate-spin text-emerald-400" />
         <p className="text-xs">Sending request...</p>
       </div>
     );
@@ -131,7 +131,7 @@ export function ResponsePane({
               onClick={() => setActiveTab(tab)}
               className={`rounded-md px-2.5 py-1 text-xs font-medium capitalize transition-colors ${
                 activeTab === tab
-                  ? "bg-slate-800 text-amber-300"
+                  ? "bg-slate-800 text-emerald-300"
                   : "text-slate-400 hover:bg-slate-800/50 hover:text-slate-200"
               }`}
             >
@@ -177,7 +177,7 @@ export function ResponsePane({
             <button
               type="button"
               onClick={onSaveExample}
-              className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-300 hover:bg-amber-500/20"
+              className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-300 hover:bg-emerald-500/20"
               title="Save this response as a documentation example"
             >
               {justSavedExample ? (
@@ -280,7 +280,7 @@ export function ResponsePane({
               <tbody className="divide-y divide-slate-800/70">
                 {headerEntries.map(([key, value]) => (
                   <tr key={key} className="hover:bg-slate-900/40">
-                    <td className="px-3 py-1.5 font-semibold text-amber-300/90">{key}</td>
+                    <td className="px-3 py-1.5 font-semibold text-emerald-300/90">{key}</td>
                     <td className="break-all px-3 py-1.5 text-slate-300">{value}</td>
                   </tr>
                 ))}
@@ -319,7 +319,7 @@ export function ResponsePane({
                       <div className="font-mono text-slate-200">
                         {res.target}
                         {res.property ? `(${res.property})` : ""}{" "}
-                        <span className="text-amber-300">{res.operator}</span> {res.expected}
+                        <span className="text-emerald-300">{res.operator}</span> {res.expected}
                       </div>
                       <div className="mt-0.5 text-[11px] text-slate-400">{res.message}</div>
                     </div>

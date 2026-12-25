@@ -179,12 +179,12 @@ export function MonitorWorkspace({
             <ArrowLeft className="h-3.5 w-3.5" />
             Builder
           </button>
-          <Activity className="h-4 w-4 text-amber-400" />
+          <Activity className="h-4 w-4 text-emerald-400" />
           <input
             type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            className="rounded border border-transparent bg-transparent px-1.5 py-0.5 text-sm font-semibold text-slate-100 hover:border-slate-700 focus:border-amber-500 focus:bg-slate-950 focus:outline-none"
+            className="rounded border border-transparent bg-transparent px-1.5 py-0.5 text-sm font-semibold text-slate-100 hover:border-slate-700 focus:border-emerald-500 focus:bg-slate-950 focus:outline-none"
           />
           <span
             className={`rounded border px-2 py-0.5 font-mono text-[10px] font-bold uppercase ${statusPill}`}
@@ -221,7 +221,7 @@ export function MonitorWorkspace({
             disabled={updateMonitor.isPending}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
           >
-            <Save className="h-3.5 w-3.5 text-amber-400" />
+            <Save className="h-3.5 w-3.5 text-emerald-400" />
             {savedToast ? "Saved" : "Save"}
           </button>
           <button
@@ -377,7 +377,7 @@ export function MonitorWorkspace({
                   type="button"
                   onClick={() => setHours(h)}
                   className={`rounded px-2 py-0.5 ${
-                    hours === h ? "bg-slate-800 text-amber-300" : "text-slate-400 hover:text-slate-200"
+                    hours === h ? "bg-slate-800 text-emerald-300" : "text-slate-400 hover:text-slate-200"
                   }`}
                 >
                   {h === 168 ? "7d" : `${h}h`}
@@ -396,17 +396,19 @@ export function MonitorWorkspace({
                 <AreaChart data={chartData}>
                   <defs>
                     <linearGradient id="monLatencyGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#38bdf8" stopOpacity={0.35} />
-                      <stop offset="95%" stopColor="#38bdf8" stopOpacity={0} />
+                      <stop offset="5%" stopColor="#10b981" stopOpacity={0.35} />
+                      <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                  <XAxis dataKey="time" stroke="#64748b" fontSize={11} />
-                  <YAxis stroke="#64748b" fontSize={11} unit="ms" />
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--color-slate-800)" />
+                  <XAxis dataKey="time" stroke="var(--color-slate-500)" fontSize={11} />
+                  <YAxis stroke="var(--color-slate-500)" fontSize={11} unit="ms" />
                   <Tooltip
                     contentStyle={{
-                      backgroundColor: "#0f172a",
-                      borderColor: "#334155",
+                      backgroundColor: "var(--color-slate-900)",
+                      borderColor: "var(--color-slate-700)",
+                      color: "var(--color-slate-100)",
+                      borderRadius: "8px",
                       fontSize: "12px",
                     }}
                   />
@@ -421,7 +423,7 @@ export function MonitorWorkspace({
                     type="monotone"
                     dataKey="ms"
                     name="Latency (ms)"
-                    stroke="#38bdf8"
+                    stroke="#10b981"
                     fill="url(#monLatencyGrad)"
                     strokeWidth={2}
                     dot={chartData.length <= 2 ? { r: 3 } : false}

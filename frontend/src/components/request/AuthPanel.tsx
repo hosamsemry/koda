@@ -96,7 +96,7 @@ export function AuthPanel({
   }
 
   const inputClass =
-    "w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-amber-500 focus:outline-none";
+    "w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-emerald-500 focus:outline-none";
 
   return (
     <div className="space-y-4 p-4">
@@ -109,7 +109,7 @@ export function AuthPanel({
             id="auth-type-select"
             value={authType}
             onChange={(e) => onChangeType(e.target.value as AuthType)}
-            className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
+            className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
           >
             {AUTH_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
@@ -260,7 +260,7 @@ export function AuthPanel({
                 type="button"
                 onClick={handleFetchOAuthToken}
                 disabled={fetchToken.isPending}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500/15 px-2.5 py-1 text-xs font-medium text-amber-300 ring-1 ring-amber-500/30 hover:bg-amber-500/25 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-emerald-300 ring-1 ring-emerald-500/30 hover:bg-emerald-500/25 disabled:opacity-50"
               >
                 {fetchToken.isPending ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />

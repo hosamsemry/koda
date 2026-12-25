@@ -128,7 +128,7 @@ export function WorkspaceModal({
               placeholder="e.g. Payments Microservices"
               maxLength={120}
               required
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-amber-500 focus:outline-none"
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
             />
           </div>
 
@@ -142,7 +142,7 @@ export function WorkspaceModal({
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Optional notes for this workspace"
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-amber-500 focus:outline-none"
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
             />
           </div>
 
@@ -161,7 +161,7 @@ export function WorkspaceModal({
                 max={365}
                 value={retentionDays}
                 onChange={(e) => setRetentionDays(Number(e.target.value))}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-slate-100 focus:border-amber-500 focus:outline-none"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
               />
             </div>
 
@@ -180,7 +180,7 @@ export function WorkspaceModal({
                 step={1000}
                 value={timeoutMs}
                 onChange={(e) => setTimeoutMs(Number(e.target.value))}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-slate-100 focus:border-amber-500 focus:outline-none"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
               />
             </div>
           </div>
@@ -191,7 +191,7 @@ export function WorkspaceModal({
               checked={isDefault}
               disabled={mode === "edit" && Boolean(workspace?.is_default) && !canDelete}
               onChange={(e) => setIsDefault(e.target.checked)}
-              className="h-4 w-4 rounded border-slate-700 bg-slate-950 accent-amber-500 disabled:opacity-50"
+              className="h-4 w-4 rounded border-slate-700 bg-slate-950 accent-emerald-500 disabled:opacity-50"
             />
             Set as default workspace on launch
           </label>
@@ -222,7 +222,7 @@ export function WorkspaceModal({
               <button
                 type="submit"
                 disabled={isSubmitting || isDeleting}
-                className="rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                className="rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
               >
                 {isSubmitting ? "Saving..." : mode === "create" ? "Create Workspace" : "Save"}
               </button>

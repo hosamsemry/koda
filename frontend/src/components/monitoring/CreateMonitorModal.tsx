@@ -147,7 +147,7 @@ export function CreateMonitorModal({
               placeholder="e.g. Local API Health Check"
               autoFocus
               required
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-amber-500 focus:outline-none"
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
             />
           </div>
 
@@ -165,7 +165,7 @@ export function CreateMonitorModal({
                   const found = requests.find((r) => r.id === e.target.value);
                   if (found && !name.trim()) setName(`${found.name} Monitor`);
                 }}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
               >
                 {requests.map((r) => (
                   <option key={r.id} value={r.id}>
@@ -182,7 +182,7 @@ export function CreateMonitorModal({
               <select
                 value={intervalSeconds}
                 onChange={(e) => setIntervalSeconds(Number(e.target.value))}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
               >
                 {INTERVAL_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
@@ -197,7 +197,7 @@ export function CreateMonitorModal({
               <select
                 value={environmentId}
                 onChange={(e) => setEnvironmentId(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
               >
                 <option value="">None</option>
                 {environments.map((env) => (
@@ -220,7 +220,7 @@ export function CreateMonitorModal({
                 max={20}
                 value={failureThreshold}
                 onChange={(e) => setFailureThreshold(Number(e.target.value))}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
               />
             </div>
 
@@ -235,7 +235,7 @@ export function CreateMonitorModal({
                 value={latencyThreshold}
                 onChange={(e) => setLatencyThreshold(e.target.value)}
                 placeholder="Optional (e.g. 500)"
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-600 focus:border-amber-500 focus:outline-none"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-600 focus:border-emerald-500 focus:outline-none"
               />
             </div>
           </div>
@@ -251,7 +251,7 @@ export function CreateMonitorModal({
             <button
               type="submit"
               disabled={createMonitor.isPending || requests.length === 0}
-              className="rounded-lg bg-amber-500 px-4 py-1.5 font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+              className="rounded-lg bg-emerald-500 px-4 py-1.5 font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
             >
               {createMonitor.isPending ? "Creating..." : "Create Monitor"}
             </button>

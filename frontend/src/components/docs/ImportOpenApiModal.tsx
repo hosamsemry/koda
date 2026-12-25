@@ -97,7 +97,7 @@ export function ImportOpenApiModal({
       >
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
           <div className="flex items-center gap-2">
-            <FileCode2 className="h-4 w-4 text-amber-400" />
+            <FileCode2 className="h-4 w-4 text-emerald-400" />
             <h2 className="text-sm font-semibold text-slate-100">Import OpenAPI 3.x Spec</h2>
           </div>
           <button
@@ -117,8 +117,8 @@ export function ImportOpenApiModal({
             auth schemes, and response examples generated automatically.
           </p>
 
-          <label className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-slate-700 bg-slate-950/60 px-4 py-3 text-xs text-slate-300 hover:border-amber-500/60 hover:text-amber-200">
-            <Upload className="h-4 w-4 text-amber-400" />
+          <label className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-slate-700 bg-slate-950/60 px-4 py-3 text-xs text-slate-300 hover:border-emerald-500/60 hover:text-emerald-200">
+            <Upload className="h-4 w-4 text-emerald-400" />
             <span>{fileName ? `Loaded: ${fileName}` : "Choose .json, .yaml, or .yml file"}</span>
             <input
               type="file"
@@ -137,7 +137,7 @@ export function ImportOpenApiModal({
               value={rawSpec}
               onChange={(e) => setRawSpec(e.target.value)}
               placeholder={`openapi: "3.0.3"\ninfo:\n  title: Pet Store API\n  version: "1.0.0"\nservers:\n  - url: https://api.example.com\npaths:\n  /pets:\n    get:\n      summary: List pets`}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 p-3 font-mono text-xs text-slate-100 placeholder-slate-600 focus:border-amber-500 focus:outline-none"
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 p-3 font-mono text-xs text-slate-100 placeholder-slate-600 focus:border-emerald-500 focus:outline-none"
             />
           </div>
 
@@ -158,7 +158,7 @@ export function ImportOpenApiModal({
             <button
               type="submit"
               disabled={importOpenApi.isPending || !workspaceId}
-              className="rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+              className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
             >
               {importOpenApi.isPending ? "Importing..." : "Import OpenAPI"}
             </button>

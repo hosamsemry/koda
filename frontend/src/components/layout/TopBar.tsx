@@ -2,15 +2,18 @@ import {
   Check,
   ChevronDown,
   Layers,
+  Moon,
   Plus,
   Settings,
   SlidersHorizontal,
-  Terminal,
+  Sun,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { useAppStore } from "../../store/useAppStore";
 import type { Environment } from "../../types/collections";
 import type { HealthStatus, Workspace } from "../../types/workspace";
+import { KodaLogo } from "../common/KodaLogo";
 
 interface TopBarProps {
   workspaces: Workspace[];
@@ -43,6 +46,8 @@ export function TopBar({
   const [envMenuOpen, setEnvMenuOpen] = useState(false);
   const wsMenuRef = useRef<HTMLDivElement>(null);
   const envMenuRef = useRef<HTMLDivElement>(null);
+  const theme = useAppStore((s) => s.theme);
+  const toggleTheme = useAppStore((s) => s.toggleTheme);
 
   useEffect(() => {
     function handleOutsideClick(event: MouseEvent) {
@@ -63,11 +68,9 @@ export function TopBar({
     <header className="flex h-12 shrink-0 items-center justify-between border-b border-slate-800 bg-slate-900/90 px-3">
       <div className="flex items-center gap-3">
         <div className="flex items-center gap-2 pr-2">
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-500/15 text-amber-400 ring-1 ring-amber-500/30">
-            <Terminal className="h-4 w-4" />
-          </div>
-          <span className="text-sm font-semibold tracking-tight text-slate-100">Getman</span>
-          <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+          <KodaLogo />
+          <span className="text-sm font-semibold tracking-tight text-slate-100">Koda</span>
+          <span className="rounded-md bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
             LOCAL
           </span>
         </div>
@@ -83,7 +86,7 @@ export function TopBar({
             aria-haspopup="listbox"
             aria-expanded={wsMenuOpen}
           >
-            <Layers className="h-3.5 w-3.5 text-amber-400" />
+            <Layers className="h-3.5 w-3.5 text-emerald-400" />
             <span className="max-w-44 truncate">
               {activeWorkspace?.name ?? "Loading workspaces..."}
             </span>
@@ -103,7 +106,7 @@ export function TopBar({
                       key={ws.id}
                       className={`group flex items-center justify-between rounded-lg px-2 py-1.5 text-xs ${
                         selected
-                          ? "bg-amber-500/15 text-amber-200"
+                          ? "bg-emerald-500/15 text-emerald-200"
                           : "text-slate-300 hover:bg-slate-800"
                       }`}
                     >
@@ -117,7 +120,7 @@ export function TopBar({
                       >
                         <Check
                           className={`h-3.5 w-3.5 shrink-0 ${
-                            selected ? "text-amber-400 opacity-100" : "opacity-0"
+                            selected ? "text-emerald-400 opacity-100" : "opacity-0"
                           }`}
                         />
                         <span className="truncate font-medium">{ws.name}</span>
@@ -152,7 +155,7 @@ export function TopBar({
                     setWsMenuOpen(false);
                     onCreateWorkspace();
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs font-medium text-amber-400 hover:bg-slate-800"
+                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs font-medium text-emerald-400 hover:bg-slate-800"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   New Workspace
@@ -246,7 +249,7 @@ export function TopBar({
                     setEnvMenuOpen(false);
                     onManageEnvironments();
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs font-medium text-amber-400 hover:bg-slate-800"
+                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs font-medium text-emerald-400 hover:bg-slate-800"
                 >
                   <SlidersHorizontal className="h-3.5 w-3.5" />
                   Manage Environments
@@ -255,6 +258,16 @@ export function TopBar({
             </div>
           )}
         </div>
+
+        <button
+          type="button"
+          onClick={toggleTheme}
+          title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+          aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+          className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-800 bg-slate-950/70 text-slate-400 transition-colors hover:border-slate-700 hover:bg-slate-800/70 hover:text-slate-100"
+        >
+          {theme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+        </button>
 
         <div
           className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[11px] ${

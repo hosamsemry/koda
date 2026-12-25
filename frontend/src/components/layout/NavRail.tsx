@@ -52,12 +52,12 @@ export function NavRail({
               aria-current={active ? "page" : undefined}
               className={`group relative flex h-10 w-10 items-center justify-center rounded-lg transition-colors ${
                 active
-                  ? "bg-amber-500/15 text-amber-400"
+                  ? "bg-emerald-500/15 text-emerald-400"
                   : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
               }`}
             >
               {active && (
-                <span className="absolute left-0 h-5 w-0.5 rounded-r bg-amber-400" />
+                <span className="absolute left-0 h-5 w-0.5 rounded-r bg-emerald-400" />
               )}
               <Icon className="h-4 w-4" />
               {id === "monitors" && unreadAlertsCount > 0 && (

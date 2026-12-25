@@ -75,7 +75,7 @@ export function MonitorsPanel({
         <button
           type="button"
           onClick={() => setCreateOpen(true)}
-          className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-amber-500/15 px-2.5 py-1.5 text-xs font-medium text-amber-300 ring-1 ring-amber-500/30 hover:bg-amber-500/25"
+          className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-500/15 px-2.5 py-1.5 text-xs font-medium text-emerald-300 ring-1 ring-emerald-500/30 hover:bg-emerald-500/25"
         >
           <Plus className="h-3.5 w-3.5" />
           New Monitor
@@ -122,7 +122,7 @@ export function MonitorsPanel({
                 }}
                 className={`group flex cursor-pointer items-center justify-between gap-2 px-3 py-2.5 text-xs transition-colors ${
                   active
-                    ? "bg-amber-500/15 text-amber-100"
+                    ? "bg-emerald-500/15 text-emerald-100"
                     : "text-slate-300 hover:bg-slate-800/50"
                 }`}
               >

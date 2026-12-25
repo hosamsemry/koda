@@ -99,7 +99,7 @@ function RequestDocCard({
         </div>
         {req.auth_type !== "none" && (
           <span className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-slate-300 uppercase">
-            <Lock className="h-3 w-3 text-amber-400" />
+            <Lock className="h-3 w-3 text-emerald-400" />
             {req.auth_type}
           </span>
         )}
@@ -129,7 +129,7 @@ function RequestDocCard({
               <tbody className="divide-y divide-slate-800/80 font-mono text-[11px]">
                 {enabledParams.map((p, idx) => (
                   <tr key={`${p.key}-${idx}`}>
-                    <td className="px-3 py-1.5 text-amber-300">{p.key}</td>
+                    <td className="px-3 py-1.5 text-emerald-300">{p.key}</td>
                     <td className="px-3 py-1.5 text-slate-300">{p.value}</td>
                   </tr>
                 ))}
@@ -155,7 +155,7 @@ function RequestDocCard({
               <tbody className="divide-y divide-slate-800/80 font-mono text-[11px]">
                 {enabledHeaders.map((h, idx) => (
                   <tr key={`${h.key}-${idx}`}>
-                    <td className="px-3 py-1.5 text-amber-300">{h.key}</td>
+                    <td className="px-3 py-1.5 text-emerald-300">{h.key}</td>
                     <td className="px-3 py-1.5 text-slate-300">{h.value}</td>
                   </tr>
                 ))}
@@ -193,7 +193,7 @@ function RequestDocCard({
                 <tbody className="divide-y divide-slate-800/80 font-mono text-[11px]">
                   {enabledForm.map((f, idx) => (
                     <tr key={`${f.key}-${idx}`}>
-                      <td className="px-3 py-1.5 text-amber-300">{f.key}</td>
+                      <td className="px-3 py-1.5 text-emerald-300">{f.key}</td>
                       <td className="px-3 py-1.5 text-slate-300">{f.value}</td>
                     </tr>
                   ))}
@@ -281,8 +281,8 @@ function FolderDocSection({
   return (
     <div className={depth > 0 ? "mt-5 border-l border-slate-800 pl-4" : "mt-7"}>
       <div className="mb-3 flex items-center gap-2 border-b border-slate-800 pb-2">
-        <FolderOpen className="h-4 w-4 text-amber-400" />
-        <h2 className="text-base font-semibold text-amber-300">{folder.name}</h2>
+        <FolderOpen className="h-4 w-4 text-emerald-400" />
+        <h2 className="text-base font-semibold text-emerald-300">{folder.name}</h2>
       </div>
       {folder.description && (
         <p className="mb-4 text-xs leading-relaxed text-slate-400">{folder.description}</p>
@@ -358,7 +358,7 @@ export function DocsViewer({ collectionId }: DocsViewerProps) {
   if (isLoading) {
     return (
       <div className="flex h-full items-center justify-center gap-2 text-xs text-slate-400">
-        <Loader2 className="h-4 w-4 animate-spin text-amber-400" />
+        <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
         Generating API documentation...
       </div>
     );
@@ -380,7 +380,7 @@ export function DocsViewer({ collectionId }: DocsViewerProps) {
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-900/60 px-6 py-3.5">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <BookOpen className="h-4 w-4 text-amber-400" />
+            <BookOpen className="h-4 w-4 text-emerald-400" />
             <h1 className="truncate text-base font-semibold text-slate-100">{doc.name}</h1>
             <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-300">
               {doc.total_requests} endpoint{doc.total_requests === 1 ? "" : "s"}
@@ -396,12 +396,12 @@ export function DocsViewer({ collectionId }: DocsViewerProps) {
             type="button"
             onClick={() => handleExport("markdown")}
             disabled={exporting !== null}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-amber-500/50 hover:bg-slate-800 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-emerald-500/50 hover:bg-slate-800 disabled:opacity-50"
           >
             {exporting === "markdown" ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
             ) : (
-              <FileText className="h-3.5 w-3.5 text-amber-400" />
+              <FileText className="h-3.5 w-3.5 text-emerald-400" />
             )}
             Markdown
           </button>
@@ -409,10 +409,10 @@ export function DocsViewer({ collectionId }: DocsViewerProps) {
             type="button"
             onClick={() => handleExport("html")}
             disabled={exporting !== null}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-amber-500/50 hover:bg-slate-800 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-emerald-500/50 hover:bg-slate-800 disabled:opacity-50"
           >
             {exporting === "html" ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
             ) : (
               <Code2 className="h-3.5 w-3.5 text-sky-400" />
             )}
@@ -422,7 +422,7 @@ export function DocsViewer({ collectionId }: DocsViewerProps) {
             type="button"
             onClick={() => handleExport("openapi")}
             disabled={exporting !== null}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
           >
             {exporting === "openapi" ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -461,7 +461,7 @@ export function DocsViewer({ collectionId }: DocsViewerProps) {
                     <tbody className="divide-y divide-slate-800/80 font-mono text-[11px]">
                       {doc.variables.map((v) => (
                         <tr key={v.key} className={v.enabled ? "" : "opacity-50"}>
-                          <td className="px-3 py-1.5 text-amber-300">
+                          <td className="px-3 py-1.5 text-emerald-300">
                             {`{{${v.key}}}`}
                             {!v.enabled && (
                               <span className="ml-1.5 rounded bg-slate-800 px-1 py-0.2 text-[9px] text-slate-400">

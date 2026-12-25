@@ -40,7 +40,7 @@ export function DocsPanel({
           type="button"
           onClick={() => setImportOpen(true)}
           disabled={!workspaceId}
-          className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20 disabled:opacity-50"
+          className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
           title="Import an OpenAPI 3.x JSON or YAML spec"
         >
           <FileCode2 className="h-3 w-3" />
@@ -74,13 +74,13 @@ export function DocsPanel({
                     onClick={() => onSelectCollection(col.id)}
                     className={`flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition-colors ${
                       active
-                        ? "border border-amber-500/40 bg-amber-500/10 text-amber-200"
+                        ? "border border-emerald-500/40 bg-emerald-500/10 text-emerald-200"
                         : "border border-transparent text-slate-300 hover:bg-slate-800/70 hover:text-slate-100"
                     }`}
                   >
                     <FolderGit2
                       className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
-                        active ? "text-amber-400" : "text-slate-500"
+                        active ? "text-emerald-400" : "text-slate-500"
                       }`}
                     />
                     <div className="min-w-0 flex-1">

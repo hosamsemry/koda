@@ -202,7 +202,7 @@ export function AppShell() {
                   {sectionInfo.title}
                 </span>
                 {sectionInfo.phase && (
-                  <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-amber-400">
+                  <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-emerald-400">
                     {sectionInfo.phase}
                   </span>
                 )}
@@ -271,11 +271,11 @@ export function AppShell() {
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
           {isLoading ? (
             <div className="flex flex-1 items-center justify-center text-sm text-slate-400">
-              Connecting to local Getman API...
+              Connecting to local Koda API...
             </div>
           ) : isError ? (
             <div className="mx-auto my-auto max-w-md rounded-xl border border-rose-500/30 bg-rose-500/10 p-5 text-sm text-rose-200">
-              <p className="font-semibold">Unable to reach Getman backend</p>
+              <p className="font-semibold">Unable to reach Koda backend</p>
               <p className="mt-1 text-xs text-rose-300/90">
                 Ensure the Django API is running on port 8000 (see README.md for Windows and Docker
                 startup scripts).

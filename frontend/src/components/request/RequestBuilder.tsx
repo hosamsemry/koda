@@ -450,7 +450,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
         onSubmit={handleSend}
         className="flex flex-wrap items-center gap-2 border-b border-slate-800 bg-slate-900/40 px-3 py-2.5"
       >
-        <div className="flex min-w-0 flex-1 items-center overflow-hidden rounded-lg border border-slate-700 bg-slate-950 focus-within:border-amber-500">
+        <div className="flex min-w-0 flex-1 items-center overflow-hidden rounded-lg border border-slate-700 bg-slate-950 focus-within:border-emerald-500">
           <select
             value={activeTab.method}
             onChange={(e) => updateActiveTab({ method: e.target.value as HttpMethod })}
@@ -479,7 +479,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
         <button
           type="submit"
           disabled={isActiveTabPending || !workspaceId}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
         >
           {isActiveTabPending ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -494,12 +494,12 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
           onClick={handleQuickSave}
           disabled={!workspaceId || isSaving}
           title={activeTab.savedRequestId ? "Save request (Ctrl+S)" : "Save to collection (Ctrl+S)"}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-200 hover:border-amber-500/50 hover:bg-slate-800 disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-200 hover:border-emerald-500/50 hover:bg-slate-800 disabled:opacity-50"
         >
           {justSaved ? (
             <Check className="h-3.5 w-3.5 text-emerald-400" />
           ) : (
-            <Save className="h-3.5 w-3.5 text-amber-400" />
+            <Save className="h-3.5 w-3.5 text-emerald-400" />
           )}
           <span>{justSaved ? "Saved" : "Save"}</span>
         </button>
@@ -593,13 +593,13 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
                 onClick={() => setEditorTab(item.id)}
                 className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                   editorTab === item.id
-                    ? "bg-slate-800 text-amber-300"
+                    ? "bg-slate-800 text-emerald-300"
                     : "text-slate-400 hover:bg-slate-800/50 hover:text-slate-200"
                 }`}
               >
                 {item.label}
                 {item.count ? (
-                  <span className="rounded bg-amber-500/15 px-1.5 py-0.2 font-mono text-[10px] text-amber-300">
+                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.2 font-mono text-[10px] text-emerald-300">
                     {item.count}
                   </span>
                 ) : null}
@@ -665,7 +665,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
                           name={`body-type-${activeTab.id}`}
                           checked={activeTab.bodyType === bt.id}
                           onChange={() => updateActiveTab({ bodyType: bt.id })}
-                          className="accent-amber-500"
+                          className="accent-emerald-500"
                         />
                         {bt.label}
                       </label>
@@ -676,7 +676,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
                     <button
                       type="button"
                       onClick={handleBeautifyJson}
-                      className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-amber-300 hover:bg-slate-800"
+                      className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-emerald-300 hover:bg-slate-800"
                     >
                       <Sparkles className="h-3 w-3" />
                       Format JSON
@@ -687,7 +687,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
                     <select
                       value={activeTab.bodyRawContentType}
                       onChange={(e) => updateActiveTab({ bodyRawContentType: e.target.value })}
-                      className="rounded border border-slate-700 bg-slate-950 px-2 py-0.5 font-mono text-[11px] text-slate-300 focus:border-amber-500 focus:outline-none"
+                      className="rounded border border-slate-700 bg-slate-950 px-2 py-0.5 font-mono text-[11px] text-slate-300 focus:border-emerald-500 focus:outline-none"
                     >
                       <option value="text/plain">text/plain</option>
                       <option value="application/xml">application/xml</option>
@@ -764,7 +764,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
                     type="text"
                     value={activeTab.title}
                     onChange={(e) => updateActiveTab({ title: e.target.value })}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
                   />
                 </div>
                 <div>
@@ -776,7 +776,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
                     value={activeTab.description ?? ""}
                     onChange={(e) => updateActiveTab({ description: e.target.value })}
                     placeholder="Document purpose, expected parameters, or response notes..."
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 p-3 font-mono text-xs text-slate-100 placeholder-slate-600 focus:border-amber-500 focus:outline-none"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 p-3 font-mono text-xs text-slate-100 placeholder-slate-600 focus:border-emerald-500 focus:outline-none"
                   />
                 </div>
               </div>
@@ -800,7 +800,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
                       })
                     }
                     placeholder="Use workspace default"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-amber-500 focus:outline-none"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
                   />
                 </div>
 
@@ -809,7 +809,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
                     type="checkbox"
                     checked={activeTab.followRedirects}
                     onChange={(e) => updateActiveTab({ followRedirects: e.target.checked })}
-                    className="h-4 w-4 rounded accent-amber-500"
+                    className="h-4 w-4 rounded accent-emerald-500"
                   />
                   Automatically follow HTTP redirects (max 10)
                 </label>
@@ -819,7 +819,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
                     type="checkbox"
                     checked={activeTab.verifySsl}
                     onChange={(e) => updateActiveTab({ verifySsl: e.target.checked })}
-                    className="h-4 w-4 rounded accent-amber-500"
+                    className="h-4 w-4 rounded accent-emerald-500"
                   />
                   Verify SSL/TLS certificates (uncheck for self-signed local certs)
                 </label>

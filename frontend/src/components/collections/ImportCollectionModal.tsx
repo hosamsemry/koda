@@ -49,7 +49,7 @@ export function ImportCollectionModal({
     try {
       parsed = JSON.parse(rawJson);
     } catch {
-      setError("Invalid JSON. Please provide a valid Getman JSON or Postman Collection v2.1 file.");
+      setError("Invalid JSON. Please provide a valid Koda JSON or Postman Collection v2.1 file.");
       return;
     }
 
@@ -81,7 +81,7 @@ export function ImportCollectionModal({
           <div>
             <h2 className="text-sm font-semibold text-slate-100">Import Collection</h2>
             <p className="mt-0.5 text-xs text-slate-400">
-              Supports Postman Collection v2.0 / v2.1 and Getman native JSON exports.
+              Supports Postman Collection v2.0 / v2.1 and Koda native JSON exports.
             </p>
           </div>
           <button
@@ -100,8 +100,8 @@ export function ImportCollectionModal({
             </div>
           )}
 
-          <label className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-slate-700 bg-slate-950/60 px-4 py-4 text-xs text-slate-300 hover:border-amber-500/50 hover:bg-slate-950">
-            <Upload className="h-4 w-4 text-amber-400" />
+          <label className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-slate-700 bg-slate-950/60 px-4 py-4 text-xs text-slate-300 hover:border-emerald-500/50 hover:bg-slate-950">
+            <Upload className="h-4 w-4 text-emerald-400" />
             <span>Choose a .json collection file</span>
             <input
               type="file"
@@ -120,7 +120,7 @@ export function ImportCollectionModal({
               value={rawJson}
               onChange={(e) => setRawJson(e.target.value)}
               placeholder='{"info": {"name": "My API", "schema": "..."}, "item": [...]}'
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 p-3 font-mono text-xs text-slate-100 placeholder-slate-600 focus:border-amber-500 focus:outline-none"
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 p-3 font-mono text-xs text-slate-100 placeholder-slate-600 focus:border-emerald-500 focus:outline-none"
             />
           </div>
 
@@ -135,7 +135,7 @@ export function ImportCollectionModal({
             <button
               type="submit"
               disabled={!rawJson.trim() || importMutation.isPending}
-              className="rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+              className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
             >
               {importMutation.isPending ? "Importing..." : "Import Collection"}
             </button>

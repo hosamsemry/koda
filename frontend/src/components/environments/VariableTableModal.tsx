@@ -167,7 +167,7 @@ export function VariableTableModal({
           )}
 
           <div className="mx-5 mt-3 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-[11px] text-slate-400">
-            Use <code className="font-mono text-amber-300">{"{{variable_name}}"}</code> in URLs,
+            Use <code className="font-mono text-emerald-300">{"{{variable_name}}"}</code> in URLs,
             params, headers, auth, or bodies. Secret variables are encrypted with Fernet at rest
             and stay masked (<code className="font-mono">••••••••</code>) unless you enter a new
             value.
@@ -196,7 +196,7 @@ export function VariableTableModal({
                         type="checkbox"
                         checked={row.enabled}
                         onChange={(e) => updateRow(row._localId, { enabled: e.target.checked })}
-                        className="h-3.5 w-3.5 rounded accent-amber-500"
+                        className="h-3.5 w-3.5 rounded accent-emerald-500"
                         aria-label="Enable variable"
                       />
                       <input
@@ -204,7 +204,7 @@ export function VariableTableModal({
                         value={row.key}
                         onChange={(e) => updateRow(row._localId, { key: e.target.value })}
                         placeholder="base_url"
-                        className="w-full rounded border border-transparent bg-transparent px-2 py-1 font-mono text-xs text-slate-100 placeholder-slate-600 hover:border-slate-700 focus:border-amber-500 focus:bg-slate-950 focus:outline-none"
+                        className="w-full rounded border border-transparent bg-transparent px-2 py-1 font-mono text-xs text-slate-100 placeholder-slate-600 hover:border-slate-700 focus:border-emerald-500 focus:bg-slate-950 focus:outline-none"
                       />
                       <input
                         type={row.is_secret && !revealValues ? "password" : "text"}
@@ -222,7 +222,7 @@ export function VariableTableModal({
                               ? "Enter secret value..."
                               : "Value"
                         }
-                        className="w-full rounded border border-transparent bg-transparent px-2 py-1 font-mono text-xs text-slate-100 placeholder-slate-600 hover:border-slate-700 focus:border-amber-500 focus:bg-slate-950 focus:outline-none"
+                        className="w-full rounded border border-transparent bg-transparent px-2 py-1 font-mono text-xs text-slate-100 placeholder-slate-600 hover:border-slate-700 focus:border-emerald-500 focus:bg-slate-950 focus:outline-none"
                       />
                       <div className="flex justify-center">
                         <button
@@ -237,7 +237,7 @@ export function VariableTableModal({
                           title={row.is_secret ? "Encrypted secret" : "Plain variable"}
                           className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[10px] font-medium ${
                             row.is_secret
-                              ? "bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/30"
+                              ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
                               : "bg-slate-800 text-slate-400 hover:text-slate-200"
                           }`}
                         >
@@ -286,7 +286,7 @@ export function VariableTableModal({
             <button
               type="submit"
               disabled={syncVars.isPending}
-              className="rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+              className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
             >
               {syncVars.isPending ? "Saving..." : "Save Variables"}
             </button>

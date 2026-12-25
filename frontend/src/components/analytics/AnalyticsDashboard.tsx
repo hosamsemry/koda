@@ -68,7 +68,7 @@ export function AnalyticsDashboard({ workspaceId }: AnalyticsDashboardProps) {
     return (
       <div className="flex h-full items-center justify-center bg-slate-950 p-6">
         <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-200">
-          Failed to load workspace analytics. Ensure the Getman API is reachable.
+          Failed to load workspace analytics. Ensure the Koda API is reachable.
         </div>
       </div>
     );
@@ -89,7 +89,7 @@ export function AnalyticsDashboard({ workspaceId }: AnalyticsDashboardProps) {
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-900/60 px-5 py-3">
         <div className="flex items-center gap-2">
-          <BarChart3 className="h-4 w-4 text-amber-400" />
+          <BarChart3 className="h-4 w-4 text-emerald-400" />
           <h1 className="text-sm font-semibold text-slate-100">Workspace Analytics</h1>
         </div>
 
@@ -102,7 +102,7 @@ export function AnalyticsDashboard({ workspaceId }: AnalyticsDashboardProps) {
                 onClick={() => setRange(r.id)}
                 className={`rounded-md px-2.5 py-1 text-xs font-medium ${
                   range === r.id
-                    ? "bg-slate-800 text-amber-300"
+                    ? "bg-slate-800 text-emerald-300"
                     : "text-slate-400 hover:text-slate-200"
                 }`}
               >
@@ -210,13 +210,15 @@ export function AnalyticsDashboard({ workspaceId }: AnalyticsDashboardProps) {
               <div className="h-56 w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={series}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                    <XAxis dataKey="label" stroke="#64748b" fontSize={11} />
-                    <YAxis stroke="#64748b" fontSize={11} allowDecimals={false} />
+                    <CartesianGrid strokeDasharray="3 3" stroke="var(--color-slate-800)" />
+                    <XAxis dataKey="label" stroke="var(--color-slate-500)" fontSize={11} />
+                    <YAxis stroke="var(--color-slate-500)" fontSize={11} allowDecimals={false} />
                     <Tooltip
                       contentStyle={{
-                        backgroundColor: "#0f172a",
-                        borderColor: "#334155",
+                        backgroundColor: "var(--color-slate-900)",
+                        borderColor: "var(--color-slate-700)",
+                        color: "var(--color-slate-100)",
+                        borderRadius: "8px",
                         fontSize: "12px",
                       }}
                     />
@@ -255,13 +257,15 @@ export function AnalyticsDashboard({ workspaceId }: AnalyticsDashboardProps) {
               <div className="h-56 w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={data.by_method}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                    <XAxis dataKey="method" stroke="#64748b" fontSize={11} />
-                    <YAxis stroke="#64748b" fontSize={11} allowDecimals={false} />
+                    <CartesianGrid strokeDasharray="3 3" stroke="var(--color-slate-800)" />
+                    <XAxis dataKey="method" stroke="var(--color-slate-500)" fontSize={11} />
+                    <YAxis stroke="var(--color-slate-500)" fontSize={11} allowDecimals={false} />
                     <Tooltip
                       contentStyle={{
-                        backgroundColor: "#0f172a",
-                        borderColor: "#334155",
+                        backgroundColor: "var(--color-slate-900)",
+                        borderColor: "var(--color-slate-700)",
+                        color: "var(--color-slate-100)",
+                        borderRadius: "8px",
                         fontSize: "12px",
                       }}
                     />
@@ -269,7 +273,7 @@ export function AnalyticsDashboard({ workspaceId }: AnalyticsDashboardProps) {
                       {data.by_method.map((entry) => (
                         <Cell
                           key={entry.method}
-                          fill={METHOD_COLORS[entry.method] || "#f59e0b"}
+                          fill={METHOD_COLORS[entry.method] || "#10b981"}
                         />
                       ))}
                     </Bar>
@@ -289,13 +293,15 @@ export function AnalyticsDashboard({ workspaceId }: AnalyticsDashboardProps) {
             <div className="h-44 w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={series}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                  <XAxis dataKey="label" stroke="#64748b" fontSize={11} />
-                  <YAxis stroke="#64748b" fontSize={11} unit="ms" />
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--color-slate-800)" />
+                  <XAxis dataKey="label" stroke="var(--color-slate-500)" fontSize={11} />
+                  <YAxis stroke="var(--color-slate-500)" fontSize={11} unit="ms" />
                   <Tooltip
                     contentStyle={{
-                      backgroundColor: "#0f172a",
-                      borderColor: "#334155",
+                      backgroundColor: "var(--color-slate-900)",
+                      borderColor: "var(--color-slate-700)",
+                      color: "var(--color-slate-100)",
+                      borderRadius: "8px",
                       fontSize: "12px",
                     }}
                   />
@@ -303,7 +309,7 @@ export function AnalyticsDashboard({ workspaceId }: AnalyticsDashboardProps) {
                     type="monotone"
                     dataKey="avg_ms"
                     name="Avg Latency (ms)"
-                    stroke="#38bdf8"
+                    stroke="#10b981"
                     strokeWidth={2}
                     dot={{ r: 3 }}
                   />

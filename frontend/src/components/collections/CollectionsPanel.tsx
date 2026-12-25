@@ -244,7 +244,7 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
     try {
       const data = await exportCollectionJson(col.id, exportFormat);
       const slug = col.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "collection";
-      const suffix = exportFormat === "postman" ? "postman_v21" : "getman";
+      const suffix = exportFormat === "postman" ? "postman_v21" : "koda";
       downloadJson(`${slug}.${suffix}.json`, data);
     } catch (err) {
       setPanelError(extractApiError(err));
@@ -416,7 +416,7 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
         }}
         onDragLeave={() => setDragOverId((prev) => (prev === folder.id ? null : prev))}
         onDrop={(e) => handleDropRequestOnto(e, folder.collection, folder.id, folder.requests.length)}
-        className={isDropTarget ? "rounded bg-amber-500/10 ring-1 ring-amber-400/50" : ""}
+        className={isDropTarget ? "rounded bg-emerald-500/10 ring-1 ring-emerald-400/50" : ""}
       >
         <div
           style={{ paddingLeft: `${depth * 14 + 8}px` }}
@@ -433,9 +433,9 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
               <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
             )}
             {open ? (
-              <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-400/80" />
+              <FolderOpen className="h-3.5 w-3.5 shrink-0 text-emerald-400/80" />
             ) : (
-              <Folder className="h-3.5 w-3.5 shrink-0 text-amber-400/80" />
+              <Folder className="h-3.5 w-3.5 shrink-0 text-emerald-400/80" />
             )}
             <span className="truncate font-medium">{folder.name}</span>
           </button>
@@ -510,7 +510,7 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
         <button
           type="button"
           onClick={() => setNewColOpen((v) => !v)}
-          className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-amber-500/15 px-2.5 py-1.5 text-xs font-medium text-amber-300 ring-1 ring-amber-500/30 hover:bg-amber-500/25"
+          className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-500/15 px-2.5 py-1.5 text-xs font-medium text-emerald-300 ring-1 ring-emerald-500/30 hover:bg-emerald-500/25"
         >
           <Plus className="h-3.5 w-3.5" />
           New Collection
@@ -518,7 +518,7 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
         <button
           type="button"
           onClick={() => setImportOpen(true)}
-          title="Import Postman v2.1 or Getman JSON"
+          title="Import Postman v2.1 or Koda JSON"
           className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300 hover:border-slate-700 hover:text-slate-100"
         >
           <Upload className="h-3.5 w-3.5" />
@@ -537,13 +537,13 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
             }}
             placeholder="Collection name..."
             autoFocus
-            className="min-w-0 flex-1 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
+            className="min-w-0 flex-1 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
           />
           <button
             type="button"
             onClick={handleCreateCollection}
             disabled={!newColName.trim() || createCollection.isPending}
-            className="rounded-md bg-amber-500 px-2.5 py-1 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+            className="rounded-md bg-emerald-500 px-2.5 py-1 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
           >
             Add
           </button>
@@ -581,7 +581,7 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
                 onDragLeave={() => setDragOverId((prev) => (prev === col.id ? null : prev))}
                 onDrop={(e) => handleDropRequestOnto(e, col.id, null, col.requests.length)}
                 className={`border-b border-slate-800/40 pb-1 ${
-                  isColDropTarget ? "bg-amber-500/10 ring-1 ring-amber-400/50" : ""
+                  isColDropTarget ? "bg-emerald-500/10 ring-1 ring-emerald-400/50" : ""
                 }`}
               >
                 <div className="group flex items-center justify-between gap-1 px-2 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-800/50">
@@ -633,7 +633,7 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
                       type="button"
                       onClick={() => setVarsTarget({ id: col.id, name: col.name })}
                       title="Collection variables"
-                      className="rounded p-0.5 text-slate-500 hover:bg-slate-700 hover:text-amber-300"
+                      className="rounded p-0.5 text-slate-500 hover:bg-slate-700 hover:text-emerald-300"
                     >
                       <SlidersHorizontal className="h-3 w-3" />
                     </button>
@@ -642,7 +642,7 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
                       onClick={(e) =>
                         handleExport(col, e.shiftKey ? "native" : "postman")
                       }
-                      title="Export Postman v2.1 JSON (Shift+Click for Getman JSON)"
+                      title="Export Postman v2.1 JSON (Shift+Click for Koda JSON)"
                       className="rounded p-0.5 text-slate-500 hover:bg-slate-700 hover:text-sky-300"
                     >
                       <Download className="h-3 w-3" />

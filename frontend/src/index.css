@@ -1,5 +1,109 @@
 @import "tailwindcss";
 
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+    Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    "Liberation Mono", monospace;
+
+  /* Graphite & Emerald — Dark default */
+  --color-slate-50: #fafafa;
+  --color-slate-100: #f3f4f6;
+  --color-slate-200: #e5e7eb;
+  --color-slate-300: #d1d5db;
+  --color-slate-400: #9ca3af;
+  --color-slate-500: #6b7280;
+  --color-slate-600: #4b5563;
+  --color-slate-700: #2b303c;
+  --color-slate-800: #1d2028;
+  --color-slate-900: #111317;
+  --color-slate-950: #0a0b0d;
+}
+
+:root {
+  color-scheme: dark;
+  --koda-mark-hi: #34d399;
+  --koda-mark-mid: #10b981;
+  --koda-mark-deep: #059669;
+  --koda-scrollbar: #2b303c;
+  --koda-editor-bg: #111317;
+  --koda-editor-gutter: #111317;
+  --koda-editor-active-line: rgba(255, 255, 255, 0.035);
+}
+
+html.light {
+  color-scheme: light;
+  --koda-mark-hi: #10b981;
+  --koda-mark-mid: #059669;
+  --koda-mark-deep: #047857;
+  --koda-scrollbar: #b8b5ac;
+  --koda-editor-bg: #f4f3ef;
+  --koda-editor-gutter: #eae8e2;
+  --koda-editor-active-line: rgba(31, 31, 28, 0.045);
+
+  /*
+   * Calm Warm-Neutral Daylight (low blue-light, proper light hierarchy):
+   * - slate-900 (chrome: TopBar, NavRail, Sidebar, toolbars) is slightly dimmer (#e7e5df)
+   * - slate-950 (main workspace, active tabs, inputs) is soft matte paper (#f2f1ec)
+   * - slate-800/700 (borders & dividers) are crisp muted stone — never white lines
+   */
+  --color-slate-50: #141412;
+  --color-slate-100: #1f1f1c;
+  --color-slate-200: #2f2e2a;
+  --color-slate-300: #45443e;
+  --color-slate-400: #5e5d55;
+  --color-slate-500: #76746b;
+  --color-slate-600: #87847a;
+  --color-slate-700: #a8a499;
+  --color-slate-800: #c4c0b6;
+  --color-slate-900: #e7e5df;
+  --color-slate-950: #f2f1ec;
+
+  /* Muted, comfortable light-mode emerald & semantic status shades */
+  --color-emerald-100: #064e3b;
+  --color-emerald-200: #065f46;
+  --color-emerald-300: #047857;
+  --color-emerald-400: #047857;
+  --color-emerald-500: #05855d;
+  --color-emerald-600: #047857;
+
+  --color-amber-200: #78350f;
+  --color-amber-300: #92400e;
+  --color-amber-400: #a16207;
+  --color-amber-500: #b45309;
+
+  --color-rose-200: #881337;
+  --color-rose-300: #9f1239;
+  --color-rose-400: #be123c;
+  --color-rose-500: #be123c;
+
+  --color-sky-200: #0c4a6e;
+  --color-sky-300: #075985;
+  --color-sky-400: #0369a1;
+  --color-sky-500: #0369a1;
+
+  --color-violet-300: #5b21b6;
+  --color-violet-400: #6d28d9;
+  --color-violet-500: #6d28d9;
+
+  --color-teal-300: #115e59;
+  --color-teal-400: #0f766e;
+  --color-teal-500: #0f766e;
+}
+
+/* Keep solid primary accent button labels crisp off-white in light mode */
+html.light .bg-emerald-500.text-slate-950 {
+  color: #f7f7f5;
+}
+
+/* Soften CodeMirror light mode text & gutters to match warm-neutral daylight */
+html.light .cm-editor {
+  color: #262522;
+}
+html.light .cm-editor .cm-gutters {
+  color: #7c7a72;
+}
+
 @layer base {
   html,
   body,
@@ -8,15 +112,42 @@
     margin: 0;
   }
 
+  body {
+    font-family: var(--font-sans);
+    transition: background-color 150ms ease, color 150ms ease;
+  }
+
+  code,
+  pre,
+  kbd,
+  samp,
+  .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
   * {
     scrollbar-width: thin;
-    scrollbar-color: rgb(51 65 85) transparent;
+    scrollbar-color: var(--koda-scrollbar) transparent;
   }
 }
 
+/* Harmonize CodeMirror 6 surfaces with Graphite dark & crisp light themes */
 .cm-theme,
 .cm-editor {
   height: 100%;
+  background-color: var(--koda-editor-bg) !important;
+  font-family: var(--font-mono) !important;
+}
+
+.cm-editor .cm-gutters {
+  background-color: var(--koda-editor-gutter) !important;
+  border-right: 1px solid var(--color-slate-800) !important;
+}
+
+.cm-editor .cm-activeLine,
+.cm-editor .cm-activeLineGutter {
+  background-color: var(--koda-editor-active-line) !important;
 }
 
 .cm-scroller {

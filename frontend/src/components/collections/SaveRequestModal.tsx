@@ -155,7 +155,7 @@ export function SaveRequestModal({
               placeholder="e.g. List Active Users"
               maxLength={200}
               required
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-amber-500 focus:outline-none"
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
             />
           </div>
 
@@ -168,7 +168,7 @@ export function SaveRequestModal({
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Documentation notes for this endpoint"
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
             />
           </div>
 
@@ -181,7 +181,7 @@ export function SaveRequestModal({
                   setCollectionId(e.target.value);
                   setFolderId("");
                 }}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
               >
                 {collections.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -199,7 +199,7 @@ export function SaveRequestModal({
                 value={newCollectionName}
                 onChange={(e) => setNewCollectionName(e.target.value)}
                 placeholder="Or create new collection..."
-                className="flex-1 rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:border-amber-500 focus:outline-none"
+                className="flex-1 rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
               />
               <button
                 type="button"
@@ -221,7 +221,7 @@ export function SaveRequestModal({
               <select
                 value={folderId}
                 onChange={(e) => setFolderId(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
               >
                 <option value="">Collection Root</option>
                 {folderOptions.map((f) => (
@@ -244,7 +244,7 @@ export function SaveRequestModal({
             <button
               type="submit"
               disabled={isSubmitting || !collectionId}
-              className="rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+              className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
             >
               {isSubmitting ? "Saving..." : "Save Request"}
             </button>

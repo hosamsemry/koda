@@ -79,7 +79,7 @@ export function EnvironmentsPanel({ workspaceId }: EnvironmentsPanelProps) {
         <button
           type="button"
           onClick={() => setCreating((v) => !v)}
-          className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-amber-500/15 px-2.5 py-1.5 text-xs font-medium text-amber-300 ring-1 ring-amber-500/30 hover:bg-amber-500/25"
+          className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-500/15 px-2.5 py-1.5 text-xs font-medium text-emerald-300 ring-1 ring-emerald-500/30 hover:bg-emerald-500/25"
         >
           <Plus className="h-3.5 w-3.5" />
           New Environment
@@ -97,13 +97,13 @@ export function EnvironmentsPanel({ workspaceId }: EnvironmentsPanelProps) {
             }}
             placeholder="e.g. Development, Staging..."
             autoFocus
-            className="min-w-0 flex-1 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
+            className="min-w-0 flex-1 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
           />
           <button
             type="button"
             onClick={handleCreate}
             disabled={!newName.trim() || createEnv.isPending}
-            className="rounded-md bg-amber-500 px-2.5 py-1 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+            className="rounded-md bg-emerald-500 px-2.5 py-1 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
           >
             Add
           </button>

@@ -75,7 +75,7 @@ export function HistoryPanel({ workspaceId }: HistoryPanelProps) {
               setPage(1);
             }}
             placeholder="Filter URL..."
-            className="w-full rounded-lg border border-slate-800 bg-slate-950 py-1.5 pr-2.5 pl-8 text-xs text-slate-100 placeholder-slate-500 focus:border-amber-500 focus:outline-none"
+            className="w-full rounded-lg border border-slate-800 bg-slate-950 py-1.5 pr-2.5 pl-8 text-xs text-slate-100 placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
           />
         </div>
 
@@ -87,7 +87,7 @@ export function HistoryPanel({ workspaceId }: HistoryPanelProps) {
               setPage(1);
             }}
             aria-label="Filter by method"
-            className="flex-1 rounded-md border border-slate-800 bg-slate-950 px-2 py-1 text-[11px] text-slate-300 focus:border-amber-500 focus:outline-none"
+            className="flex-1 rounded-md border border-slate-800 bg-slate-950 px-2 py-1 text-[11px] text-slate-300 focus:border-emerald-500 focus:outline-none"
           >
             <option value="">All Methods</option>
             {HTTP_METHODS.map((m) => (
@@ -104,7 +104,7 @@ export function HistoryPanel({ workspaceId }: HistoryPanelProps) {
               setPage(1);
             }}
             aria-label="Filter by status"
-            className="flex-1 rounded-md border border-slate-800 bg-slate-950 px-2 py-1 text-[11px] text-slate-300 focus:border-amber-500 focus:outline-none"
+            className="flex-1 rounded-md border border-slate-800 bg-slate-950 px-2 py-1 text-[11px] text-slate-300 focus:border-emerald-500 focus:outline-none"
           >
             <option value="">All Status</option>
             <option value="2xx">2xx OK</option>

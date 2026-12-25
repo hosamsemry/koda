@@ -128,5 +128,11 @@ describe("useAppStore", () => {
     expect(useAppStore.getState().splitRatio).toBe(0.82);
     store.setSplitRatio(Number.NaN);
     expect(useAppStore.getState().splitRatio).toBe(0.5);
+
+    expect(useAppStore.getState().theme).toBe("dark");
+    store.toggleTheme();
+    expect(useAppStore.getState().theme).toBe("light");
+    store.toggleTheme();
+    expect(useAppStore.getState().theme).toBe("dark");
   });
 });

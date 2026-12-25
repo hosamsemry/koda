@@ -54,21 +54,21 @@ export function KeyValueEditor({
               checked={row.enabled}
               onChange={(e) => updateRow(row.id, { enabled: e.target.checked })}
               aria-label="Enable row"
-              className="h-3.5 w-3.5 rounded border-slate-700 bg-slate-950 accent-amber-500"
+              className="h-3.5 w-3.5 rounded border-slate-700 bg-slate-950 accent-emerald-500"
             />
             <input
               type="text"
               value={row.key}
               onChange={(e) => updateRow(row.id, { key: e.target.value })}
               placeholder={keyPlaceholder}
-              className="w-full rounded border border-transparent bg-transparent px-2 py-1 font-mono text-xs text-slate-100 placeholder-slate-600 hover:border-slate-800 focus:border-amber-500/60 focus:bg-slate-950 focus:outline-none"
+              className="w-full rounded border border-transparent bg-transparent px-2 py-1 font-mono text-xs text-slate-100 placeholder-slate-600 hover:border-slate-800 focus:border-emerald-500/60 focus:bg-slate-950 focus:outline-none"
             />
             <input
               type="text"
               value={row.value}
               onChange={(e) => updateRow(row.id, { value: e.target.value })}
               placeholder={valuePlaceholder}
-              className="w-full rounded border border-transparent bg-transparent px-2 py-1 font-mono text-xs text-slate-100 placeholder-slate-600 hover:border-slate-800 focus:border-amber-500/60 focus:bg-slate-950 focus:outline-none"
+              className="w-full rounded border border-transparent bg-transparent px-2 py-1 font-mono text-xs text-slate-100 placeholder-slate-600 hover:border-slate-800 focus:border-emerald-500/60 focus:bg-slate-950 focus:outline-none"
             />
             <button
               type="button"

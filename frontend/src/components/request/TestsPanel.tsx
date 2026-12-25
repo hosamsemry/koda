@@ -100,9 +100,9 @@ export function TestsPanel({
   }
 
   const selectClass =
-    "rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100 focus:border-amber-500 focus:outline-none";
+    "rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none";
   const inputClass =
-    "w-full rounded border border-slate-800 bg-slate-950 px-2 py-1 font-mono text-xs text-slate-100 placeholder-slate-600 focus:border-amber-500 focus:outline-none";
+    "w-full rounded border border-slate-800 bg-slate-950 px-2 py-1 font-mono text-xs text-slate-100 placeholder-slate-600 focus:border-emerald-500 focus:outline-none";
 
   return (
     <div className="space-y-5 p-4">
@@ -118,7 +118,7 @@ export function TestsPanel({
           <button
             type="button"
             onClick={addAssertion}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-medium text-amber-300 hover:bg-slate-800"
+            className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-medium text-emerald-300 hover:bg-slate-800"
           >
             <Plus className="h-3.5 w-3.5" />
             Add Assertion
@@ -146,7 +146,7 @@ export function TestsPanel({
                     type="checkbox"
                     checked={rule.enabled}
                     onChange={(e) => updateAssertion(rule.id, { enabled: e.target.checked })}
-                    className="h-3.5 w-3.5 accent-amber-500"
+                    className="h-3.5 w-3.5 accent-emerald-500"
                     aria-label="Enable assertion"
                   />
                   <select
@@ -219,7 +219,7 @@ export function TestsPanel({
             </h3>
             <p className="text-[11px] text-slate-500">
               Extract values from this response into runtime{" "}
-              <code className="font-mono text-amber-300">{"{{variables}}"}</code> for subsequent
+              <code className="font-mono text-emerald-300">{"{{variables}}"}</code> for subsequent
               steps in a Test Suite.
             </p>
           </div>
@@ -251,7 +251,7 @@ export function TestsPanel({
                     type="checkbox"
                     checked={ext.enabled}
                     onChange={(e) => updateExtractor(ext.id, { enabled: e.target.checked })}
-                    className="h-3.5 w-3.5 accent-amber-500"
+                    className="h-3.5 w-3.5 accent-emerald-500"
                     aria-label="Enable extractor"
                   />
                   <select
@@ -293,7 +293,7 @@ export function TestsPanel({
                     }
                     className={`inline-flex items-center justify-center gap-1 rounded px-2 py-1 text-[10px] font-medium ${
                       ext.is_secret
-                        ? "bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/30"
+                        ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
                         : "bg-slate-800 text-slate-400 hover:text-slate-200"
                     }`}
                   >

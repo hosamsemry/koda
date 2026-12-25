@@ -240,12 +240,12 @@ export function TestSuiteWorkspace({
             Builder
           </button>
           <div className="flex items-center gap-2">
-            <FlaskConical className="h-4 w-4 text-amber-400" />
+            <FlaskConical className="h-4 w-4 text-emerald-400" />
             <input
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              className="rounded border border-transparent bg-transparent px-1.5 py-0.5 text-sm font-semibold text-slate-100 hover:border-slate-700 focus:border-amber-500 focus:bg-slate-950 focus:outline-none"
+              className="rounded border border-transparent bg-transparent px-1.5 py-0.5 text-sm font-semibold text-slate-100 hover:border-slate-700 focus:border-emerald-500 focus:bg-slate-950 focus:outline-none"
             />
           </div>
         </div>
@@ -257,7 +257,7 @@ export function TestSuiteWorkspace({
             disabled={updateSuite.isPending}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
           >
-            <Save className="h-3.5 w-3.5 text-amber-400" />
+            <Save className="h-3.5 w-3.5 text-emerald-400" />
             {savedToast ? "Saved" : "Save Suite"}
           </button>
           <button
@@ -294,7 +294,7 @@ export function TestSuiteWorkspace({
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder="What does this test suite verify?"
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
               />
             </div>
 
@@ -303,7 +303,7 @@ export function TestSuiteWorkspace({
               <select
                 value={environmentId}
                 onChange={(e) => setEnvironmentId(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
               >
                 <option value="">No Environment (Globals + Collection only)</option>
                 {environments.map((e) => (
@@ -320,7 +320,7 @@ export function TestSuiteWorkspace({
                   type="checkbox"
                   checked={stopOnFailure}
                   onChange={(e) => setStopOnFailure(e.target.checked)}
-                  className="h-4 w-4 accent-amber-500"
+                  className="h-4 w-4 accent-emerald-500"
                 />
                 Stop suite on first step failure
               </label>
@@ -333,7 +333,7 @@ export function TestSuiteWorkspace({
                   type="checkbox"
                   checked={scheduleEnabled}
                   onChange={(e) => setScheduleEnabled(e.target.checked)}
-                  className="h-4 w-4 accent-amber-500"
+                  className="h-4 w-4 accent-emerald-500"
                 />
                 <Clock className="h-3.5 w-3.5 text-sky-400" />
                 Enable Scheduled Execution (Celery Beat · UTC)
@@ -346,7 +346,7 @@ export function TestSuiteWorkspace({
                     value={cronExpression}
                     onChange={(e) => setCronExpression(e.target.value)}
                     placeholder="*/15 * * * *"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
                   />
                   <div className="flex flex-wrap gap-1.5">
                     {CRON_PRESETS.map((p) => (
@@ -377,7 +377,7 @@ export function TestSuiteWorkspace({
               <select
                 value={requestToAdd}
                 onChange={(e) => setRequestToAdd(e.target.value)}
-                className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
+                className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
               >
                 <option value="">Select a saved request to append...</option>
                 {allRequests.map((item) => (
@@ -390,7 +390,7 @@ export function TestSuiteWorkspace({
                 type="button"
                 onClick={handleAddStep}
                 disabled={!requestToAdd}
-                className="inline-flex items-center gap-1 rounded-lg bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-300 ring-1 ring-amber-500/30 hover:bg-amber-500/25 disabled:opacity-40"
+                className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-300 ring-1 ring-emerald-500/30 hover:bg-emerald-500/25 disabled:opacity-40"
               >
                 <Plus className="h-3.5 w-3.5" />
                 Add Step
@@ -420,7 +420,7 @@ export function TestSuiteWorkspace({
                             )
                           )
                         }
-                        className="h-3.5 w-3.5 accent-amber-500"
+                        className="h-3.5 w-3.5 accent-emerald-500"
                         title="Enable step"
                       />
                       <span
@@ -468,7 +468,7 @@ export function TestSuiteWorkspace({
                                 )
                               )
                             }
-                            className="h-3 w-3 accent-amber-500"
+                            className="h-3 w-3 accent-emerald-500"
                           />
                           Continue
                         </label>

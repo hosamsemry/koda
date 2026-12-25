@@ -5,6 +5,8 @@ import { oneDark } from "@codemirror/theme-one-dark";
 import CodeMirror from "@uiw/react-codemirror";
 import { useMemo } from "react";
 
+import { useAppStore } from "../../store/useAppStore";
+
 interface CodeEditorProps {
   value: string;
   language?: "json" | "xml" | "html" | "text";
@@ -22,6 +24,8 @@ export function CodeEditor({
   placeholder,
   onChange,
 }: CodeEditorProps) {
+  const theme = useAppStore((s) => s.theme);
+
   const extensions = useMemo(() => {
     if (language === "json") return [json()];
     if (language === "xml") return [xml()];
@@ -30,12 +34,12 @@ export function CodeEditor({
   }, [language]);
 
   return (
-    <div className="h-full w-full overflow-hidden rounded-lg border border-slate-800 bg-[#282c34] text-xs">
+    <div className="h-full w-full overflow-hidden rounded-lg border border-slate-800 bg-[var(--koda-editor-bg)] text-xs">
       <CodeMirror
         value={value}
         height={height}
         className="h-full"
-        theme={oneDark}
+        theme={theme === "light" ? "light" : oneDark}
         extensions={extensions}
         editable={!readOnly}
         readOnly={readOnly}

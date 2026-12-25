@@ -123,7 +123,7 @@ export function TextInputModal({
                   value={method}
                   onChange={(e) => setMethod(e.target.value as HttpMethod)}
                   aria-label="HTTP Method"
-                  className={`rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 font-mono text-xs font-bold focus:border-amber-500 focus:outline-none ${methodBadgeClass(
+                  className={`rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 font-mono text-xs font-bold focus:border-emerald-500 focus:outline-none ${methodBadgeClass(
                     method
                   )}`}
                 >
@@ -141,7 +141,7 @@ export function TextInputModal({
                 onChange={(e) => setValue(e.target.value)}
                 placeholder={placeholder}
                 autoFocus
-                className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-amber-500 focus:outline-none"
+                className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
               />
             </div>
           </div>
@@ -157,7 +157,7 @@ export function TextInputModal({
             <button
               type="submit"
               disabled={submitting || !value.trim()}
-              className="rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+              className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
             >
               {submitting ? "Saving..." : confirmLabel}
             </button>
