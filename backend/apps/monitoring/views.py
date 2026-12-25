@@ -1,0 +1,133 @@
+from datetime import timedelta
+from typing import Any
+
+from django.utils import timezone
+from rest_framework import mixins, status, viewsets
+from rest_framework.decorators import action
+from rest_framework.request import Request
+from rest_framework.response import Response
+
+from apps.monitoring.models import Monitor, MonitorAlert, MonitorCheck
+from apps.monitoring.serializers import (
+    AcknowledgeAllAlertsSerializer,
+    MonitorAlertSerializer,
+    MonitorCheckSerializer,
+    MonitorSerializer,
+)
+from apps.monitoring.services.monitoring import MonitorRunnerService, MonitorService
+
+
+class MonitorViewSet(viewsets.ModelViewSet):
+    """REST endpoints for configuring API monitors, running checks, and viewing check history."""
+
+    serializer_class = MonitorSerializer
+    pagination_class = None
+
+    def get_queryset(self):
+        qs = Monitor.objects.select_related("workspace", "request", "environment").all()
+        workspace_id = self.request.query_params.get("workspace")
+        if workspace_id:
+            qs = qs.filter(workspace_id=workspace_id)
+        return qs
+
+    def list(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        monitors = list(self.get_queryset())
+        stats_map = MonitorService.get_monitors_stats_map([m.id for m in monitors], hours=24)
+        serializer = self.get_serializer(
+            monitors,
+            many=True,
+            context={**self.get_serializer_context(), "stats_map": stats_map},
+        )
+        return Response(serializer.data)
+
+    def create(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        workspace = serializer.validated_data.pop("workspace")
+        monitor = MonitorService.create_monitor(workspace, serializer.validated_data)
+        return Response(self.get_serializer(monitor).data, status=status.HTTP_201_CREATED)
+
+    def update(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        partial = kwargs.pop("partial", False)
+        instance: Monitor = self.get_object()
+        serializer = self.get_serializer(instance, data=request.data, partial=partial)
+        serializer.is_valid(raise_exception=True)
+        monitor = MonitorService.update_monitor(instance, serializer.validated_data)
+        return Response(self.get_serializer(monitor).data)
+
+    def destroy(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        instance: Monitor = self.get_object()
+        MonitorService.delete_monitor(instance)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=["post"], url_path="check")
+    def check_now(self, request: Request, pk: str | None = None) -> Response:
+        monitor: Monitor = self.get_object()
+        check = MonitorRunnerService.execute_check(monitor)
+        monitor.refresh_from_db()
+        return Response(
+            {
+                "monitor": self.get_serializer(monitor).data,
+                "check": MonitorCheckSerializer(check).data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    @action(detail=True, methods=["get"], url_path="checks")
+    def checks(self, request: Request, pk: str | None = None) -> Response:
+        monitor: Monitor = self.get_object()
+        try:
+            hours = max(1, min(720, int(request.query_params.get("hours", "24"))))
+        except ValueError:
+            hours = 24
+        try:
+            limit = max(1, min(500, int(request.query_params.get("limit", "100"))))
+        except ValueError:
+            limit = 100
+
+        cutoff = timezone.now() - timedelta(hours=hours)
+        qs = MonitorCheck.objects.filter(monitor=monitor, checked_at__gte=cutoff).order_by(
+            "-checked_at"
+        )[:limit]
+        return Response(MonitorCheckSerializer(qs, many=True).data)
+
+
+class MonitorAlertViewSet(
+    mixins.ListModelMixin,
+    viewsets.GenericViewSet,
+):
+    """Read and acknowledge in-app monitoring alerts."""
+
+    serializer_class = MonitorAlertSerializer
+    pagination_class = None
+
+    def get_queryset(self):
+        qs = MonitorAlert.objects.select_related("monitor").all()
+        workspace_id = self.request.query_params.get("workspace")
+        if workspace_id:
+            qs = qs.filter(monitor__workspace_id=workspace_id)
+        monitor_id = self.request.query_params.get("monitor")
+        if monitor_id:
+            qs = qs.filter(monitor_id=monitor_id)
+        unacked = self.request.query_params.get("unacknowledged")
+        if unacked is not None and unacked.lower() == "true":
+            qs = qs.filter(is_acknowledged=False)
+        return qs
+
+    def list(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        alerts = list(self.get_queryset()[:100])
+        return Response(self.get_serializer(alerts, many=True).data)
+
+    @action(detail=True, methods=["post"], url_path="acknowledge")
+    def acknowledge(self, request: Request, pk: str | None = None) -> Response:
+        alert: MonitorAlert = self.get_object()
+        MonitorService.acknowledge_alert(alert)
+        return Response(self.get_serializer(alert).data)
+
+    @action(detail=False, methods=["post"], url_path="acknowledge-all")
+    def acknowledge_all(self, request: Request) -> Response:
+        serializer = AcknowledgeAllAlertsSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        workspace = serializer.validated_data["workspace"]
+        updated = MonitorService.acknowledge_all_workspace_alerts(str(workspace.id))
+        return Response({"acknowledged_count": updated})

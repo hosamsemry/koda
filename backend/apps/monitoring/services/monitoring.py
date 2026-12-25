@@ -1,0 +1,424 @@
+"""API Monitoring lifecycle, Celery Beat interval sync, health checks, and alert state machine."""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import timedelta
+from typing import Any
+
+import httpx
+from django.db import transaction
+from django.db.models import Avg, Count, Q
+from django.utils import timezone
+from django_celery_beat.models import IntervalSchedule, PeriodicTask
+
+from apps.collections.models import ApiRequest
+from apps.collections.services.auth_crypto import decrypt_auth_config
+from apps.core.exceptions import DomainError
+from apps.environments.models import Environment
+from apps.environments.services.resolver import VariableResolverService
+from apps.execution.services.executor import (
+    ExecutionRequest,
+    KeyValueItem,
+    RequestExecutionService,
+)
+from apps.monitoring.models import (
+    AlertType,
+    Monitor,
+    MonitorAlert,
+    MonitorCheck,
+    MonitorStatus,
+)
+from apps.testing.services.assertions import AssertionEvaluatorService, AssertionSpec
+from apps.workspaces.models import Workspace
+
+logger = logging.getLogger(__name__)
+
+
+class MonitorService:
+    """CRUD, Celery Beat IntervalSchedule sync, uptime stats, and alert acknowledgements."""
+
+    @classmethod
+    @transaction.atomic
+    def create_monitor(cls, workspace: Workspace, validated_data: dict[str, Any]) -> Monitor:
+        req_obj: ApiRequest = validated_data["request"]
+        if req_obj.collection.workspace_id != workspace.id:
+            raise DomainError(
+                "Target request does not belong to this workspace.",
+                code="cross_workspace_access",
+            )
+
+        environment: Environment | None = validated_data.get("environment")
+        if environment is not None and environment.workspace_id != workspace.id:
+            raise DomainError(
+                "Environment does not belong to this workspace.",
+                code="cross_workspace_access",
+            )
+
+        monitor = Monitor.objects.create(
+            workspace=workspace,
+            request=req_obj,
+            environment=environment,
+            name=validated_data["name"].strip(),
+            interval_seconds=validated_data.get("interval_seconds", 60),
+            is_active=bool(validated_data.get("is_active", True)),
+            failure_threshold=validated_data.get("failure_threshold", 2),
+            latency_threshold_ms=validated_data.get("latency_threshold_ms"),
+        )
+        cls._sync_periodic_task(monitor)
+        return monitor
+
+    @classmethod
+    @transaction.atomic
+    def update_monitor(cls, monitor: Monitor, validated_data: dict[str, Any]) -> Monitor:
+        if "request" in validated_data:
+            req_obj: ApiRequest = validated_data["request"]
+            if req_obj.collection.workspace_id != monitor.workspace_id:
+                raise DomainError(
+                    "Target request does not belong to this workspace.",
+                    code="cross_workspace_access",
+                )
+            monitor.request = req_obj
+
+        if "environment" in validated_data:
+            env: Environment | None = validated_data["environment"]
+            if env is not None and env.workspace_id != monitor.workspace_id:
+                raise DomainError(
+                    "Environment does not belong to this workspace.",
+                    code="cross_workspace_access",
+                )
+            monitor.environment = env
+
+        if "name" in validated_data:
+            monitor.name = validated_data["name"].strip()
+        if "interval_seconds" in validated_data:
+            monitor.interval_seconds = validated_data["interval_seconds"]
+        if "is_active" in validated_data:
+            monitor.is_active = bool(validated_data["is_active"])
+        if "failure_threshold" in validated_data:
+            monitor.failure_threshold = validated_data["failure_threshold"]
+        if "latency_threshold_ms" in validated_data:
+            monitor.latency_threshold_ms = validated_data["latency_threshold_ms"]
+
+        monitor.save()
+        cls._sync_periodic_task(monitor)
+        return monitor
+
+    @staticmethod
+    @transaction.atomic
+    def delete_monitor(monitor: Monitor) -> None:
+        periodic = monitor.periodic_task
+        monitor.delete()
+        if periodic is not None:
+            periodic.delete()
+
+    @staticmethod
+    def _sync_periodic_task(monitor: Monitor) -> None:
+        task_name = f"getman:monitor:{monitor.id}"
+        if not monitor.is_active:
+            if monitor.periodic_task is not None:
+                periodic = monitor.periodic_task
+                monitor.periodic_task = None
+                monitor.save(update_fields=["periodic_task", "updated_at"])
+                periodic.delete()
+            return
+
+        interval, _ = IntervalSchedule.objects.get_or_create(
+            every=monitor.interval_seconds,
+            period=IntervalSchedule.SECONDS,
+        )
+
+        if monitor.periodic_task is not None:
+            periodic = monitor.periodic_task
+            periodic.interval = interval
+            periodic.enabled = True
+            periodic.kwargs = json.dumps({"monitor_id": str(monitor.id)})
+            periodic.save()
+        else:
+            periodic, _ = PeriodicTask.objects.update_or_create(
+                name=task_name,
+                defaults={
+                    "task": "apps.monitoring.tasks.run_monitor_check",
+                    "interval": interval,
+                    "enabled": True,
+                    "kwargs": json.dumps({"monitor_id": str(monitor.id)}),
+                },
+            )
+            monitor.periodic_task = periodic
+            monitor.save(update_fields=["periodic_task", "updated_at"])
+
+    @staticmethod
+    def get_monitors_stats_map(monitor_ids: list, *, hours: int = 24) -> dict[str, dict[str, Any]]:
+        """Batch-compute 24h uptime, avg latency, and unread alerts in 2 SQL queries (zero N+1)."""
+        if not monitor_ids:
+            return {}
+        cutoff = timezone.now() - timedelta(hours=hours)
+        check_rows = (
+            MonitorCheck.objects.filter(monitor_id__in=monitor_ids, checked_at__gte=cutoff)
+            .values("monitor_id")
+            .annotate(
+                total=Count("id"),
+                up=Count("id", filter=Q(is_up=True)),
+                avg_ms=Avg("response_time_ms"),
+            )
+        )
+        checks_by_id = {str(r["monitor_id"]): r for r in check_rows}
+
+        alert_rows = (
+            MonitorAlert.objects.filter(monitor_id__in=monitor_ids, is_acknowledged=False)
+            .values("monitor_id")
+            .annotate(cnt=Count("id"))
+        )
+        alerts_by_id = {str(r["monitor_id"]): r["cnt"] for r in alert_rows}
+
+        result: dict[str, dict[str, Any]] = {}
+        for mid in monitor_ids:
+            key = str(mid)
+            row = checks_by_id.get(key)
+            total = row["total"] if row else 0
+            up = row["up"] if row else 0
+            avg_ms = round(float(row["avg_ms"]), 1) if (row and row["avg_ms"] is not None) else None
+            result[key] = {
+                "checks_24h": total,
+                "uptime_24h_pct": round((up / total) * 100.0, 2) if total > 0 else None,
+                "avg_response_time_24h_ms": avg_ms,
+                "unacknowledged_alerts": alerts_by_id.get(key, 0),
+            }
+        return result
+
+    @staticmethod
+    def get_monitor_stats(monitor: Monitor, *, hours: int = 24) -> dict[str, Any]:
+        return MonitorService.get_monitors_stats_map([monitor.id], hours=hours)[str(monitor.id)]
+
+    @staticmethod
+    def acknowledge_alert(alert: MonitorAlert) -> MonitorAlert:
+        if not alert.is_acknowledged:
+            alert.is_acknowledged = True
+            alert.save(update_fields=["is_acknowledged", "updated_at"])
+        return alert
+
+    @staticmethod
+    def acknowledge_all_workspace_alerts(workspace_id: str) -> int:
+        return MonitorAlert.objects.filter(
+            monitor__workspace_id=workspace_id,
+            is_acknowledged=False,
+        ).update(is_acknowledged=True)
+
+
+class MonitorRunnerService:
+    """Executes an endpoint health check and drives the monitor status/alert state machine."""
+
+    @staticmethod
+    @transaction.atomic
+    def execute_check(
+        monitor: Monitor,
+        *,
+        transport: httpx.BaseTransport | None = None,
+    ) -> MonitorCheck:
+        req_obj = monitor.request
+        auth_config = decrypt_auth_config(req_obj.auth_config_encrypted)
+
+        exec_req = ExecutionRequest(
+            workspace=monitor.workspace,
+            api_request=req_obj,
+            collection=req_obj.collection,
+            environment=monitor.environment,
+            method=req_obj.method,
+            url=req_obj.url,
+            query_params=[
+                KeyValueItem(
+                    key=str(p.get("key", "")),
+                    value=str(p.get("value", "")),
+                    enabled=bool(p.get("enabled", True)),
+                )
+                for p in (req_obj.query_params or [])
+                if isinstance(p, dict)
+            ],
+            headers=[
+                KeyValueItem(
+                    key=str(h.get("key", "")),
+                    value=str(h.get("value", "")),
+                    enabled=bool(h.get("enabled", True)),
+                )
+                for h in (req_obj.headers or [])
+                if isinstance(h, dict)
+            ],
+            body_type=req_obj.body_type,
+            body_raw=req_obj.body_raw,
+            body_form=[
+                KeyValueItem(
+                    key=str(f.get("key", "")),
+                    value=str(f.get("value", "")),
+                    enabled=bool(f.get("enabled", True)),
+                )
+                for f in (req_obj.body_form or [])
+                if isinstance(f, dict)
+            ],
+            body_raw_content_type=req_obj.body_raw_content_type,
+            auth_type=req_obj.auth_type,
+            auth_config=auth_config,
+            timeout_ms=req_obj.timeout_ms,
+            follow_redirects=req_obj.follow_redirects,
+            verify_ssl=req_obj.verify_ssl,
+            save_history=False,  # Health checks persist in MonitorCheck, not interactive history
+        )
+
+        status_code: int | None = None
+        response_time_ms = 0
+        assertions_passed = True
+        is_up = False
+        is_degraded = False
+        error_message = ""
+
+        try:
+            resp = RequestExecutionService.execute(exec_req, transport=transport)
+            status_code = resp.status_code
+            response_time_ms = resp.response_time_ms
+            error_message = resp.error_message
+
+            saved_assertions = list(req_obj.assertions.filter(enabled=True))
+            if saved_assertions:
+                var_ctx = VariableResolverService.build_context(
+                    workspace_id=str(monitor.workspace_id),
+                    collection_id=str(req_obj.collection_id),
+                    environment_id=str(monitor.environment_id) if monitor.environment_id else None,
+                )
+                specs = [
+                    AssertionSpec(
+                        target=a.target,
+                        operator=a.operator,
+                        property=a.property,
+                        expected_value=VariableResolverService.resolve_text(
+                            a.expected_value, var_ctx
+                        ),
+                        enabled=True,
+                    )
+                    for a in saved_assertions
+                ]
+                results = AssertionEvaluatorService.evaluate_all(
+                    specs,
+                    status_code=resp.status_code,
+                    response_headers=resp.response_headers,
+                    response_body=resp.response_body,
+                    response_time_ms=resp.response_time_ms,
+                    is_error=resp.is_error,
+                    error_message=resp.error_message,
+                )
+                assertions_passed = all(r["passed"] for r in results)
+                failed_msgs = [r["message"] for r in results if not r["passed"]]
+                if not assertions_passed and not error_message:
+                    error_message = "; ".join(failed_msgs[:3])
+                is_up = (not resp.is_error) and assertions_passed
+            else:
+                http_ok = (
+                    not resp.is_error
+                    and resp.status_code is not None
+                    and 200 <= resp.status_code < 400
+                )
+                is_up = http_ok
+                if not is_up and not error_message:
+                    error_message = f"Unexpected HTTP status {resp.status_code}."
+        except DomainError as exc:
+            is_up = False
+            assertions_passed = False
+            error_message = exc.message
+
+        if (
+            is_up
+            and monitor.latency_threshold_ms
+            and response_time_ms > monitor.latency_threshold_ms
+        ):
+            is_degraded = True
+
+        check = MonitorCheck.objects.create(
+            monitor=monitor,
+            status_code=status_code,
+            response_time_ms=response_time_ms,
+            is_up=is_up,
+            is_degraded=is_degraded,
+            assertions_passed=assertions_passed,
+            error_message=error_message,
+        )
+
+        # Update monitor state machine & generate in-app alerts
+        prev_status = monitor.current_status
+        now = timezone.now()
+        monitor.last_checked_at = now
+        monitor.last_response_time_ms = response_time_ms
+        monitor.last_status_code = status_code
+
+        if not is_up:
+            monitor.consecutive_failures += 1
+            if monitor.consecutive_failures >= monitor.failure_threshold:
+                monitor.current_status = MonitorStatus.DOWN
+                if prev_status != MonitorStatus.DOWN:
+                    MonitorAlert.objects.create(
+                        monitor=monitor,
+                        alert_type=AlertType.DOWN,
+                        message=(
+                            f"Monitor '{monitor.name}' is DOWN after "
+                            f"{monitor.consecutive_failures} consecutive failure(s): "
+                            f"{error_message or 'check failed'}"
+                        ),
+                    )
+            elif prev_status == MonitorStatus.UNKNOWN:
+                monitor.current_status = MonitorStatus.DEGRADED
+        else:
+            monitor.consecutive_failures = 0
+            if prev_status == MonitorStatus.DOWN:
+                MonitorAlert.objects.filter(
+                    monitor=monitor,
+                    resolved_at__isnull=True,
+                    alert_type=AlertType.DOWN,
+                ).update(resolved_at=now)
+            if is_degraded:
+                monitor.current_status = MonitorStatus.DEGRADED
+                if prev_status != MonitorStatus.DEGRADED:
+                    MonitorAlert.objects.create(
+                        monitor=monitor,
+                        alert_type=AlertType.HIGH_LATENCY,
+                        message=(
+                            f"Monitor '{monitor.name}' latency ({response_time_ms} ms) exceeded "
+                            f"threshold ({monitor.latency_threshold_ms} ms)."
+                        ),
+                    )
+            else:
+                monitor.current_status = MonitorStatus.UP
+                if prev_status in {MonitorStatus.DOWN, MonitorStatus.DEGRADED}:
+                    MonitorAlert.objects.filter(
+                        monitor=monitor,
+                        resolved_at__isnull=True,
+                        alert_type__in=[AlertType.DOWN, AlertType.HIGH_LATENCY],
+                    ).update(resolved_at=now)
+                    MonitorAlert.objects.create(
+                        monitor=monitor,
+                        alert_type=AlertType.RECOVERED,
+                        message=(
+                            f"Monitor '{monitor.name}' recovered (HTTP {status_code}, "
+                            f"{response_time_ms} ms)."
+                        ),
+                        resolved_at=now,
+                    )
+
+        monitor.save(
+            update_fields=[
+                "consecutive_failures",
+                "current_status",
+                "last_checked_at",
+                "last_response_time_ms",
+                "last_status_code",
+                "updated_at",
+            ]
+        )
+
+        logger.info(
+            "Executed monitor health check",
+            extra={
+                "monitor_id": str(monitor.id),
+                "status": monitor.current_status,
+                "is_up": is_up,
+                "response_time_ms": response_time_ms,
+            },
+        )
+        return check

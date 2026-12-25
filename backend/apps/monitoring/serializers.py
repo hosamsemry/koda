@@ -1,0 +1,103 @@
+from rest_framework import serializers
+
+from apps.monitoring.models import Monitor, MonitorAlert, MonitorCheck
+from apps.monitoring.services.monitoring import MonitorService
+from apps.workspaces.models import Workspace
+
+
+class MonitorCheckSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = MonitorCheck
+        fields = [
+            "id",
+            "monitor",
+            "status_code",
+            "response_time_ms",
+            "is_up",
+            "is_degraded",
+            "assertions_passed",
+            "error_message",
+            "checked_at",
+        ]
+
+
+class MonitorAlertSerializer(serializers.ModelSerializer):
+    monitor_name = serializers.CharField(source="monitor.name", read_only=True)
+
+    class Meta:
+        model = MonitorAlert
+        fields = [
+            "id",
+            "monitor",
+            "monitor_name",
+            "alert_type",
+            "message",
+            "is_acknowledged",
+            "triggered_at",
+            "resolved_at",
+        ]
+
+
+class MonitorSerializer(serializers.ModelSerializer):
+    name = serializers.CharField(max_length=160, trim_whitespace=True)
+    request_name = serializers.CharField(source="request.name", read_only=True)
+    request_method = serializers.CharField(source="request.method", read_only=True)
+    request_url = serializers.CharField(source="request.url", read_only=True)
+    environment_name = serializers.CharField(
+        source="environment.name", read_only=True, default=None
+    )
+    stats = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Monitor
+        fields = [
+            "id",
+            "workspace",
+            "request",
+            "request_name",
+            "request_method",
+            "request_url",
+            "environment",
+            "environment_name",
+            "name",
+            "interval_seconds",
+            "is_active",
+            "failure_threshold",
+            "latency_threshold_ms",
+            "consecutive_failures",
+            "current_status",
+            "last_checked_at",
+            "last_response_time_ms",
+            "last_status_code",
+            "stats",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "consecutive_failures",
+            "current_status",
+            "last_checked_at",
+            "last_response_time_ms",
+            "last_status_code",
+            "created_at",
+            "updated_at",
+        ]
+
+    def validate_name(self, value: str) -> str:
+        if not value.strip():
+            raise serializers.ValidationError("Monitor name cannot be blank.")
+        return value.strip()
+
+    def get_stats(self, obj: Monitor) -> dict:
+        stats_map = self.context.get("stats_map")
+        if isinstance(stats_map, dict) and str(obj.id) in stats_map:
+            return stats_map[str(obj.id)]
+        return MonitorService.get_monitor_stats(obj, hours=24)
+
+
+class AcknowledgeAllAlertsSerializer(serializers.Serializer):
+    workspace_id = serializers.PrimaryKeyRelatedField(
+        queryset=Workspace.objects.all(),
+        source="workspace",
+    )
