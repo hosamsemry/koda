@@ -20,7 +20,7 @@ if (-not (Test-Path (Join-Path $RepoRoot ".env"))) {
 
 if (-not $SkipDockerInfra) {
     Write-Host "Starting PostgreSQL + Redis via docker-compose.infra.yml..." -ForegroundColor Cyan
-    docker compose -f (Join-Path $RepoRoot "docker-compose.infra.yml") up -d
+    docker compose -f (Join-Path $RepoRoot "docker-compose.infra.yml") up -d --wait
 }
 
 $VenvPython = Join-Path $BackendDir ".venv\Scripts\python.exe"

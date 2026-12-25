@@ -10,7 +10,7 @@ if [[ ! -f "$REPO_ROOT/.env" ]]; then
 fi
 
 if [[ "${SKIP_DOCKER_INFRA:-false}" != "true" ]]; then
-  docker compose -f "$REPO_ROOT/docker-compose.infra.yml" up -d
+  docker compose -f "$REPO_ROOT/docker-compose.infra.yml" up -d --wait
 fi
 
 if [[ ! -x "$BACKEND_DIR/.venv/bin/python" ]]; then
