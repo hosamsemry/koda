@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 
+import { useCollectionsTree } from "../../hooks/useCollections";
 import { useActivateEnvironment, useEnvironments } from "../../hooks/useEnvironments";
 import { useMonitorAlerts, useMonitors } from "../../hooks/useMonitoring";
 import { useTestSuites } from "../../hooks/useTesting";
@@ -16,6 +17,8 @@ import type { TestRunDetail } from "../../types/testing";
 import type { NavSection, Workspace, WorkspacePayload } from "../../types/workspace";
 import { AnalyticsDashboard } from "../analytics/AnalyticsDashboard";
 import { CollectionsPanel } from "../collections/CollectionsPanel";
+import { DocsPanel } from "../docs/DocsPanel";
+import { DocsViewer } from "../docs/DocsViewer";
 import { EnvironmentsPanel } from "../environments/EnvironmentsPanel";
 import { HistoryPanel } from "../history/HistoryPanel";
 import { MonitorsPanel } from "../monitoring/MonitorsPanel";
@@ -51,7 +54,6 @@ const SECTION_META: Record<NavSection, { title: string; phase?: string; summary:
   },
   docs: {
     title: "API Docs",
-    phase: "Phase 6",
     summary: "Generate shareable Markdown/HTML docs and import/export OpenAPI 3.x specs.",
   },
   analytics: {
@@ -83,6 +85,7 @@ export function AppShell() {
   const [editingWorkspace, setEditingWorkspace] = useState<Workspace | null>(null);
   const [selectedSuiteId, setSelectedSuiteId] = useState<string | null>(null);
   const [selectedMonitorId, setSelectedMonitorId] = useState<string | null>(null);
+  const [selectedDocCollectionId, setSelectedDocCollectionId] = useState<string | null>(null);
   const [quickSuiteRun, setQuickSuiteRun] = useState<TestRunDetail | null>(null);
 
   const activeWorkspace = useMemo(() => {
@@ -91,6 +94,7 @@ export function AppShell() {
     return matched ?? workspaces.find((w) => w.is_default) ?? workspaces[0];
   }, [workspaces, activeWorkspaceId]);
 
+  const { data: collections = [] } = useCollectionsTree(activeWorkspace?.id ?? null);
   const { data: environments = [] } = useEnvironments(activeWorkspace?.id ?? null);
   const { data: testSuites = [] } = useTestSuites(activeWorkspace?.id ?? null);
   const { data: monitors = [] } = useMonitors(activeWorkspace?.id ?? null);
@@ -111,6 +115,12 @@ export function AppShell() {
     () => monitors.find((m) => m.id === selectedMonitorId) ?? null,
     [monitors, selectedMonitorId]
   );
+  const effectiveDocCollectionId = useMemo(() => {
+    if (selectedDocCollectionId && collections.some((c) => c.id === selectedDocCollectionId)) {
+      return selectedDocCollectionId;
+    }
+    return collections[0]?.id ?? null;
+  }, [collections, selectedDocCollectionId]);
 
   const resolvedWorkspaceId = activeWorkspace?.id ?? null;
 
@@ -122,6 +132,7 @@ export function AppShell() {
     useRequestStore.getState().setWorkspace(resolvedWorkspaceId);
     setSelectedSuiteId(null);
     setSelectedMonitorId(null);
+    setSelectedDocCollectionId(null);
     setQuickSuiteRun(null);
   }, [resolvedWorkspaceId, activeWorkspaceId, setActiveWorkspaceId]);
 
@@ -233,6 +244,14 @@ export function AppShell() {
                     onSelectMonitor={setSelectedMonitorId}
                   />
                 </div>
+              ) : activeNavSection === "docs" ? (
+                <div className="min-h-0 flex-1">
+                  <DocsPanel
+                    workspaceId={activeWorkspace?.id ?? null}
+                    selectedCollectionId={effectiveDocCollectionId}
+                    onSelectCollection={setSelectedDocCollectionId}
+                  />
+                </div>
               ) : (
                 <div className="flex flex-1 flex-col items-center justify-center p-5 text-center">
                   <p className="text-xs leading-relaxed text-slate-400">{sectionInfo.summary}</p>
@@ -263,6 +282,8 @@ export function AppShell() {
             </div>
           ) : activeNavSection === "analytics" ? (
             <AnalyticsDashboard workspaceId={activeWorkspace?.id ?? null} />
+          ) : activeNavSection === "docs" ? (
+            <DocsViewer collectionId={effectiveDocCollectionId} />
           ) : activeNavSection === "monitors" && selectedMonitor && activeWorkspace ? (
             <MonitorWorkspace
               workspaceId={activeWorkspace.id}

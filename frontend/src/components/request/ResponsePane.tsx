@@ -1,4 +1,13 @@
-import { AlertTriangle, Check, CheckCircle2, Copy, Loader2, Send, XCircle } from "lucide-react";
+import {
+  AlertTriangle,
+  BookmarkPlus,
+  Check,
+  CheckCircle2,
+  Copy,
+  Loader2,
+  Send,
+  XCircle,
+} from "lucide-react";
 import { useMemo, useState } from "react";
 
 import {
@@ -15,6 +24,9 @@ interface ResponsePaneProps {
   response: ExecutionResponse | null;
   isLoading: boolean;
   requestError: string | null;
+  canSaveExample?: boolean;
+  justSavedExample?: boolean;
+  onSaveExample?: () => void;
 }
 
 type ResponseTab = "body" | "headers" | "tests" | "metrics";
@@ -27,7 +39,14 @@ function detectLanguage(contentType: string, isJson: boolean): "json" | "xml" | 
   return "text";
 }
 
-export function ResponsePane({ response, isLoading, requestError }: ResponsePaneProps) {
+export function ResponsePane({
+  response,
+  isLoading,
+  requestError,
+  canSaveExample = false,
+  justSavedExample = false,
+  onSaveExample,
+}: ResponsePaneProps) {
   const [activeTab, setActiveTab] = useState<ResponseTab>("body");
   const [prettyMode, setPrettyMode] = useState(true);
   const [copied, setCopied] = useState(false);
@@ -146,6 +165,21 @@ export function ResponsePane({ response, isLoading, requestError }: ResponsePane
           <span className="text-slate-400">
             Size: <strong className="text-sky-300">{formatBytes(response.response_size_bytes)}</strong>
           </span>
+          {canSaveExample && onSaveExample && !response.is_error && response.status_code && (
+            <button
+              type="button"
+              onClick={onSaveExample}
+              className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-300 hover:bg-amber-500/20"
+              title="Save this response as a documentation example"
+            >
+              {justSavedExample ? (
+                <Check className="h-3 w-3 text-emerald-400" />
+              ) : (
+                <BookmarkPlus className="h-3 w-3" />
+              )}
+              {justSavedExample ? "Example Saved" : "Save Example"}
+            </button>
+          )}
           <button
             type="button"
             onClick={handleCopyBody}

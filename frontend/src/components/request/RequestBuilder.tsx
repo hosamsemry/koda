@@ -17,6 +17,7 @@ import {
   useCreateSavedRequest,
   useUpdateSavedRequest,
 } from "../../hooks/useCollections";
+import { useCreateRequestExample } from "../../hooks/useDocs";
 import { useExecuteRequest } from "../../hooks/useExecution";
 import { useSyncRequestRules } from "../../hooks/useTesting";
 import { extractApiError } from "../../lib/api";
@@ -36,6 +37,7 @@ import {
   type HttpMethod,
 } from "../../types/execution";
 import { SaveRequestModal } from "../collections/SaveRequestModal";
+import { TextInputModal } from "../common/Dialogs";
 import { ResizeHandle } from "../layout/ResizeHandle";
 import { AuthPanel } from "./AuthPanel";
 import { CodeEditor } from "./CodeEditor";
@@ -110,6 +112,9 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
   );
 
   const executeMutation = useExecuteRequest();
+  const createExample = useCreateRequestExample();
+  const [exampleModalOpen, setExampleModalOpen] = useState(false);
+  const [justSavedExample, setJustSavedExample] = useState(false);
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
 
   const enabledParamsCount = activeTab.queryParams.filter((p) => p.enabled && p.key.trim()).length;
@@ -767,6 +772,9 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
             response={activeTab.response}
             isLoading={isActiveTabPending}
             requestError={activeTabError}
+            canSaveExample={Boolean(activeTab.savedRequestId)}
+            justSavedExample={justSavedExample}
+            onSaveExample={() => setExampleModalOpen(true)}
           />
         </div>
       </div>
@@ -782,6 +790,44 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
         isSubmitting={createSavedRequest.isPending}
         onClose={() => setSaveModalOpen(false)}
         onSave={handleSaveNew}
+      />
+
+      <TextInputModal
+        open={exampleModalOpen}
+        title="Save Response Example"
+        subtitle="Attach this request and response snapshot to API documentation (sensitive secrets are automatically redacted)."
+        label="Example Name"
+        placeholder="e.g. 200 OK - Success"
+        initialValue={
+          activeTab.response?.status_code
+            ? `${activeTab.response.status_code} ${activeTab.response.status_text || "Response"}`.trim()
+            : "Success Example"
+        }
+        confirmLabel="Save Example"
+        onClose={() => setExampleModalOpen(false)}
+        onSubmit={async (name) => {
+          if (!activeTab.savedRequestId || !activeTab.response) return;
+          const headersMap: Record<string, string> = {};
+          for (const h of activeTab.headers) {
+            if (h.enabled && h.key.trim()) {
+              headersMap[h.key.trim()] = h.value;
+            }
+          }
+          await createExample.mutateAsync({
+            request: activeTab.savedRequestId,
+            name,
+            request_method: activeTab.method,
+            request_url:
+              activeTab.response.final_url || activeTab.response.url || activeTab.url,
+            request_headers: headersMap,
+            request_body: activeTab.bodyRaw,
+            response_status: activeTab.response.status_code ?? 200,
+            response_headers: activeTab.response.response_headers ?? {},
+            response_body: activeTab.response.response_body ?? "",
+          });
+          setJustSavedExample(true);
+          setTimeout(() => setJustSavedExample(false), 1800);
+        }}
       />
     </div>
   );
