@@ -45,6 +45,8 @@ def test_rejects_dangerous_or_malformed_urls(bad_url):
         "http://192.168.1.10/admin",
         "http://169.254.169.254/latest/meta-data/",
         "http://[::1]:8000/",
+        "http://[::ffff:127.0.0.1]:8000/",
+        "http://[::ffff:169.254.169.254]/latest/meta-data/",
     ],
 )
 def test_blocks_private_ips_when_ssrf_guard_enabled(private_url):

@@ -22,6 +22,8 @@ class UrlSafetyError(DomainError):
 
 def _is_blocked_ip(ip_str: str) -> bool:
     ip = ipaddress.ip_address(ip_str)
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
     return (
         ip.is_private
         or ip.is_loopback

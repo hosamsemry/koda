@@ -170,6 +170,80 @@ class TestRequestExecutionService:
         assert "timed out" in result.error_message.lower()
         assert RequestHistory.objects.filter(id=result.history_id, is_error=True).exists()
 
+    def test_redacts_sensitive_fields_in_json_urlencoded_and_form_data_history(self):
+        transport = httpx.MockTransport(lambda req: httpx.Response(200, text="ok"))
+
+        r_json = RequestExecutionService.execute(
+            ExecutionRequest(
+                workspace=self.workspace,
+                method=HttpMethod.POST,
+                url="https://api.example.test/login",
+                body_type=BodyType.JSON,
+                body_raw='{"username": "dev", "password": "my-login-secret"}',
+            ),
+            transport=transport,
+        )
+        r_url = RequestExecutionService.execute(
+            ExecutionRequest(
+                workspace=self.workspace,
+                method=HttpMethod.POST,
+                url="https://api.example.test/token",
+                body_type=BodyType.URLENCODED,
+                body_form=[
+                    KeyValueItem(key="client_id", value="app-1"),
+                    KeyValueItem(key="client_secret", value="top-secret-xyz"),
+                ],
+            ),
+            transport=transport,
+        )
+        r_form = RequestExecutionService.execute(
+            ExecutionRequest(
+                workspace=self.workspace,
+                method=HttpMethod.POST,
+                url="https://api.example.test/upload",
+                body_type=BodyType.FORM_DATA,
+                body_form=[
+                    KeyValueItem(key="note", value="hello"),
+                    KeyValueItem(key="api_key", value="form-secret-key"),
+                ],
+            ),
+            transport=transport,
+        )
+
+        h_json = RequestHistory.objects.get(id=r_json.history_id)
+        h_url = RequestHistory.objects.get(id=r_url.history_id)
+        h_form = RequestHistory.objects.get(id=r_form.history_id)
+
+        assert "my-login-secret" not in h_json.request_body
+        assert REDACTED_VALUE in h_json.request_body
+        assert "top-secret-xyz" not in h_url.request_body
+        assert "app-1" in h_url.request_body
+        assert "form-secret-key" not in h_form.request_body
+        assert REDACTED_VALUE in h_form.request_body
+
+    def test_deduplicates_case_variant_headers_and_handles_empty_form_data(self):
+        captured = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured["x-custom"] = request.headers.get_list("x-custom")
+            return httpx.Response(200, text="ok")
+
+        RequestExecutionService.execute(
+            ExecutionRequest(
+                workspace=self.workspace,
+                method=HttpMethod.POST,
+                url="https://api.example.test/headers",
+                headers=[
+                    KeyValueItem(key="x-custom", value="first"),
+                    KeyValueItem(key="X-Custom", value="second"),
+                ],
+                body_type=BodyType.FORM_DATA,
+                body_form=[],
+            ),
+            transport=httpx.MockTransport(handler),
+        )
+        assert captured["x-custom"] == ["second"]
+
 
 @pytest.mark.django_db
 class TestExecutionAndHistoryAPI:

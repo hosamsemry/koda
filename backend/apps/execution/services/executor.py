@@ -97,11 +97,17 @@ class RequestExecutionService:
 
         prepared_url = UrlSafetyService.validate_and_prepare(req.url)
 
-        # Build headers from user-provided enabled items
+        # Build headers from user-provided enabled items (case-insensitive dedupe, last wins)
         outgoing_headers: dict[str, str] = {}
+        header_key_by_lower: dict[str, str] = {}
         for item in req.headers:
-            if item.enabled and item.key.strip():
-                outgoing_headers[item.key.strip()] = item.value
+            clean_key = item.key.strip()
+            if item.enabled and clean_key:
+                lower = clean_key.lower()
+                if lower in header_key_by_lower:
+                    del outgoing_headers[header_key_by_lower[lower]]
+                header_key_by_lower[lower] = clean_key
+                outgoing_headers[clean_key] = item.value
 
         # Build query params from enabled items
         extra_params: list[tuple[str, str]] = [
@@ -328,6 +334,15 @@ def _build_request_body(
             for item in body_form
             if item.enabled and item.key.strip()
         ]
+        if not multipart_fields:
+            return {}, ""
+        # Remove manual multipart Content-Type without boundary so httpx generates a valid boundary
+        for existing_key in list(headers.keys()):
+            if (
+                existing_key.lower() == "content-type"
+                and "boundary=" not in headers[existing_key].lower()
+            ):
+                del headers[existing_key]
         snapshot = json.dumps(
             [{"key": k, "value": v[1]} for k, v in multipart_fields],
             indent=2,
@@ -389,7 +404,11 @@ def _persist_redacted_history(
         }
         for item in req.query_params
     ]
-    redacted_body = redact_secrets_in_text(body_snapshot, secrets)[:MAX_HISTORY_BODY_CHARS]
+    redacted_body = _redact_body_snapshot(
+        body_type=req.body_type,
+        body_snapshot=body_snapshot,
+        secrets=secrets,
+    )[:MAX_HISTORY_BODY_CHARS]
 
     stored_response_body = response_body
     stored_truncated = truncated
@@ -426,3 +445,52 @@ def _redact_url_query(url: str) -> str:
     pairs = parse_qsl(parsed.query, keep_blank_values=True)
     redacted = [(k, REDACTED_VALUE if is_sensitive_key(k) else v) for k, v in pairs]
     return urlunparse(parsed._replace(query=urlencode(redacted, doseq=True)))
+
+
+def _redact_body_snapshot(
+    *, body_type: str, body_snapshot: str, secrets: list[str]
+) -> str:
+    if not body_snapshot:
+        return ""
+
+    if body_type == BodyType.JSON:
+        try:
+            parsed = json.loads(body_snapshot)
+            if isinstance(parsed, dict):
+                cleaned = json.dumps(redact_mapping(parsed), indent=2)
+                return redact_secrets_in_text(cleaned, secrets)
+        except ValueError:
+            pass
+
+    if body_type == BodyType.URLENCODED:
+        pairs = parse_qsl(body_snapshot, keep_blank_values=True)
+        redacted_pairs = [
+            (
+                k,
+                REDACTED_VALUE if is_sensitive_key(k) else redact_secrets_in_text(v, secrets),
+            )
+            for k, v in pairs
+        ]
+        return urlencode(redacted_pairs, doseq=True)
+
+    if body_type == BodyType.FORM_DATA:
+        try:
+            items = json.loads(body_snapshot)
+            if isinstance(items, list):
+                redacted_items = [
+                    {
+                        "key": item.get("key", ""),
+                        "value": (
+                            REDACTED_VALUE
+                            if is_sensitive_key(str(item.get("key", "")))
+                            else redact_secrets_in_text(str(item.get("value", "")), secrets)
+                        ),
+                    }
+                    for item in items
+                    if isinstance(item, dict)
+                ]
+                return json.dumps(redacted_items, indent=2)
+        except ValueError:
+            pass
+
+    return redact_secrets_in_text(body_snapshot, secrets)
