@@ -2,6 +2,7 @@ import { AlertTriangle, Check, Copy, Loader2, Send } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import {
+  copyToClipboard,
   formatBytes,
   formatDuration,
   statusBadgeClass,
@@ -41,9 +42,11 @@ export function ResponsePane({ response, isLoading, requestError }: ResponsePane
 
   async function handleCopyBody() {
     if (!response) return;
-    await navigator.clipboard.writeText(formattedBody || response.response_body);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1600);
+    const ok = await copyToClipboard(formattedBody || response.response_body);
+    if (ok) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    }
   }
 
   if (isLoading) {

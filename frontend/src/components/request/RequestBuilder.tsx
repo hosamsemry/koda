@@ -16,8 +16,10 @@ import { useExecuteRequest } from "../../hooks/useExecution";
 import { extractApiError } from "../../lib/api";
 import {
   buildCurlCommand,
+  copyToClipboard,
   methodBadgeClass,
   methodTextClass,
+  normalizeRequestUrl,
   tryFormatJson,
 } from "../../lib/format";
 import { DEFAULT_SPLIT_RATIO, useAppStore } from "../../store/useAppStore";
@@ -65,7 +67,8 @@ export function RequestBuilder({ workspaceId }: RequestBuilderProps) {
   const setSplitRatio = useAppStore((s) => s.setSplitRatio);
 
   const [editorTab, setEditorTab] = useState<RequestEditorTab>("params");
-  const [requestError, setRequestError] = useState<string | null>(null);
+  const [tabErrors, setTabErrors] = useState<Record<string, string | null>>({});
+  const [pendingTabId, setPendingTabId] = useState<string | null>(null);
   const [copiedCurl, setCopiedCurl] = useState(false);
   const splitContainerRef = useRef<HTMLDivElement>(null);
 
@@ -95,21 +98,34 @@ export function RequestBuilder({ workspaceId }: RequestBuilderProps) {
   const enabledParamsCount = activeTab.queryParams.filter((p) => p.enabled && p.key.trim()).length;
   const enabledHeadersCount = activeTab.headers.filter((h) => h.enabled && h.key.trim()).length;
 
+  const activeTabError = tabErrors[activeTab.id] ?? null;
+  const isActiveTabPending = executeMutation.isPending && pendingTabId === activeTab.id;
+
   async function handleSend(e?: FormEvent) {
     e?.preventDefault();
     if (!workspaceId) return;
-    setRequestError(null);
+    const targetTabId = activeTab.id;
+    setTabErrors((prev) => ({ ...prev, [targetTabId]: null }));
 
-    if (!activeTab.url.trim()) {
-      setRequestError("Please enter a target URL (e.g. http://127.0.0.1:8000/api/v1/health/).");
+    const normalizedUrl = normalizeRequestUrl(activeTab.url);
+    if (!normalizedUrl) {
+      setTabErrors((prev) => ({
+        ...prev,
+        [targetTabId]: "Please enter a target URL (e.g. http://127.0.0.1:8000/api/v1/health/).",
+      }));
       return;
     }
 
+    if (normalizedUrl !== activeTab.url.trim()) {
+      updateActiveTab({ url: normalizedUrl });
+    }
+
+    setPendingTabId(targetTabId);
     try {
       const response = await executeMutation.mutateAsync({
         workspace_id: workspaceId,
         method: activeTab.method,
-        url: activeTab.url.trim(),
+        url: normalizedUrl,
         query_params: activeTab.queryParams.map(({ key, value, enabled }) => ({
           key,
           value,
@@ -135,17 +151,21 @@ export function RequestBuilder({ workspaceId }: RequestBuilderProps) {
         verify_ssl: activeTab.verifySsl,
         save_history: true,
       });
-      setTabResponse(activeTab.id, response);
+      setTabResponse(targetTabId, response);
     } catch (err) {
-      setRequestError(extractApiError(err));
+      setTabErrors((prev) => ({ ...prev, [targetTabId]: extractApiError(err) }));
+    } finally {
+      setPendingTabId((current) => (current === targetTabId ? null : current));
     }
   }
 
   async function handleCopyCurl() {
     const cmd = buildCurlCommand(activeTab);
-    await navigator.clipboard.writeText(cmd);
-    setCopiedCurl(true);
-    setTimeout(() => setCopiedCurl(false), 1600);
+    const ok = await copyToClipboard(cmd);
+    if (ok) {
+      setCopiedCurl(true);
+      setTimeout(() => setCopiedCurl(false), 1600);
+    }
   }
 
   function handleBeautifyJson() {
@@ -164,10 +184,7 @@ export function RequestBuilder({ workspaceId }: RequestBuilderProps) {
           return (
             <div
               key={tab.id}
-              onClick={() => {
-                setActiveTab(tab.id);
-                setRequestError(null);
-              }}
+              onClick={() => setActiveTab(tab.id)}
               role="tab"
               aria-selected={isCurrent}
               tabIndex={0}
@@ -543,8 +560,8 @@ export function RequestBuilder({ workspaceId }: RequestBuilderProps) {
         <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden">
           <ResponsePane
             response={activeTab.response}
-            isLoading={executeMutation.isPending}
-            requestError={requestError}
+            isLoading={isActiveTabPending}
+            requestError={activeTabError}
           />
         </div>
       </div>

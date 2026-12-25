@@ -7,6 +7,7 @@ import {
   useDeleteHistoryItem,
   useRequestHistory,
 } from "../../hooks/useExecution";
+import { extractApiError } from "../../lib/api";
 import { formatDuration, methodTextClass, statusBadgeClass } from "../../lib/format";
 import { useRequestStore } from "../../store/useRequestStore";
 import { HTTP_METHODS, type HistoryListItem } from "../../types/execution";
@@ -20,6 +21,7 @@ export function HistoryPanel({ workspaceId }: HistoryPanelProps) {
   const [method, setMethod] = useState("");
   const [statusClass, setStatusClass] = useState("");
   const [loadingId, setLoadingId] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const { data, isLoading } = useRequestHistory({
     workspace: workspaceId ?? undefined,
@@ -36,9 +38,12 @@ export function HistoryPanel({ workspaceId }: HistoryPanelProps) {
 
   async function handleSelect(item: HistoryListItem) {
     setLoadingId(item.id);
+    setLoadError(null);
     try {
       const detail = await fetchHistoryDetail(item.id);
       loadFromHistory(detail);
+    } catch (err) {
+      setLoadError(extractApiError(err));
     } finally {
       setLoadingId(null);
     }
@@ -102,6 +107,9 @@ export function HistoryPanel({ workspaceId }: HistoryPanelProps) {
       </div>
 
       <div className="flex-1 overflow-y-auto divide-y divide-slate-800/60">
+        {loadError && (
+          <div className="bg-rose-500/10 px-3 py-2 text-[11px] text-rose-300">{loadError}</div>
+        )}
         {isLoading ? (
           <div className="p-4 text-center text-xs text-slate-500">Loading history...</div>
         ) : items.length === 0 ? (

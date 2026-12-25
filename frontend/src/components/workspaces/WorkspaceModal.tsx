@@ -189,8 +189,9 @@ export function WorkspaceModal({
             <input
               type="checkbox"
               checked={isDefault}
+              disabled={mode === "edit" && Boolean(workspace?.is_default) && !canDelete}
               onChange={(e) => setIsDefault(e.target.checked)}
-              className="h-4 w-4 rounded border-slate-700 bg-slate-950 accent-amber-500"
+              className="h-4 w-4 rounded border-slate-700 bg-slate-950 accent-amber-500 disabled:opacity-50"
             />
             Set as default workspace on launch
           </label>

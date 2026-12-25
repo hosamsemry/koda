@@ -70,6 +70,7 @@ export interface ExecutionResponse {
 export interface RequestTab {
   id: string;
   title: string;
+  hasCustomTitle?: boolean;
   method: HttpMethod;
   url: string;
   queryParams: KeyValueRow[];

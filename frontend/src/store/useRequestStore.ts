@@ -15,10 +15,16 @@ export function createEmptyRow(): KeyValueRow {
   return { id: uid(), key: "", value: "", enabled: true };
 }
 
+function deriveTitleFromUrl(url: string): string {
+  const clean = url.trim().replace(/^https?:\/\//i, "").slice(0, 28);
+  return clean || "Untitled Request";
+}
+
 export function createDefaultTab(overrides?: Partial<RequestTab>): RequestTab {
   return {
     id: uid(),
     title: "Untitled Request",
+    hasCustomTitle: Boolean(overrides?.title),
     method: "GET",
     url: "",
     queryParams: [createEmptyRow()],
@@ -35,6 +41,88 @@ export function createDefaultTab(overrides?: Partial<RequestTab>): RequestTab {
     response: null,
     ...overrides,
   };
+}
+
+function parseHistoryFormBody(item: HistoryDetailItem): KeyValueRow[] {
+  const rows: KeyValueRow[] = [];
+  if (item.body_type === "urlencoded" && item.request_body) {
+    const params = new URLSearchParams(item.request_body);
+    params.forEach((value, key) => {
+      if (value !== "[REDACTED]") {
+        rows.push({ id: uid(), key, value, enabled: true });
+      } else {
+        rows.push({ id: uid(), key, value: "", enabled: true });
+      }
+    });
+  } else if (item.body_type === "form_data" && item.request_body) {
+    try {
+      const parsed = JSON.parse(item.request_body);
+      if (Array.isArray(parsed)) {
+        for (const entry of parsed) {
+          if (entry && typeof entry === "object" && "key" in entry) {
+            const val = String((entry as { value?: unknown }).value ?? "");
+            rows.push({
+              id: uid(),
+              key: String((entry as { key?: unknown }).key ?? ""),
+              value: val === "[REDACTED]" ? "" : val,
+              enabled: true,
+            });
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed stored snapshot
+    }
+  }
+  rows.push(createEmptyRow());
+  return rows;
+}
+
+function splitUrlAndParamsForHistory(item: HistoryDetailItem): {
+  baseUrl: string;
+  paramRows: KeyValueRow[];
+} {
+  let baseUrl = item.url;
+  const paramRows: KeyValueRow[] = [];
+
+  try {
+    const parsed = new URL(item.url);
+    parsed.searchParams.forEach((value, key) => {
+      paramRows.push({
+        id: uid(),
+        key,
+        value: value === "[REDACTED]" ? "" : value,
+        enabled: true,
+      });
+    });
+    parsed.search = "";
+    baseUrl = parsed.toString();
+  } catch {
+    // Fallback if stored URL cannot be parsed by URL()
+    for (const p of item.query_params || []) {
+      paramRows.push({
+        id: uid(),
+        key: p.key,
+        value: p.value === "[REDACTED]" ? "" : p.value,
+        enabled: p.enabled,
+      });
+    }
+  }
+
+  // Preserve any disabled params that weren't part of the resolved URL
+  for (const p of item.query_params || []) {
+    if (!p.enabled && p.key.trim()) {
+      paramRows.push({
+        id: uid(),
+        key: p.key,
+        value: p.value === "[REDACTED]" ? "" : p.value,
+        enabled: false,
+      });
+    }
+  }
+
+  paramRows.push(createEmptyRow());
+  return { baseUrl, paramRows };
 }
 
 interface RequestBuilderState {
@@ -77,9 +165,7 @@ export const useRequestStore = create<RequestBuilderState>((set, get) => ({
     const idx = tabs.findIndex((t) => t.id === id);
     const remaining = tabs.filter((t) => t.id !== id);
     const nextActive =
-      activeTabId === id
-        ? remaining[Math.max(0, idx - 1)].id
-        : activeTabId;
+      activeTabId === id ? remaining[Math.max(0, idx - 1)].id : activeTabId;
     set({ tabs: remaining, activeTabId: nextActive });
   },
 
@@ -90,6 +176,7 @@ export const useRequestStore = create<RequestBuilderState>((set, get) => ({
       ...source,
       id: uid(),
       title: `${source.title} (copy)`,
+      hasCustomTitle: true,
       queryParams: source.queryParams.map((r) => ({ ...r, id: uid() })),
       headers: source.headers.map((r) => ({ ...r, id: uid() })),
       bodyForm: source.bodyForm.map((r) => ({ ...r, id: uid() })),
@@ -109,10 +196,11 @@ export const useRequestStore = create<RequestBuilderState>((set, get) => ({
     set((state) => ({
       tabs: state.tabs.map((tab) => {
         if (tab.id !== activeTabId) return tab;
-        const updated = { ...tab, ...patch };
-        if (patch.url !== undefined && tab.title === "Untitled Request") {
-          const clean = patch.url.replace(/^https?:\/\//i, "").slice(0, 28);
-          updated.title = clean || "Untitled Request";
+        const updated: RequestTab = { ...tab, ...patch };
+        if (patch.title !== undefined) {
+          updated.hasCustomTitle = true;
+        } else if (patch.url !== undefined && !tab.hasCustomTitle) {
+          updated.title = deriveTitleFromUrl(patch.url);
         }
         return updated;
       }),
@@ -130,15 +218,8 @@ export const useRequestStore = create<RequestBuilderState>((set, get) => ({
       .map(([key, value]) => ({ id: uid(), key, value, enabled: true }));
     headerRows.push(createEmptyRow());
 
-    const paramRows: KeyValueRow[] = (item.query_params || []).map((p) => ({
-      id: uid(),
-      key: p.key,
-      value: p.value,
-      enabled: p.enabled,
-    }));
-    paramRows.push(createEmptyRow());
-
-    const shortTitle = item.url.replace(/^https?:\/\//i, "").slice(0, 28) || "History Request";
+    const { baseUrl, paramRows } = splitUrlAndParamsForHistory(item);
+    const bodyFormRows = parseHistoryFormBody(item);
 
     const response: ExecutionResponse = {
       history_id: item.id,
@@ -161,13 +242,15 @@ export const useRequestStore = create<RequestBuilderState>((set, get) => ({
     };
 
     const next = createDefaultTab({
-      title: shortTitle,
+      title: deriveTitleFromUrl(baseUrl),
+      hasCustomTitle: false,
       method: item.method,
-      url: item.url,
+      url: baseUrl,
       queryParams: paramRows,
       headers: headerRows,
       bodyType: item.body_type,
       bodyRaw: item.body_type === "json" || item.body_type === "raw" ? item.request_body : "",
+      bodyForm: bodyFormRows,
       authType: item.auth_type,
       response,
     });
