@@ -55,6 +55,23 @@ class ExecuteRequestView(APIView):
             save_history=data.get("save_history", True),
         )
         result = RequestExecutionService.execute(exec_req)
+        raw_assertions = data.get("assertions") or []
+        if raw_assertions:
+            from apps.testing.services.assertions import (
+                AssertionEvaluatorService,
+                AssertionSpec,
+            )
+
+            specs = [AssertionSpec(**a) for a in raw_assertions]
+            result.assertion_results = AssertionEvaluatorService.evaluate_all(
+                specs,
+                status_code=result.status_code,
+                response_headers=result.response_headers,
+                response_body=result.response_body,
+                response_time_ms=result.response_time_ms,
+                is_error=result.is_error,
+                error_message=result.error_message,
+            )
         return Response(asdict(result), status=status.HTTP_200_OK)
 
 

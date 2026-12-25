@@ -8,4 +8,5 @@ urlpatterns = [
     path("api/v1/execution/", include("apps.execution.urls")),
     path("api/v1/collections/", include("apps.collections.urls")),
     path("api/v1/environments/", include("apps.environments.urls")),
+    path("api/v1/testing/", include("apps.testing.urls")),
 ]

@@ -86,6 +86,7 @@ class ExecutionResponse:
     error_message: str
     resolved_variables_count: int = 0
     unresolved_variables: list[str] = field(default_factory=list)
+    assertion_results: list[dict[str, Any]] = field(default_factory=list)
 
 
 class RequestExecutionService:

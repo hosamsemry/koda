@@ -12,6 +12,31 @@ class KeyValueItemSerializer(serializers.Serializer):
     enabled = serializers.BooleanField(default=True)
 
 
+class InlineAssertionSerializer(serializers.Serializer):
+    target = serializers.ChoiceField(
+        choices=("status_code", "header", "json_path", "response_time", "body")
+    )
+    property = serializers.CharField(max_length=255, allow_blank=True, required=False, default="")
+    operator = serializers.ChoiceField(
+        choices=(
+            "eq",
+            "neq",
+            "gt",
+            "lt",
+            "gte",
+            "lte",
+            "contains",
+            "not_contains",
+            "exists",
+            "not_exists",
+            "regex",
+            "type_is",
+        )
+    )
+    expected_value = serializers.CharField(allow_blank=True, required=False, default="")
+    enabled = serializers.BooleanField(required=False, default=True)
+
+
 class ExecuteRequestSerializer(serializers.Serializer):
     workspace_id = serializers.PrimaryKeyRelatedField(
         queryset=Workspace.objects.all(),
@@ -53,6 +78,7 @@ class ExecuteRequestSerializer(serializers.Serializer):
     follow_redirects = serializers.BooleanField(required=False, default=True)
     verify_ssl = serializers.BooleanField(required=False, default=True)
     save_history = serializers.BooleanField(required=False, default=True)
+    assertions = InlineAssertionSerializer(many=True, required=False, default=list)
 
 
 class OAuth2TokenRequestSerializer(serializers.Serializer):

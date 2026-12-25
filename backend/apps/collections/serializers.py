@@ -106,8 +106,12 @@ class ApiRequestSerializer(serializers.ModelSerializer):
         return value.strip()
 
     def to_representation(self, instance: ApiRequest) -> dict:
+        from apps.testing.serializers import AssertionSerializer, VariableExtractorSerializer
+
         data = super().to_representation(instance)
         data["auth_config"] = mask_auth_config(instance.auth_config_encrypted)
+        data["assertions"] = AssertionSerializer(instance.assertions.all(), many=True).data
+        data["extractors"] = VariableExtractorSerializer(instance.extractors.all(), many=True).data
         return data
 
 
