@@ -1,0 +1,146 @@
+from typing import Any
+
+from django.shortcuts import get_object_or_404
+from rest_framework import mixins, status, viewsets
+from rest_framework.decorators import action
+from rest_framework.request import Request
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from apps.collections.models import ApiRequest
+from apps.testing.models import TestRun, TestSuite
+from apps.testing.serializers import (
+    AssertionSerializer,
+    RequestRulesSyncSerializer,
+    RunTestSuiteInputSerializer,
+    TestRunDetailSerializer,
+    TestRunSummarySerializer,
+    TestSuiteSerializer,
+    VariableExtractorSerializer,
+)
+from apps.testing.services.runner import (
+    RequestRulesService,
+    TestSuiteRunnerService,
+    TestSuiteService,
+)
+from apps.testing.tasks import run_test_suite_async
+
+
+class RequestRulesView(APIView):
+    """Get or bulk-sync Assertions and VariableExtractors for a saved ApiRequest."""
+
+    def get(self, request: Request, request_id: str) -> Response:
+        req_obj = get_object_or_404(ApiRequest, id=request_id)
+        return Response(
+            {
+                "assertions": AssertionSerializer(req_obj.assertions.all(), many=True).data,
+                "extractors": VariableExtractorSerializer(req_obj.extractors.all(), many=True).data,
+            }
+        )
+
+    def put(self, request: Request, request_id: str) -> Response:
+        req_obj = get_object_or_404(ApiRequest, id=request_id)
+        serializer = RequestRulesSyncSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        assertions, extractors = RequestRulesService.sync_request_rules(
+            req_obj,
+            assertions=serializer.validated_data.get("assertions"),
+            extractors=serializer.validated_data.get("extractors"),
+        )
+        return Response(
+            {
+                "assertions": AssertionSerializer(assertions, many=True).data,
+                "extractors": VariableExtractorSerializer(extractors, many=True).data,
+            }
+        )
+
+
+class TestSuiteViewSet(viewsets.ModelViewSet):
+    """REST endpoints for TestSuites, steps, Celery schedules, and running suites."""
+
+    serializer_class = TestSuiteSerializer
+    pagination_class = None
+
+    def get_queryset(self):
+        qs = TestSuite.objects.select_related("workspace", "environment").all()
+        workspace_id = self.request.query_params.get("workspace")
+        if workspace_id:
+            qs = qs.filter(workspace_id=workspace_id)
+        return qs
+
+    def create(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        workspace = serializer.validated_data.pop("workspace")
+        suite = TestSuiteService.create_suite(workspace, serializer.validated_data)
+        return Response(self.get_serializer(suite).data, status=status.HTTP_201_CREATED)
+
+    def update(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        partial = kwargs.pop("partial", False)
+        instance: TestSuite = self.get_object()
+        serializer = self.get_serializer(instance, data=request.data, partial=partial)
+        serializer.is_valid(raise_exception=True)
+        suite = TestSuiteService.update_suite(instance, serializer.validated_data)
+        return Response(self.get_serializer(suite).data)
+
+    def destroy(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        instance: TestSuite = self.get_object()
+        TestSuiteService.delete_suite(instance)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=["post"], url_path="run")
+    def run(self, request: Request, pk: str | None = None) -> Response:
+        suite: TestSuite = self.get_object()
+        serializer = RunTestSuiteInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        environment = serializer.validated_data.get("environment")
+        run_async = serializer.validated_data.get("run_async", False)
+
+        if environment is not None and environment.workspace_id != suite.workspace_id:
+            from apps.core.exceptions import DomainError
+
+            raise DomainError(
+                "Environment does not belong to this workspace.",
+                code="cross_workspace_access",
+            )
+
+        if run_async:
+            task = run_test_suite_async.delay(
+                str(suite.id),
+                str(environment.id) if environment else None,
+            )
+            return Response(
+                {"status": "queued", "task_id": task.id},
+                status=status.HTTP_202_ACCEPTED,
+            )
+
+        test_run = TestSuiteRunnerService.run_suite(suite, environment=environment)
+        return Response(TestRunDetailSerializer(test_run).data, status=status.HTTP_200_OK)
+
+
+class TestRunViewSet(
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.DestroyModelMixin,
+    viewsets.GenericViewSet,
+):
+    """Read and inspect historical TestRun execution reports."""
+
+    def get_queryset(self):
+        qs = (
+            TestRun.objects.select_related("test_suite", "environment")
+            .prefetch_related("step_results")
+            .all()
+        )
+        workspace_id = self.request.query_params.get("workspace")
+        if workspace_id:
+            qs = qs.filter(test_suite__workspace_id=workspace_id)
+        suite_id = self.request.query_params.get("test_suite")
+        if suite_id:
+            qs = qs.filter(test_suite_id=suite_id)
+        return qs
+
+    def get_serializer_class(self):
+        if self.action == "retrieve":
+            return TestRunDetailSerializer
+        return TestRunSummarySerializer

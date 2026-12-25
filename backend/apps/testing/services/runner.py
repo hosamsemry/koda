@@ -1,0 +1,495 @@
+"""TestSuite lifecycle, Celery Beat schedule sync, and sequential chained execution runner."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from typing import Any
+
+import httpx
+from celery.schedules import crontab as celery_crontab
+from django.db import transaction
+from django.utils import timezone
+from django_celery_beat.models import CrontabSchedule, PeriodicTask
+from rest_framework import status
+
+from apps.collections.models import ApiRequest
+from apps.collections.services.auth_crypto import decrypt_auth_config
+from apps.core.exceptions import DomainError
+from apps.environments.models import Environment
+from apps.environments.services.resolver import VariableResolverService
+from apps.execution.services.executor import (
+    ExecutionRequest,
+    KeyValueItem,
+    RequestExecutionService,
+)
+from apps.testing.models import (
+    Assertion,
+    StepResultStatus,
+    TestRun,
+    TestRunStatus,
+    TestRunTrigger,
+    TestStepResult,
+    TestSuite,
+    TestSuiteStep,
+    VariableExtractor,
+)
+from apps.testing.services.assertions import AssertionEvaluatorService, AssertionSpec
+from apps.testing.services.extractors import ExtractorSpec, VariableExtractorService
+from apps.workspaces.models import Workspace
+
+logger = logging.getLogger(__name__)
+
+_CRON_PART_RE = re.compile(r"^[0-9*,/\-]+$")
+
+
+def parse_cron_expression(cron_expr: str) -> tuple[str, str, str, str, str]:
+    """Validate and split a standard 5-field cron expression using Celery's crontab parser."""
+    parts = (cron_expr or "").strip().split()
+    if len(parts) != 5 or not all(_CRON_PART_RE.match(p) for p in parts):
+        raise DomainError(
+            "Cron expression must have 5 valid fields: "
+            "'minute hour day_of_month month day_of_week' (e.g. '*/15 * * * *').",
+            code="invalid_cron_expression",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+    minute, hour, dom, month, dow = parts
+    try:
+        celery_crontab(
+            minute=minute,
+            hour=hour,
+            day_of_month=dom,
+            month_of_year=month,
+            day_of_week=dow,
+        )
+    except Exception as exc:
+        raise DomainError(
+            f"Invalid cron expression '{cron_expr}': {exc}",
+            code="invalid_cron_expression",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        ) from exc
+    return minute, hour, dom, month, dow
+
+
+class RequestRulesService:
+    """Bulk-syncs declarative Assertions and VariableExtractors on a saved ApiRequest."""
+
+    @staticmethod
+    @transaction.atomic
+    def sync_request_rules(
+        request_obj: ApiRequest,
+        *,
+        assertions: list[dict[str, Any]] | None = None,
+        extractors: list[dict[str, Any]] | None = None,
+    ) -> tuple[list[Assertion], list[VariableExtractor]]:
+        if assertions is not None:
+            Assertion.objects.filter(request=request_obj).delete()
+            created_assertions = [
+                Assertion.objects.create(
+                    request=request_obj,
+                    target=item["target"],
+                    property=item.get("property", ""),
+                    operator=item["operator"],
+                    expected_value=item.get("expected_value", ""),
+                    enabled=bool(item.get("enabled", True)),
+                    position=idx,
+                )
+                for idx, item in enumerate(assertions)
+            ]
+        else:
+            created_assertions = list(request_obj.assertions.all())
+
+        if extractors is not None:
+            VariableExtractor.objects.filter(request=request_obj).delete()
+            created_extractors = [
+                VariableExtractor.objects.create(
+                    request=request_obj,
+                    source=item["source"],
+                    expression=item.get("expression", ""),
+                    target_variable=item["target_variable"].strip(),
+                    is_secret=bool(item.get("is_secret", False)),
+                    enabled=bool(item.get("enabled", True)),
+                )
+                for item in extractors
+                if item.get("target_variable", "").strip()
+            ]
+        else:
+            created_extractors = list(request_obj.extractors.all())
+
+        return created_assertions, created_extractors
+
+
+class TestSuiteService:
+    """CRUD for TestSuites, ordered steps, and django-celery-beat schedule sync."""
+
+    @classmethod
+    @transaction.atomic
+    def create_suite(cls, workspace: Workspace, validated_data: dict[str, Any]) -> TestSuite:
+        environment: Environment | None = validated_data.get("environment")
+        if environment is not None and environment.workspace_id != workspace.id:
+            raise DomainError(
+                "Environment does not belong to this workspace.",
+                code="cross_workspace_access",
+            )
+
+        schedule_enabled = bool(validated_data.get("schedule_enabled", False))
+        cron_expression = str(validated_data.get("cron_expression") or "").strip()
+        if schedule_enabled:
+            parse_cron_expression(cron_expression)
+
+        suite = TestSuite.objects.create(
+            workspace=workspace,
+            environment=environment,
+            name=validated_data["name"].strip(),
+            description=validated_data.get("description", ""),
+            stop_on_failure=bool(validated_data.get("stop_on_failure", False)),
+            schedule_enabled=schedule_enabled,
+            cron_expression=cron_expression,
+        )
+
+        steps_data = validated_data.get("steps")
+        if steps_data is not None:
+            cls._sync_steps(suite, steps_data)
+
+        cls._sync_periodic_task(suite)
+        return suite
+
+    @classmethod
+    @transaction.atomic
+    def update_suite(cls, suite: TestSuite, validated_data: dict[str, Any]) -> TestSuite:
+        if "environment" in validated_data:
+            env: Environment | None = validated_data["environment"]
+            if env is not None and env.workspace_id != suite.workspace_id:
+                raise DomainError(
+                    "Environment does not belong to this workspace.",
+                    code="cross_workspace_access",
+                )
+            suite.environment = env
+
+        if "name" in validated_data:
+            suite.name = validated_data["name"].strip()
+        if "description" in validated_data:
+            suite.description = validated_data["description"]
+        if "stop_on_failure" in validated_data:
+            suite.stop_on_failure = bool(validated_data["stop_on_failure"])
+        if "schedule_enabled" in validated_data:
+            suite.schedule_enabled = bool(validated_data["schedule_enabled"])
+        if "cron_expression" in validated_data:
+            suite.cron_expression = str(validated_data["cron_expression"] or "").strip()
+
+        if suite.schedule_enabled:
+            parse_cron_expression(suite.cron_expression)
+
+        suite.save()
+
+        if "steps" in validated_data and validated_data["steps"] is not None:
+            cls._sync_steps(suite, validated_data["steps"])
+
+        cls._sync_periodic_task(suite)
+        return suite
+
+    @staticmethod
+    @transaction.atomic
+    def delete_suite(suite: TestSuite) -> None:
+        periodic = suite.periodic_task
+        suite.delete()
+        if periodic is not None:
+            periodic.delete()
+
+    @staticmethod
+    def _sync_steps(suite: TestSuite, steps_data: list[dict[str, Any]]) -> None:
+        TestSuiteStep.objects.filter(test_suite=suite).delete()
+        for idx, item in enumerate(steps_data):
+            req_obj: ApiRequest = item["request"]
+            if req_obj.collection.workspace_id != suite.workspace_id:
+                raise DomainError(
+                    f"Request '{req_obj.name}' does not belong to this workspace.",
+                    code="cross_workspace_access",
+                )
+            TestSuiteStep.objects.create(
+                test_suite=suite,
+                request=req_obj,
+                position=idx,
+                enabled=bool(item.get("enabled", True)),
+                continue_on_failure=bool(item.get("continue_on_failure", False)),
+            )
+
+    @staticmethod
+    def _sync_periodic_task(suite: TestSuite) -> None:
+        task_name = f"getman:test_suite:{suite.id}"
+        if not suite.schedule_enabled or not suite.cron_expression:
+            if suite.periodic_task is not None:
+                periodic = suite.periodic_task
+                suite.periodic_task = None
+                suite.save(update_fields=["periodic_task", "updated_at"])
+                periodic.delete()
+            return
+
+        minute, hour, dom, month, dow = parse_cron_expression(suite.cron_expression)
+        crontab, _ = CrontabSchedule.objects.get_or_create(
+            minute=minute,
+            hour=hour,
+            day_of_month=dom,
+            month_of_year=month,
+            day_of_week=dow,
+            timezone="UTC",
+        )
+
+        if suite.periodic_task is not None:
+            periodic = suite.periodic_task
+            periodic.crontab = crontab
+            periodic.enabled = True
+            periodic.kwargs = json.dumps({"test_suite_id": str(suite.id)})
+            periodic.save()
+        else:
+            periodic, _ = PeriodicTask.objects.update_or_create(
+                name=task_name,
+                defaults={
+                    "task": "apps.testing.tasks.run_scheduled_test_suite",
+                    "crontab": crontab,
+                    "enabled": True,
+                    "kwargs": json.dumps({"test_suite_id": str(suite.id)}),
+                },
+            )
+            suite.periodic_task = periodic
+            suite.save(update_fields=["periodic_task", "updated_at"])
+
+
+class TestSuiteRunnerService:
+    """Executes a TestSuite sequentially with chained runtime variables and assertions."""
+
+    @staticmethod
+    def run_suite(
+        suite: TestSuite,
+        *,
+        environment: Environment | None = None,
+        trigger: str = TestRunTrigger.MANUAL,
+        transport: httpx.BaseTransport | None = None,
+    ) -> TestRun:
+        effective_env = environment if environment is not None else suite.environment
+        if effective_env is not None and effective_env.workspace_id != suite.workspace_id:
+            raise DomainError(
+                "Environment does not belong to this workspace.",
+                code="cross_workspace_access",
+            )
+
+        steps = list(
+            TestSuiteStep.objects.filter(test_suite=suite)
+            .select_related("request", "request__collection")
+            .prefetch_related("request__assertions", "request__extractors")
+            .order_by("position", "created_at")
+        )
+
+        test_run = TestRun.objects.create(
+            test_suite=suite,
+            environment=effective_env,
+            trigger=trigger,
+            status=TestRunStatus.RUNNING,
+            total_steps=len(steps),
+            started_at=timezone.now(),
+        )
+
+        runtime_vars: dict[str, tuple[str, bool]] = {}
+        passed_count = 0
+        failed_count = 0
+        skipped_count = 0
+        total_duration_ms = 0
+        halted = False
+        had_error = False
+
+        for idx, step in enumerate(steps):
+            req_obj = step.request
+
+            if not step.enabled or halted:
+                skipped_count += 1
+                TestStepResult.objects.create(
+                    test_run=test_run,
+                    step=step,
+                    request_name=req_obj.name,
+                    method=req_obj.method,
+                    resolved_url="",
+                    status=StepResultStatus.SKIPPED,
+                    error_message=(
+                        "Skipped because a previous step failed." if halted else "Step is disabled."
+                    ),
+                    position=idx,
+                )
+                continue
+
+            auth_config = decrypt_auth_config(req_obj.auth_config_encrypted)
+            exec_req = ExecutionRequest(
+                workspace=suite.workspace,
+                api_request=req_obj,
+                collection=req_obj.collection,
+                environment=effective_env,
+                method=req_obj.method,
+                url=req_obj.url,
+                query_params=[
+                    KeyValueItem(
+                        key=str(p.get("key", "")),
+                        value=str(p.get("value", "")),
+                        enabled=bool(p.get("enabled", True)),
+                    )
+                    for p in (req_obj.query_params or [])
+                    if isinstance(p, dict)
+                ],
+                headers=[
+                    KeyValueItem(
+                        key=str(h.get("key", "")),
+                        value=str(h.get("value", "")),
+                        enabled=bool(h.get("enabled", True)),
+                    )
+                    for h in (req_obj.headers or [])
+                    if isinstance(h, dict)
+                ],
+                body_type=req_obj.body_type,
+                body_raw=req_obj.body_raw,
+                body_form=[
+                    KeyValueItem(
+                        key=str(f.get("key", "")),
+                        value=str(f.get("value", "")),
+                        enabled=bool(f.get("enabled", True)),
+                    )
+                    for f in (req_obj.body_form or [])
+                    if isinstance(f, dict)
+                ],
+                body_raw_content_type=req_obj.body_raw_content_type,
+                auth_type=req_obj.auth_type,
+                auth_config=auth_config,
+                timeout_ms=req_obj.timeout_ms,
+                follow_redirects=req_obj.follow_redirects,
+                verify_ssl=req_obj.verify_ssl,
+                save_history=True,
+                runtime_variables=dict(runtime_vars),
+            )
+
+            try:
+                exec_resp = RequestExecutionService.execute(exec_req, transport=transport)
+            except DomainError as exc:
+                had_error = True
+                failed_count += 1
+                TestStepResult.objects.create(
+                    test_run=test_run,
+                    step=step,
+                    request_name=req_obj.name,
+                    method=req_obj.method,
+                    resolved_url="",
+                    status=StepResultStatus.ERROR,
+                    error_message=exc.message,
+                    position=idx,
+                )
+                if suite.stop_on_failure and not step.continue_on_failure:
+                    halted = True
+                continue
+
+            total_duration_ms += exec_resp.response_time_ms
+
+            var_ctx = VariableResolverService.build_context(
+                workspace_id=str(suite.workspace_id),
+                collection_id=str(req_obj.collection_id),
+                environment_id=str(effective_env.id) if effective_env else None,
+                runtime_overrides=dict(runtime_vars),
+            )
+            assertion_specs = [
+                AssertionSpec(
+                    target=a.target,
+                    operator=a.operator,
+                    property=a.property,
+                    expected_value=VariableResolverService.resolve_text(a.expected_value, var_ctx),
+                    enabled=a.enabled,
+                )
+                for a in req_obj.assertions.all()
+            ]
+            assertion_results = AssertionEvaluatorService.evaluate_all(
+                assertion_specs,
+                status_code=exec_resp.status_code,
+                response_headers=exec_resp.response_headers,
+                response_body=exec_resp.response_body,
+                response_time_ms=exec_resp.response_time_ms,
+                is_error=exec_resp.is_error,
+                error_message=exec_resp.error_message,
+            )
+
+            extracted_names: list[str] = []
+            if not exec_resp.is_error:
+                extractor_specs = [
+                    ExtractorSpec(
+                        source=e.source,
+                        expression=e.expression,
+                        target_variable=e.target_variable,
+                        is_secret=e.is_secret,
+                        enabled=e.enabled,
+                    )
+                    for e in req_obj.extractors.all()
+                ]
+                outcome = VariableExtractorService.extract(
+                    extractor_specs,
+                    status_code=exec_resp.status_code,
+                    response_headers=exec_resp.response_headers,
+                    response_body=exec_resp.response_body,
+                )
+                runtime_vars.update(outcome.runtime_variables)
+                extracted_names = outcome.extracted_names
+
+            all_assertions_passed = all(r["passed"] for r in assertion_results)
+            if exec_resp.is_error:
+                step_status = StepResultStatus.ERROR
+                had_error = True
+                failed_count += 1
+            elif not all_assertions_passed:
+                step_status = StepResultStatus.FAILED
+                failed_count += 1
+            else:
+                step_status = StepResultStatus.PASSED
+                passed_count += 1
+
+            TestStepResult.objects.create(
+                test_run=test_run,
+                step=step,
+                request_name=req_obj.name,
+                method=req_obj.method,
+                resolved_url=exec_resp.url,
+                status=step_status,
+                status_code=exec_resp.status_code,
+                response_time_ms=exec_resp.response_time_ms,
+                assertion_results=assertion_results,
+                extracted_var_names=extracted_names,
+                error_message=exec_resp.error_message,
+                position=idx,
+            )
+
+            if (
+                step_status in {StepResultStatus.FAILED, StepResultStatus.ERROR}
+                and suite.stop_on_failure
+                and not step.continue_on_failure
+            ):
+                halted = True
+
+        if failed_count > 0:
+            final_status = (
+                TestRunStatus.ERROR if had_error and passed_count == 0 else TestRunStatus.FAILED
+            )
+        else:
+            final_status = TestRunStatus.PASSED
+
+        test_run.status = final_status
+        test_run.passed_steps = passed_count
+        test_run.failed_steps = failed_count
+        test_run.skipped_steps = skipped_count
+        test_run.total_duration_ms = total_duration_ms
+        test_run.finished_at = timezone.now()
+        test_run.save()
+
+        logger.info(
+            "Completed test suite run",
+            extra={
+                "test_suite_id": str(suite.id),
+                "test_run_id": str(test_run.id),
+                "status": final_status,
+                "passed": passed_count,
+                "failed": failed_count,
+                "skipped": skipped_count,
+            },
+        )
+        return test_run

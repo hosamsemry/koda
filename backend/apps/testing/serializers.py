@@ -1,0 +1,197 @@
+from rest_framework import serializers
+
+from apps.collections.models import ApiRequest
+from apps.environments.models import Environment
+from apps.testing.models import (
+    Assertion,
+    AssertionOperator,
+    AssertionTarget,
+    ExtractorSource,
+    TestRun,
+    TestStepResult,
+    TestSuite,
+    TestSuiteStep,
+    VariableExtractor,
+)
+
+
+class AssertionSerializer(serializers.ModelSerializer):
+    target = serializers.ChoiceField(choices=AssertionTarget.choices)
+    operator = serializers.ChoiceField(choices=AssertionOperator.choices)
+
+    class Meta:
+        model = Assertion
+        fields = [
+            "id",
+            "target",
+            "property",
+            "operator",
+            "expected_value",
+            "enabled",
+            "position",
+        ]
+        read_only_fields = ["id"]
+
+
+class VariableExtractorSerializer(serializers.ModelSerializer):
+    source = serializers.ChoiceField(choices=ExtractorSource.choices)
+
+    class Meta:
+        model = VariableExtractor
+        fields = [
+            "id",
+            "source",
+            "expression",
+            "target_variable",
+            "is_secret",
+            "enabled",
+        ]
+        read_only_fields = ["id"]
+
+
+class RequestRulesSyncSerializer(serializers.Serializer):
+    assertions = AssertionSerializer(many=True, required=False)
+    extractors = VariableExtractorSerializer(many=True, required=False)
+
+
+class TestSuiteStepInputSerializer(serializers.Serializer):
+    request = serializers.PrimaryKeyRelatedField(
+        queryset=ApiRequest.objects.select_related("collection")
+    )
+    enabled = serializers.BooleanField(required=False, default=True)
+    continue_on_failure = serializers.BooleanField(required=False, default=False)
+
+
+class TestSuiteStepReadSerializer(serializers.ModelSerializer):
+    request_name = serializers.CharField(source="request.name", read_only=True)
+    request_method = serializers.CharField(source="request.method", read_only=True)
+    request_url = serializers.CharField(source="request.url", read_only=True)
+    assertion_count = serializers.SerializerMethodField()
+    extractor_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = TestSuiteStep
+        fields = [
+            "id",
+            "request",
+            "request_name",
+            "request_method",
+            "request_url",
+            "position",
+            "enabled",
+            "continue_on_failure",
+            "assertion_count",
+            "extractor_count",
+        ]
+
+    def get_assertion_count(self, obj: TestSuiteStep) -> int:
+        return obj.request.assertions.filter(enabled=True).count()
+
+    def get_extractor_count(self, obj: TestSuiteStep) -> int:
+        return obj.request.extractors.filter(enabled=True).count()
+
+
+class TestRunSummarySerializer(serializers.ModelSerializer):
+    test_suite_name = serializers.CharField(source="test_suite.name", read_only=True)
+    environment_name = serializers.CharField(
+        source="environment.name", read_only=True, default=None
+    )
+
+    class Meta:
+        model = TestRun
+        fields = [
+            "id",
+            "test_suite",
+            "test_suite_name",
+            "environment",
+            "environment_name",
+            "trigger",
+            "status",
+            "total_steps",
+            "passed_steps",
+            "failed_steps",
+            "skipped_steps",
+            "total_duration_ms",
+            "started_at",
+            "finished_at",
+            "created_at",
+        ]
+
+
+class TestStepResultSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = TestStepResult
+        fields = [
+            "id",
+            "step",
+            "request_name",
+            "method",
+            "resolved_url",
+            "status",
+            "status_code",
+            "response_time_ms",
+            "assertion_results",
+            "extracted_var_names",
+            "error_message",
+            "position",
+        ]
+
+
+class TestRunDetailSerializer(TestRunSummarySerializer):
+    step_results = TestStepResultSerializer(many=True, read_only=True)
+
+    class Meta(TestRunSummarySerializer.Meta):
+        fields = [*TestRunSummarySerializer.Meta.fields, "step_results"]
+
+
+class TestSuiteSerializer(serializers.ModelSerializer):
+    name = serializers.CharField(max_length=160, trim_whitespace=True)
+    steps = TestSuiteStepInputSerializer(many=True, required=False, write_only=True)
+    latest_run = serializers.SerializerMethodField()
+
+    class Meta:
+        model = TestSuite
+        fields = [
+            "id",
+            "workspace",
+            "environment",
+            "name",
+            "description",
+            "stop_on_failure",
+            "schedule_enabled",
+            "cron_expression",
+            "steps",
+            "latest_run",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+    def validate_name(self, value: str) -> str:
+        if not value.strip():
+            raise serializers.ValidationError("Test suite name cannot be blank.")
+        return value.strip()
+
+    def get_latest_run(self, obj: TestSuite) -> dict | None:
+        latest = obj.runs.order_by("-started_at", "-created_at").first()
+        return TestRunSummarySerializer(latest).data if latest else None
+
+    def to_representation(self, instance: TestSuite) -> dict:
+        data = super().to_representation(instance)
+        steps_qs = (
+            instance.steps.select_related("request")
+            .prefetch_related("request__assertions", "request__extractors")
+            .order_by("position", "created_at")
+        )
+        data["steps"] = TestSuiteStepReadSerializer(steps_qs, many=True).data
+        return data
+
+
+class RunTestSuiteInputSerializer(serializers.Serializer):
+    environment_id = serializers.PrimaryKeyRelatedField(
+        queryset=Environment.objects.all(),
+        source="environment",
+        required=False,
+        allow_null=True,
+    )
+    run_async = serializers.BooleanField(required=False, default=False)
