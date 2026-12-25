@@ -1,0 +1,428 @@
+"""Core HTTP request execution engine with streaming size caps, timing, and redacted history."""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from dataclasses import dataclass, field
+from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+
+import httpx
+from django.conf import settings
+from rest_framework import status
+
+from apps.core.exceptions import DomainError
+from apps.core.services.crypto import (
+    REDACTED_VALUE,
+    is_sensitive_key,
+    redact_mapping,
+    redact_secrets_in_text,
+)
+from apps.execution.models import AuthType, BodyType, HttpMethod, RequestHistory
+from apps.execution.services.auth import AuthInjectorService
+from apps.execution.services.url_guard import UrlSafetyService
+from apps.workspaces.models import Workspace
+
+logger = logging.getLogger(__name__)
+
+MAX_HISTORY_BODY_CHARS = 512 * 1024  # 512 KB stored preview in PostgreSQL
+MAX_REDIRECTS = 10
+
+
+@dataclass
+class KeyValueItem:
+    key: str
+    value: str
+    enabled: bool = True
+
+
+@dataclass
+class ExecutionRequest:
+    workspace: Workspace
+    method: str
+    url: str
+    query_params: list[KeyValueItem] = field(default_factory=list)
+    headers: list[KeyValueItem] = field(default_factory=list)
+    body_type: str = BodyType.NONE
+    body_raw: str = ""
+    body_form: list[KeyValueItem] = field(default_factory=list)
+    body_raw_content_type: str = "text/plain"
+    auth_type: str = AuthType.NONE
+    auth_config: dict[str, Any] = field(default_factory=dict)
+    timeout_ms: int | None = None
+    follow_redirects: bool = True
+    verify_ssl: bool = True
+    save_history: bool = True
+
+
+@dataclass
+class ExecutionResponse:
+    history_id: str | None
+    method: str
+    url: str
+    final_url: str
+    status_code: int | None
+    status_text: str
+    response_headers: dict[str, str]
+    response_body: str
+    response_body_truncated: bool
+    response_content_type: str
+    is_json: bool
+    response_size_bytes: int
+    response_headers_size_bytes: int
+    response_time_ms: int
+    redirect_count: int
+    is_error: bool
+    error_message: str
+
+
+class RequestExecutionService:
+    """Executes HTTP requests safely using httpx and persists redacted history."""
+
+    @staticmethod
+    def execute(
+        req: ExecutionRequest,
+        *,
+        transport: httpx.BaseTransport | None = None,
+    ) -> ExecutionResponse:
+        method = req.method.upper()
+        if method not in HttpMethod.values:
+            raise DomainError(
+                f"Unsupported HTTP method '{method}'.",
+                code="invalid_method",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        prepared_url = UrlSafetyService.validate_and_prepare(req.url)
+
+        # Build headers from user-provided enabled items
+        outgoing_headers: dict[str, str] = {}
+        for item in req.headers:
+            if item.enabled and item.key.strip():
+                outgoing_headers[item.key.strip()] = item.value
+
+        # Build query params from enabled items
+        extra_params: list[tuple[str, str]] = [
+            (item.key.strip(), item.value)
+            for item in req.query_params
+            if item.enabled and item.key.strip()
+        ]
+
+        # Apply auth injection
+        auth_result = AuthInjectorService.build_auth(req.auth_type, req.auth_config)
+        # Respect explicit user-supplied auth headers (case-insensitive)
+        existing_lower = {k.lower() for k in outgoing_headers}
+        for auth_key, auth_val in auth_result.headers.items():
+            if auth_key.lower() not in existing_lower:
+                outgoing_headers[auth_key] = auth_val
+        extra_params.extend(auth_result.query_params)
+
+        final_request_url = _merge_query_params(prepared_url, extra_params)
+
+        # Build body kwargs
+        body_kwargs, body_snapshot = _build_request_body(
+            body_type=req.body_type,
+            body_raw=req.body_raw,
+            body_form=req.body_form,
+            raw_content_type=req.body_raw_content_type,
+            headers=outgoing_headers,
+        )
+
+        # Resolve timeout bounds
+        max_timeout_ms = getattr(settings, "GETMAN_MAX_REQUEST_TIMEOUT_MS", 120_000)
+        requested_timeout_ms = req.timeout_ms or req.workspace.default_timeout_ms
+        effective_timeout_ms = max(1_000, min(requested_timeout_ms, max_timeout_ms))
+        max_response_bytes = getattr(settings, "GETMAN_MAX_RESPONSE_SIZE_BYTES", 10 * 1024 * 1024)
+
+        def _validate_redirect_request(httpx_req: httpx.Request) -> None:
+            UrlSafetyService.validate_and_prepare(str(httpx_req.url))
+
+        started = time.perf_counter()
+        status_code: int | None = None
+        status_text = ""
+        response_headers: dict[str, str] = {}
+        response_body = ""
+        truncated = False
+        content_type = ""
+        response_size = 0
+        headers_size = 0
+        redirect_count = 0
+        final_url = final_request_url
+        is_error = False
+        error_message = ""
+
+        try:
+            with httpx.Client(
+                timeout=httpx.Timeout(effective_timeout_ms / 1000.0),
+                follow_redirects=req.follow_redirects,
+                max_redirects=MAX_REDIRECTS,
+                verify=req.verify_ssl,
+                transport=transport,
+                event_hooks={"request": [_validate_redirect_request]},
+            ) as client:
+                with client.stream(
+                    method=method,
+                    url=final_request_url,
+                    headers=outgoing_headers,
+                    **body_kwargs,
+                ) as resp:
+                    status_code = resp.status_code
+                    status_text = resp.reason_phrase or ""
+                    final_url = str(resp.url)
+                    redirect_count = len(resp.history)
+                    response_headers = dict(resp.headers)
+                    content_type = resp.headers.get("content-type", "")
+                    headers_size = sum(
+                        len(k.encode("utf-8")) + len(v.encode("utf-8")) + 4
+                        for k, v in resp.headers.items()
+                    )
+
+                    chunks: list[bytes] = []
+                    total_bytes = 0
+                    for chunk in resp.iter_bytes():
+                        if not chunk:
+                            continue
+                        remaining = max_response_bytes - total_bytes
+                        if remaining <= 0:
+                            truncated = True
+                            break
+                        if len(chunk) > remaining:
+                            chunks.append(chunk[:remaining])
+                            total_bytes += remaining
+                            truncated = True
+                            break
+                        chunks.append(chunk)
+                        total_bytes += len(chunk)
+
+                    raw_bytes = b"".join(chunks)
+                    response_size = total_bytes
+                    encoding = resp.encoding or "utf-8"
+                    response_body = raw_bytes.decode(encoding, errors="replace")
+
+        except DomainError:
+            raise
+        except httpx.TimeoutException:
+            is_error = True
+            error_message = f"Request timed out after {effective_timeout_ms} ms."
+        except httpx.TooManyRedirects:
+            is_error = True
+            error_message = f"Exceeded maximum redirect limit ({MAX_REDIRECTS})."
+        except httpx.ConnectError as exc:
+            is_error = True
+            error_message = f"Connection failed: {exc}"
+        except httpx.HTTPError as exc:
+            is_error = True
+            error_message = f"HTTP error: {exc}"
+
+        elapsed_ms = max(0, int((time.perf_counter() - started) * 1000))
+        is_json = _detect_json(content_type, response_body)
+
+        history_id: str | None = None
+        if req.save_history:
+            history_entry = _persist_redacted_history(
+                req=req,
+                resolved_url=final_request_url,
+                outgoing_headers=outgoing_headers,
+                body_snapshot=body_snapshot,
+                secrets=auth_result.secrets,
+                status_code=status_code,
+                status_text=status_text,
+                response_headers=response_headers,
+                response_body=response_body,
+                truncated=truncated,
+                content_type=content_type,
+                response_size=response_size,
+                elapsed_ms=elapsed_ms,
+                is_error=is_error,
+                error_message=error_message,
+            )
+            history_id = str(history_entry.id)
+
+        logger.info(
+            "Executed HTTP request",
+            extra={
+                "workspace_id": str(req.workspace.id),
+                "method": method,
+                "status_code": status_code,
+                "response_time_ms": elapsed_ms,
+                "is_error": is_error,
+            },
+        )
+
+        return ExecutionResponse(
+            history_id=history_id,
+            method=method,
+            url=redact_secrets_in_text(final_request_url, auth_result.secrets),
+            final_url=redact_secrets_in_text(final_url, auth_result.secrets),
+            status_code=status_code,
+            status_text=status_text,
+            response_headers=response_headers,
+            response_body=response_body,
+            response_body_truncated=truncated,
+            response_content_type=content_type,
+            is_json=is_json,
+            response_size_bytes=response_size,
+            response_headers_size_bytes=headers_size,
+            response_time_ms=elapsed_ms,
+            redirect_count=redirect_count,
+            is_error=is_error,
+            error_message=error_message,
+        )
+
+
+def _merge_query_params(url: str, extra_params: list[tuple[str, str]]) -> str:
+    if not extra_params:
+        return url
+    parsed = urlparse(url)
+    existing = parse_qsl(parsed.query, keep_blank_values=True)
+    merged = existing + extra_params
+    return urlunparse(parsed._replace(query=urlencode(merged, doseq=True)))
+
+
+def _build_request_body(
+    *,
+    body_type: str,
+    body_raw: str,
+    body_form: list[KeyValueItem],
+    raw_content_type: str,
+    headers: dict[str, str],
+) -> tuple[dict[str, Any], str]:
+    existing_lower = {k.lower() for k in headers}
+
+    if body_type == BodyType.NONE:
+        return {}, ""
+
+    if body_type == BodyType.JSON:
+        if body_raw.strip():
+            try:
+                parsed = json.loads(body_raw)
+            except json.JSONDecodeError as exc:
+                raise DomainError(
+                    f"Invalid JSON request body: {exc.msg} (line {exc.lineno}, col {exc.colno}).",
+                    code="invalid_json_body",
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                ) from exc
+            if "content-type" not in existing_lower:
+                headers["Content-Type"] = "application/json"
+            serialized = json.dumps(parsed)
+            return {"content": serialized.encode("utf-8")}, body_raw
+        return {}, ""
+
+    if body_type == BodyType.URLENCODED:
+        pairs = [
+            (item.key.strip(), item.value)
+            for item in body_form
+            if item.enabled and item.key.strip()
+        ]
+        if "content-type" not in existing_lower:
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        encoded_body = urlencode(pairs, doseq=True)
+        return {"content": encoded_body.encode("utf-8")}, encoded_body
+
+    if body_type == BodyType.FORM_DATA:
+        # httpx sends multipart/form-data when `files` is provided as (None, value) tuples
+        multipart_fields = [
+            (item.key.strip(), (None, item.value))
+            for item in body_form
+            if item.enabled and item.key.strip()
+        ]
+        snapshot = json.dumps(
+            [{"key": k, "value": v[1]} for k, v in multipart_fields],
+            indent=2,
+        )
+        return {"files": multipart_fields}, snapshot
+
+    if body_type == BodyType.RAW:
+        if "content-type" not in existing_lower and raw_content_type:
+            headers["Content-Type"] = raw_content_type
+        return {"content": body_raw.encode("utf-8")}, body_raw
+
+    raise DomainError(
+        f"Unsupported body_type '{body_type}'.",
+        code="invalid_body_type",
+        status_code=status.HTTP_400_BAD_REQUEST,
+    )
+
+
+def _detect_json(content_type: str, body: str) -> bool:
+    if "json" in content_type.lower():
+        return True
+    stripped = body.strip()
+    if not stripped or stripped[0] not in "{[":
+        return False
+    try:
+        json.loads(stripped)
+        return True
+    except ValueError:
+        return False
+
+
+def _persist_redacted_history(
+    *,
+    req: ExecutionRequest,
+    resolved_url: str,
+    outgoing_headers: dict[str, str],
+    body_snapshot: str,
+    secrets: list[str],
+    status_code: int | None,
+    status_text: str,
+    response_headers: dict[str, str],
+    response_body: str,
+    truncated: bool,
+    content_type: str,
+    response_size: int,
+    elapsed_ms: int,
+    is_error: bool,
+    error_message: str,
+) -> RequestHistory:
+    redacted_headers = redact_mapping(outgoing_headers)
+    redacted_url = _redact_url_query(redact_secrets_in_text(resolved_url, secrets))
+    redacted_params = [
+        {
+            "key": item.key,
+            "value": REDACTED_VALUE
+            if is_sensitive_key(item.key)
+            else redact_secrets_in_text(item.value, secrets),
+            "enabled": item.enabled,
+        }
+        for item in req.query_params
+    ]
+    redacted_body = redact_secrets_in_text(body_snapshot, secrets)[:MAX_HISTORY_BODY_CHARS]
+
+    stored_response_body = response_body
+    stored_truncated = truncated
+    if len(stored_response_body) > MAX_HISTORY_BODY_CHARS:
+        stored_response_body = stored_response_body[:MAX_HISTORY_BODY_CHARS]
+        stored_truncated = True
+
+    return RequestHistory.objects.create(
+        workspace=req.workspace,
+        method=req.method.upper(),
+        url=redacted_url,
+        query_params=redacted_params,
+        request_headers=redacted_headers,
+        body_type=req.body_type,
+        request_body=redacted_body,
+        auth_type=req.auth_type,
+        status_code=status_code,
+        status_text=status_text,
+        response_headers=response_headers,
+        response_body=stored_response_body,
+        response_body_truncated=stored_truncated,
+        response_content_type=content_type[:255],
+        response_size_bytes=response_size,
+        response_time_ms=elapsed_ms,
+        is_error=is_error,
+        error_message=error_message,
+    )
+
+
+def _redact_url_query(url: str) -> str:
+    parsed = urlparse(url)
+    if not parsed.query:
+        return url
+    pairs = parse_qsl(parsed.query, keep_blank_values=True)
+    redacted = [(k, REDACTED_VALUE if is_sensitive_key(k) else v) for k, v in pairs]
+    return urlunparse(parsed._replace(query=urlencode(redacted, doseq=True)))

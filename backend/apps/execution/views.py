@@ -1,0 +1,95 @@
+from dataclasses import asdict
+
+from rest_framework import mixins, status, viewsets
+from rest_framework.decorators import action
+from rest_framework.request import Request
+from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
+from rest_framework.views import APIView
+
+from apps.execution.serializers import (
+    ClearHistorySerializer,
+    ExecuteRequestSerializer,
+    OAuth2TokenRequestSerializer,
+    RequestHistoryDetailSerializer,
+    RequestHistoryListSerializer,
+)
+from apps.execution.services.auth import AuthInjectorService
+from apps.execution.services.executor import (
+    ExecutionRequest,
+    KeyValueItem,
+    RequestExecutionService,
+)
+from apps.execution.services.history import HistoryService
+
+
+class ExecuteRequestView(APIView):
+    """Executes an outgoing HTTP request and returns response data + metrics."""
+
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "request_execution"
+
+    def post(self, request: Request) -> Response:
+        serializer = ExecuteRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        exec_req = ExecutionRequest(
+            workspace=data["workspace"],
+            method=data["method"],
+            url=data["url"],
+            query_params=[KeyValueItem(**item) for item in data.get("query_params", [])],
+            headers=[KeyValueItem(**item) for item in data.get("headers", [])],
+            body_type=data["body_type"],
+            body_raw=data.get("body_raw", ""),
+            body_form=[KeyValueItem(**item) for item in data.get("body_form", [])],
+            body_raw_content_type=data.get("body_raw_content_type", "text/plain"),
+            auth_type=data["auth_type"],
+            auth_config=data.get("auth_config", {}),
+            timeout_ms=data.get("timeout_ms"),
+            follow_redirects=data.get("follow_redirects", True),
+            verify_ssl=data.get("verify_ssl", True),
+            save_history=data.get("save_history", True),
+        )
+        result = RequestExecutionService.execute(exec_req)
+        return Response(asdict(result), status=status.HTTP_200_OK)
+
+
+class OAuth2TokenView(APIView):
+    """Fetches an OAuth 2.0 access token via Client Credentials grant."""
+
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "request_execution"
+
+    def post(self, request: Request) -> Response:
+        serializer = OAuth2TokenRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        token_data = AuthInjectorService.fetch_oauth2_client_credentials(
+            **serializer.validated_data
+        )
+        return Response(token_data, status=status.HTTP_200_OK)
+
+
+class RequestHistoryViewSet(
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.DestroyModelMixin,
+    viewsets.GenericViewSet,
+):
+    """Read, filter, inspect, and prune workspace request execution history."""
+
+    def get_queryset(self):
+        return HistoryService.filter_history(self.request.query_params)
+
+    def get_serializer_class(self):
+        if self.action == "retrieve":
+            return RequestHistoryDetailSerializer
+        return RequestHistoryListSerializer
+
+    @action(detail=False, methods=["post"], url_path="clear")
+    def clear(self, request: Request) -> Response:
+        serializer = ClearHistorySerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        workspace = serializer.validated_data["workspace"]
+        deleted_count = HistoryService.clear_workspace_history(str(workspace.id))
+        return Response({"deleted_count": deleted_count}, status=status.HTTP_200_OK)

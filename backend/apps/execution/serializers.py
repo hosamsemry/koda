@@ -1,0 +1,98 @@
+from rest_framework import serializers
+
+from apps.execution.models import AuthType, BodyType, HttpMethod, RequestHistory
+from apps.workspaces.models import Workspace
+
+
+class KeyValueItemSerializer(serializers.Serializer):
+    key = serializers.CharField(allow_blank=True, default="")
+    value = serializers.CharField(allow_blank=True, default="")
+    enabled = serializers.BooleanField(default=True)
+
+
+class ExecuteRequestSerializer(serializers.Serializer):
+    workspace_id = serializers.PrimaryKeyRelatedField(
+        queryset=Workspace.objects.all(),
+        source="workspace",
+    )
+    method = serializers.ChoiceField(choices=HttpMethod.choices, default=HttpMethod.GET)
+    url = serializers.CharField(max_length=4096)
+    query_params = KeyValueItemSerializer(many=True, required=False, default=list)
+    headers = KeyValueItemSerializer(many=True, required=False, default=list)
+    body_type = serializers.ChoiceField(choices=BodyType.choices, default=BodyType.NONE)
+    body_raw = serializers.CharField(allow_blank=True, required=False, default="")
+    body_form = KeyValueItemSerializer(many=True, required=False, default=list)
+    body_raw_content_type = serializers.CharField(
+        max_length=120, allow_blank=True, required=False, default="text/plain"
+    )
+    auth_type = serializers.ChoiceField(choices=AuthType.choices, default=AuthType.NONE)
+    auth_config = serializers.DictField(required=False, default=dict)
+    timeout_ms = serializers.IntegerField(
+        min_value=1_000, max_value=120_000, required=False, allow_null=True
+    )
+    follow_redirects = serializers.BooleanField(required=False, default=True)
+    verify_ssl = serializers.BooleanField(required=False, default=True)
+    save_history = serializers.BooleanField(required=False, default=True)
+
+
+class OAuth2TokenRequestSerializer(serializers.Serializer):
+    token_url = serializers.CharField(max_length=2048)
+    client_id = serializers.CharField(max_length=512)
+    client_secret = serializers.CharField(max_length=2048, allow_blank=True, default="")
+    scope = serializers.CharField(max_length=512, allow_blank=True, required=False, default="")
+    audience = serializers.CharField(max_length=512, allow_blank=True, required=False, default="")
+
+
+class RequestHistoryListSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = RequestHistory
+        fields = [
+            "id",
+            "workspace",
+            "method",
+            "url",
+            "auth_type",
+            "body_type",
+            "status_code",
+            "status_text",
+            "response_content_type",
+            "response_size_bytes",
+            "response_time_ms",
+            "is_error",
+            "error_message",
+            "executed_at",
+        ]
+
+
+class RequestHistoryDetailSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = RequestHistory
+        fields = [
+            "id",
+            "workspace",
+            "method",
+            "url",
+            "query_params",
+            "request_headers",
+            "body_type",
+            "request_body",
+            "auth_type",
+            "status_code",
+            "status_text",
+            "response_headers",
+            "response_body",
+            "response_body_truncated",
+            "response_content_type",
+            "response_size_bytes",
+            "response_time_ms",
+            "is_error",
+            "error_message",
+            "executed_at",
+        ]
+
+
+class ClearHistorySerializer(serializers.Serializer):
+    workspace_id = serializers.PrimaryKeyRelatedField(
+        queryset=Workspace.objects.all(),
+        source="workspace",
+    )

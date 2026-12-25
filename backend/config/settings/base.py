@@ -39,6 +39,7 @@ INSTALLED_APPS = [
     "django_celery_beat",
     "apps.core",
     "apps.workspaces",
+    "apps.execution",
 ]
 
 MIDDLEWARE = [
@@ -100,6 +101,12 @@ CELERY_TASK_SERIALIZER = "json"
 CELERY_RESULT_SERIALIZER = "json"
 CELERY_TIMEZONE = "UTC"
 CELERY_BEAT_SCHEDULER = "django_celery_beat.schedulers:DatabaseScheduler"
+CELERY_BEAT_SCHEDULE = {
+    "prune-expired-request-history-daily": {
+        "task": "apps.execution.tasks.prune_expired_history",
+        "schedule": 86_400.0,
+    },
+}
 
 # REST Framework (local no-login workspace mode)
 REST_FRAMEWORK = {
