@@ -11,7 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 import {
   useCollectionsTree,
@@ -30,16 +30,19 @@ import {
   normalizeRequestUrl,
   tryFormatJson,
 } from "../../lib/format";
+import { detectResponseTokens } from "../../lib/tokenDetector";
 import { DEFAULT_SPLIT_RATIO, useAppStore } from "../../store/useAppStore";
 import { useRequestStore } from "../../store/useRequestStore";
 import {
   HTTP_METHODS,
   type BodyType,
+  type ExecutionResponse,
   type HttpMethod,
 } from "../../types/execution";
 import { SaveRequestModal } from "../collections/SaveRequestModal";
 import { TextInputModal } from "../common/Dialogs";
 import { ResizeHandle } from "../layout/ResizeHandle";
+import { ApplyTokenModal } from "./ApplyTokenModal";
 import { AuthPanel } from "./AuthPanel";
 import { CodeEditor } from "./CodeEditor";
 import { KeyValueEditor } from "./KeyValueEditor";
@@ -71,6 +74,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
     setActiveTab,
     updateTab,
     updateActiveTab,
+    applyTokenToTabs,
     setTabResponse,
     markTabSaved,
   } = useRequestStore();
@@ -88,6 +92,10 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
   const [copiedCurl, setCopiedCurl] = useState(false);
   const [saveModalOpen, setSaveModalOpen] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
+  const [tokenModalOpen, setTokenModalOpen] = useState(false);
+  const [appliedTokenFeedback, setAppliedTokenFeedback] = useState<
+    Record<string, { response: ExecutionResponse | null; message: string }>
+  >({});
   const splitContainerRef = useRef<HTMLDivElement>(null);
   const timersRef = useRef<number[]>([]);
 
@@ -121,6 +129,20 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
   const [justSavedExample, setJustSavedExample] = useState(false);
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
 
+  const detectedTokens = useMemo(
+    () => detectResponseTokens(activeTab.response),
+    [activeTab.response]
+  );
+  const otherTabs = useMemo(
+    () => tabs.filter((t) => t.id !== activeTab.id),
+    [tabs, activeTab.id]
+  );
+  const activeAppliedFeedback = appliedTokenFeedback[activeTab.id];
+  const appliedTokenMessage =
+    activeAppliedFeedback && activeAppliedFeedback.response === activeTab.response
+      ? activeAppliedFeedback.message
+      : null;
+
   const scheduleTimeout = useCallback((fn: () => void, ms: number) => {
     const id = window.setTimeout(() => {
       timersRef.current = timersRef.current.filter((t) => t !== id);
@@ -140,6 +162,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
     setJustSaved(false);
     setJustSavedExample(false);
     setCopiedCurl(false);
+    setTokenModalOpen(false);
   }, [activeTab.id]);
 
   const enabledParamsCount = activeTab.queryParams.filter((p) => p.enabled && p.key.trim()).length;
@@ -844,9 +867,37 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
             canSaveExample={Boolean(activeTab.savedRequestId)}
             justSavedExample={justSavedExample}
             onSaveExample={() => setExampleModalOpen(true)}
+            detectedTokens={detectedTokens}
+            appliedTokenMessage={appliedTokenMessage}
+            onUseTokenInTabs={() => setTokenModalOpen(true)}
           />
         </div>
       </div>
+
+      <ApplyTokenModal
+        open={tokenModalOpen}
+        detectedTokens={detectedTokens}
+        otherTabs={otherTabs}
+        onClose={() => setTokenModalOpen(false)}
+        onApply={(tabIds, token, prefix) => {
+          const count = applyTokenToTabs(tabIds, token, { prefix });
+          if (count > 0) {
+            setAppliedTokenFeedback((prev) => ({
+              ...prev,
+              [activeTab.id]: {
+                response: activeTab.response,
+                message: `Token applied to ${count} ${count === 1 ? "tab" : "tabs"}`,
+              },
+            }));
+          }
+        }}
+        onCreateTabWithToken={(token, prefix) => {
+          createTab({
+            authType: "bearer",
+            authConfig: { token, prefix },
+          });
+        }}
+      />
 
       <SaveRequestModal
         open={saveModalOpen}

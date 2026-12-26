@@ -171,6 +171,11 @@ interface RequestBuilderState {
   setActiveTab: (id: string) => void;
   updateTab: (tabId: string, patch: Partial<RequestTab>) => void;
   updateActiveTab: (patch: Partial<RequestTab>) => void;
+  applyTokenToTabs: (
+    tabIds: string[],
+    token: string,
+    options?: { prefix?: string }
+  ) => number;
   setTabResponse: (tabId: string, response: ExecutionResponse | null) => void;
   loadFromHistory: (item: HistoryDetailItem) => void;
   openSavedRequest: (req: SavedApiRequest) => void;
@@ -310,6 +315,60 @@ export const useRequestStore = create<RequestBuilderState>((set, get) => ({
   updateActiveTab: (patch) => {
     const { activeTabId, updateTab } = get();
     updateTab(activeTabId, patch);
+  },
+
+  applyTokenToTabs: (tabIds, token, options) => {
+    const cleanToken = token.trim();
+    if (!cleanToken || tabIds.length === 0) return 0;
+
+    const prefix = (options?.prefix ?? "Bearer").trim() || "Bearer";
+    const idSet = new Set(tabIds);
+    const updatedIds = new Set<string>();
+
+    set((state) =>
+      mapTabsEverywhere(state, (tab) => {
+        if (!idSet.has(tab.id)) return tab;
+        updatedIds.add(tab.id);
+
+        // Disable any enabled manual Authorization header so the applied auth config takes effect
+        const hasEnabledAuthHeader = tab.headers.some(
+          (h) => h.enabled && h.key.trim().toLowerCase() === "authorization"
+        );
+        const nextHeaders = hasEnabledAuthHeader
+          ? tab.headers.map((h) =>
+              h.enabled && h.key.trim().toLowerCase() === "authorization"
+                ? { ...h, enabled: false }
+                : h
+            )
+          : tab.headers;
+
+        if (tab.authType === "oauth2") {
+          return {
+            ...tab,
+            headers: nextHeaders,
+            authConfig: {
+              ...tab.authConfig,
+              access_token: cleanToken,
+              header_prefix: prefix,
+            },
+            ...(tab.savedRequestId ? { isDirty: true } : {}),
+          };
+        }
+
+        return {
+          ...tab,
+          headers: nextHeaders,
+          authType: "bearer",
+          authConfig: {
+            token: cleanToken,
+            prefix,
+          },
+          ...(tab.savedRequestId ? { isDirty: true } : {}),
+        };
+      })
+    );
+
+    return updatedIds.size;
   },
 
   setTabResponse: (tabId, response) =>

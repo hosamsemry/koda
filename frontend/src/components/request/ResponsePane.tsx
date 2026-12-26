@@ -4,8 +4,10 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  KeyRound,
   Loader2,
   Send,
+  X,
   XCircle,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -17,6 +19,7 @@ import {
   statusBadgeClass,
   tryFormatJson,
 } from "../../lib/format";
+import { maskTokenPreview, type DetectedToken } from "../../lib/tokenDetector";
 import type { ExecutionResponse } from "../../types/execution";
 import { CodeEditor } from "./CodeEditor";
 
@@ -27,6 +30,9 @@ interface ResponsePaneProps {
   canSaveExample?: boolean;
   justSavedExample?: boolean;
   onSaveExample?: () => void;
+  detectedTokens?: DetectedToken[];
+  appliedTokenMessage?: string | null;
+  onUseTokenInTabs?: () => void;
 }
 
 type ResponseTab = "body" | "headers" | "tests" | "metrics";
@@ -46,10 +52,14 @@ export function ResponsePane({
   canSaveExample = false,
   justSavedExample = false,
   onSaveExample,
+  detectedTokens = [],
+  appliedTokenMessage = null,
+  onUseTokenInTabs,
 }: ResponsePaneProps) {
   const [activeTab, setActiveTab] = useState<ResponseTab>("body");
   const [prettyMode, setPrettyMode] = useState(true);
   const [copied, setCopied] = useState(false);
+  const [dismissedForResponse, setDismissedForResponse] = useState<ExecutionResponse | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -173,6 +183,22 @@ export function ResponsePane({
           <span className="text-slate-400">
             Size: <strong className="text-sky-300">{formatBytes(response.response_size_bytes)}</strong>
           </span>
+          {detectedTokens.length > 0 &&
+            onUseTokenInTabs &&
+            dismissedForResponse === response && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDismissedForResponse(null);
+                  onUseTokenInTabs();
+                }}
+                className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-300 hover:bg-emerald-500/20"
+                title="Use detected auth token in other tabs"
+              >
+                <KeyRound className="h-3 w-3" />
+                Use Token
+              </button>
+            )}
           {canSaveExample && onSaveExample && !response.is_error && response.status_code && (
             <button
               type="button"
@@ -199,6 +225,58 @@ export function ResponsePane({
           </button>
         </div>
       </div>
+
+      {/* Opt-in Auth Token Detection Banner */}
+      {detectedTokens.length > 0 &&
+        onUseTokenInTabs &&
+        dismissedForResponse !== response && (
+          <div className="mx-3 mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs">
+            <div className="flex min-w-0 flex-wrap items-center gap-2 text-emerald-200">
+              {appliedTokenMessage ? (
+                <>
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                  <span className="font-medium">{appliedTokenMessage}</span>
+                </>
+              ) : (
+                <>
+                  <KeyRound className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                  <span className="font-medium">Auth token detected</span>
+                  <span className="rounded bg-slate-950/60 px-1.5 py-0.5 font-mono text-[11px] text-emerald-300">
+                    {detectedTokens[0].path}
+                  </span>
+                  <span className="font-mono text-[11px] text-slate-400">
+                    {maskTokenPreview(detectedTokens[0].token)}
+                  </span>
+                  {detectedTokens.length > 1 && (
+                    <span className="rounded bg-slate-950/50 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                      +{detectedTokens.length - 1} more
+                    </span>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={onUseTokenInTabs}
+                className="inline-flex items-center gap-1.5 rounded-md bg-emerald-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 hover:bg-emerald-400"
+              >
+                <KeyRound className="h-3 w-3" />
+                {appliedTokenMessage ? "Apply to other tabs…" : "Use in other tabs…"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setDismissedForResponse(response)}
+                aria-label="Dismiss token suggestion"
+                title="Dismiss"
+                className="rounded p-1 text-emerald-300/70 hover:bg-emerald-500/20 hover:text-emerald-200"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
       {/* Unresolved Variable Warning */}
       {response.unresolved_variables && response.unresolved_variables.length > 0 && (
