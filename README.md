@@ -1,19 +1,19 @@
 <div align="center">
   <img src="frontend/public/favicon.svg" alt="Koda Logo" width="64" height="64" />
   <h1>Koda</h1>
-  <p><strong>Local-first API client, automated testing, monitoring, and documentation platform.</strong></p>
-  <p>No login walls. No cloud lock-in. No AI bloat. Built for fast, private API workflows.</p>
+  <p><strong>A fast, local-first Postman alternative that runs privately on your own machine.</strong></p>
+  <p>Send HTTP requests, organize collections, run automated API tests, and generate docs — with <strong>zero login walls</strong>, <strong>zero cloud sync</strong>, and <strong>zero AI bloat</strong>.</p>
 
   <p>
-    <img src="https://img.shields.io/badge/Python-3.12+-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.12+" />
-    <img src="https://img.shields.io/badge/Django_REST-DRF-092E20?style=flat-square&logo=django&logoColor=white" alt="Django REST Framework" />
-    <img src="https://img.shields.io/badge/React-19-149ECA?style=flat-square&logo=react&logoColor=white" alt="React 19" />
-    <img src="https://img.shields.io/badge/TypeScript-5-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" />
-    <img src="https://img.shields.io/badge/PostgreSQL-16-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 16" />
-    <img src="https://img.shields.io/badge/Redis_%2B_Celery-Async-DC382D?style=flat-square&logo=redis&logoColor=white" alt="Redis and Celery" />
+    <a href="https://github.com/hosamsemry/koda/releases">
+      <img src="https://img.shields.io/badge/Download-Windows_%7C_macOS_%7C_Linux-10B981?style=flat-square" alt="Download for Windows, macOS, and Linux" />
+    </a>
+    <img src="https://img.shields.io/badge/Import-Postman_v2.1_%26_OpenAPI_3.x-3B82F6?style=flat-square" alt="Postman v2.1 and OpenAPI 3.x" />
+    <img src="https://img.shields.io/badge/Privacy-100%25_Local_%C2%B7_No_Account-1F2937?style=flat-square" alt="100% Local, No Account" />
   </p>
 
   <p>
+    <a href="#what-is-koda">What is Koda?</a> ·
     <a href="#features">Features</a> ·
     <a href="#quick-start">Quick Start</a> ·
     <a href="#configuration--production-hardening">Configuration</a> ·
@@ -22,29 +22,43 @@
   </p>
 </div>
 
+<p align="center">
+  <img src="docs/screenshots/koda-dark.png" alt="Koda API Workspace — Dark Mode" width="100%" />
+</p>
+
+<details>
+  <summary><strong>Preview Light Mode</strong></summary>
+  <p align="center">
+    <img src="docs/screenshots/koda-light.png" alt="Koda API Workspace — Light Mode" width="100%" />
+  </p>
+</details>
+
 ---
 
-## Why Koda?
+## What is Koda?
 
-- **Zero Login or Cloud Account Wall** — Launch locally and switch seamlessly across isolated workspaces without creating an account or syncing sensitive specs to a third-party cloud.
-- **Localhost & LAN Native** — Test `localhost`, `127.0.0.1`, LAN IPs, and public APIs out of the box, with opt-in SSRF protection (`BLOCK_PRIVATE_IPS=true`) for hosted deployments.
-- **Encrypted Secrets at Rest** — Secret variables and auth credentials are encrypted with **Fernet / MultiFernet** (supporting zero-downtime key rotation), masked in API responses, and redacted across logs, history, examples, and exports.
-- **Deterministic & Script-Free** — Zero AI dependencies and zero server-side script execution; all assertions and chained variable extractors use safe, declarative rules.
+Koda is a **desktop API testing and development client** (similar to Postman or Insomnia) built for developers and teams who want their API specs, auth tokens, and local endpoints to stay completely private.
+
+- **Drop-in Postman replacement:** Import your existing **Postman Collection v2.1** JSON or **OpenAPI 3.0 / 3.1** specs in seconds.
+- **One double-click to run:** Download a standalone binary for **Windows** (`Koda.exe`), **macOS** (`Koda.app`), or **Linux** (`Koda-Linux-x64`) — no account sign-in, no cloud workspace, no Docker or database setup required.
+- **No paywalls on daily workflows:** Unlimited local workspaces, unlimited automated Test Suite runs, built-in endpoint monitors, and exportable API documentation.
+- **Smart everyday helpers without script bloat:** Opt-in, collection-strict auth token sharing across tabs, live `{{variable}}` resolution previews, and one-click code snippets (`cURL`, `fetch`, `axios`, `Python requests`).
+- **Private by design:** Works natively against `localhost` and LAN services; secrets are encrypted at rest and automatically redacted from history, exports, and docs.
 
 ---
 
 ## Features
 
-| Area | Capabilities |
+| Area | What you can do |
 |---|---|
-| **API Request Builder** | `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`; query params, headers, JSON / raw / URL-encoded / form-data bodies; No Auth, Basic, Bearer, API Key (header/query), and OAuth 2.0 (direct + Client Credentials fetch); **opt-in, collection-strict auth token detection & tab sharing**; CodeMirror 6 JSON/XML/HTML editor; **multi-language code snippets (`cURL`, `fetch`, `axios`, `Python requests`)**; resizable split-pane layout with **Dark & Light** Graphite/Emerald themes. |
-| **Collections & Organization** | Multi-workspace isolation, collections, arbitrarily nested folders, duplicate/reorder/rename flows, and **Koda JSON** + **Postman Collection v2.1** import/export. |
-| **Environments & Variables** | Global, collection, and environment-scoped `{{variable}}` resolution across URLs, params, headers, bodies, and auth; **live URL & variable resolution hover preview** (flags unresolved vars and keeps secrets masked); instant environment switching; encrypted & masked secret values. |
-| **Request History** | Automatic execution logging with method, URL, status, latency, payload size, headers, and body; filter by method, status group, search, and date range; one-click rerun and scheduled retention pruning. |
-| **Automated Test Suites** | Declarative assertions (status code, response time threshold, headers, JSONPath, body contains/regex); chained request variable extractors (JSONPath, header, regex); sequential Test Suites with stop-on-failure, step-by-step reports, and Celery Beat cron schedules. |
-| **API Monitoring & Alerts** | Interval-based endpoint health checks via `django-celery-beat`, uptime & latency tracking, configurable status/latency thresholds, and in-app failure/recovery alerts with acknowledgement. |
-| **Interactive API Docs** | Auto-generated collection documentation with table of contents, safe cURL snippets, and saved request/response examples; export to **Markdown**, standalone **HTML**, and **OpenAPI 3.0.3 JSON**; import **OpenAPI 3.0 / 3.1** (JSON or YAML). |
-| **Workspace Analytics** | Redis-cached analytics rollups covering request volume, success/failure rates, average latency trends, method distribution, slowest endpoints, test suite pass rates, and monitor uptime via Recharts. |
+| **Request Builder** | Send `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, and `OPTIONS` requests with query params, headers, JSON / raw / form bodies, and Basic / Bearer / API Key / OAuth 2.0 auth. Includes **opt-in, collection-strict auth token sharing**, **code snippets** (`cURL`, `fetch`, `axios`, `Python`), and **Dark & Light** themes. |
+| **Collections & Workspaces** | Group endpoints into isolated workspaces, collections, and nested folders; import & export **Postman v2.1** and **Koda JSON**. |
+| **Environments & Secrets** | Switch between Local / Staging / Prod environments with `{{variable}}` templates, **live URL & hover variable previews**, and encrypted, masked secret values. |
+| **Request History** | Automatically log past requests with status, latency, headers, and bodies; filter, search, and rerun in one click. |
+| **Automated Test Suites** | Add declarative assertions (status, latency, headers, JSONPath, regex) and chain extracted variables across multi-step suites — no scripting boilerplate required. |
+| **API Monitoring & Alerts** | Schedule recurring endpoint health checks and get in-app alerts when status codes or latency thresholds fail. |
+| **API Documentation** | Auto-generate interactive docs from your collections with saved response examples; import/export **OpenAPI 3.x**, **Markdown**, and standalone **HTML**. |
+| **Workspace Analytics** | Track request volume, success/failure rates, latency trends, slowest endpoints, and monitor uptime. |
 
 ---
 
@@ -52,13 +66,13 @@
 
 | Layer | Technologies |
 |---|---|
-| **Frontend** | React 19, TypeScript, Vite, Tailwind CSS v4, Zustand, TanStack Query, CodeMirror 6, Recharts, Lucide |
+| **Frontend** | React 19, TypeScript, Vite, Tailwind CSS v4, Zustand, TanStack Query, CodeMirror 6, Recharts |
 | **Backend** | Python 3.12+, Django, Django REST Framework, `httpx`, Cryptography (`MultiFernet`) |
-| **Database** | Auto-detects **PostgreSQL** → **MySQL** → **SQL Server** → zero-setup **SQLite** (WAL mode) |
-| **Caching & Scheduling** | **Redis 7 + Celery** when running, or automatic **Local Cache + Built-In In-Process Scheduler** (zero Redis/Celery needed) |
-| **Desktop & Deployment** | One-click frameless desktop launchers (`Koda.bat`, `Koda.sh`), terminal scripts (`dev.sh`, `dev.ps1`), and Docker Compose |
+| **Storage (Auto-Detected)** | Zero-setup **SQLite (WAL)** by default — or automatically connects to **PostgreSQL**, **MySQL**, or **SQL Server** when configured |
+| **Background Tasks** | Built-in **In-Process Scheduler & Local Cache** by default — or **Redis 7 + Celery** when running |
+| **Packaging & Launch** | Standalone binaries (`Koda.exe`, `Koda.app`, `Koda-Linux-x64`), source launchers (`Koda.bat`, `Koda.sh`), and Docker Compose |
 
-See [docs/architecture.md](docs/architecture.md) for the full system architecture diagram, database schema ERD, and security design.
+See [docs/architecture.md](docs/architecture.md) for the system architecture diagram, database schema ERD, and security design (including `MultiFernet` key rotation and opt-in `BLOCK_PRIVATE_IPS` SSRF protection).
 
 ---
 
