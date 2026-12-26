@@ -212,6 +212,58 @@ describe("useRequestStore.applyTokenToTabs", () => {
     const loginTab = tabs.find((t) => t.id === loginTabId)!;
     expect(loginTab.authType).toBe("none");
   });
+
+  it("enforces strict collection isolation so tokens cannot cross between collections or saved/unsaved scopes", () => {
+    const store = useRequestStore.getState();
+    store.setWorkspace("ws-collection-strict");
+
+    const colATargetId = store.createTab({
+      title: "Col A Users",
+      collectionId: "col-a",
+      savedRequestId: "req-a-1",
+      isDirty: false,
+    });
+    const colBTargetId = store.createTab({
+      title: "Col B Invoices",
+      collectionId: "col-b",
+      savedRequestId: "req-b-1",
+      isDirty: false,
+    });
+    const unsavedTargetId = store.createTab({
+      title: "Scratch Tab",
+      collectionId: null,
+    });
+
+    // Attempt to apply a Collection A token to tabs across Col A, Col B, and Unsaved
+    const countFromColA = useRequestStore
+      .getState()
+      .applyTokenToTabs([colATargetId, colBTargetId, unsavedTargetId], SAMPLE_JWT, {
+        prefix: "Bearer",
+        sourceCollectionId: "col-a",
+      });
+
+    expect(countFromColA).toBe(1);
+    const tabsAfterA = useRequestStore.getState().tabs;
+    expect(tabsAfterA.find((t) => t.id === colATargetId)?.authConfig.token).toBe(SAMPLE_JWT);
+    expect(tabsAfterA.find((t) => t.id === colBTargetId)?.authType).toBe("none");
+    expect(tabsAfterA.find((t) => t.id === colBTargetId)?.isDirty).toBe(false);
+    expect(tabsAfterA.find((t) => t.id === unsavedTargetId)?.authType).toBe("none");
+
+    // Attempt to apply an Unsaved tab's token to Col B and Unsaved: only Unsaved should update
+    const countFromUnsaved = useRequestStore
+      .getState()
+      .applyTokenToTabs([colBTargetId, unsavedTargetId], REFRESH_JWT, {
+        prefix: "Bearer",
+        sourceCollectionId: null,
+      });
+
+    expect(countFromUnsaved).toBe(1);
+    const tabsAfterUnsaved = useRequestStore.getState().tabs;
+    expect(tabsAfterUnsaved.find((t) => t.id === unsavedTargetId)?.authConfig.token).toBe(
+      REFRESH_JWT
+    );
+    expect(tabsAfterUnsaved.find((t) => t.id === colBTargetId)?.authType).toBe("none");
+  });
 });
 
 describe("ResponsePane & ApplyTokenModal opt-in UX", () => {
@@ -264,11 +316,17 @@ describe("ResponsePane & ApplyTokenModal opt-in UX", () => {
         open
         detectedTokens={detected}
         otherTabs={[tabA, tabB]}
+        scopeLabel="Collection: Billing API"
+        excludedOtherTabsCount={2}
         onClose={onClose}
         onApply={onApply}
       />
     );
 
+    expect(screen.getByText("Collection: Billing API")).toBeInTheDocument();
+    expect(
+      screen.getByText(/2 tabs from other collections are excluded/i)
+    ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Apply to 2 Tabs" })).toBeInTheDocument();
 
     // Uncheck one tab
@@ -303,11 +361,17 @@ describe("ResponsePane & ApplyTokenModal opt-in UX", () => {
         open
         detectedTokens={detected}
         otherTabs={[]}
+        scopeLabel="Collection: Auth API"
+        excludedOtherTabsCount={1}
         onClose={onClose}
         onApply={onApply}
         onCreateTabWithToken={onCreateTabWithToken}
       />
     );
+
+    expect(
+      screen.getByText(/1 tab from other collections is excluded/i)
+    ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onApply).not.toHaveBeenCalled();

@@ -174,7 +174,7 @@ interface RequestBuilderState {
   applyTokenToTabs: (
     tabIds: string[],
     token: string,
-    options?: { prefix?: string }
+    options?: { prefix?: string; sourceCollectionId?: string | null }
   ) => number;
   setTabResponse: (tabId: string, response: ExecutionResponse | null) => void;
   loadFromHistory: (item: HistoryDetailItem) => void;
@@ -322,12 +322,15 @@ export const useRequestStore = create<RequestBuilderState>((set, get) => ({
     if (!cleanToken || tabIds.length === 0) return 0;
 
     const prefix = (options?.prefix ?? "Bearer").trim() || "Bearer";
+    const expectedCollectionId = options?.sourceCollectionId ?? null;
     const idSet = new Set(tabIds);
     const updatedIds = new Set<string>();
 
     set((state) =>
       mapTabsEverywhere(state, (tab) => {
         if (!idSet.has(tab.id)) return tab;
+        // Collection-strict guard: tabs in a different collection (or mismatched saved/unsaved scope) are never modified
+        if ((tab.collectionId ?? null) !== expectedCollectionId) return tab;
         updatedIds.add(tab.id);
 
         // Disable any enabled manual Authorization header so the applied auth config takes effect

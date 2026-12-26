@@ -133,10 +133,20 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
     () => detectResponseTokens(activeTab.response),
     [activeTab.response]
   );
-  const otherTabs = useMemo(
-    () => tabs.filter((t) => t.id !== activeTab.id),
-    [tabs, activeTab.id]
+  const activeCollectionId = activeTab.collectionId ?? null;
+  const eligibleTokenTabs = useMemo(
+    () =>
+      tabs.filter(
+        (t) => t.id !== activeTab.id && (t.collectionId ?? null) === activeCollectionId
+      ),
+    [tabs, activeTab.id, activeCollectionId]
   );
+  const excludedTokenTabsCount = Math.max(0, tabs.length - 1 - eligibleTokenTabs.length);
+  const tokenScopeLabel = useMemo(() => {
+    if (!activeCollectionId) return "Unsaved tabs only";
+    const col = collections.find((c) => c.id === activeCollectionId);
+    return col ? `Collection: ${col.name}` : "Same collection only";
+  }, [activeCollectionId, collections]);
   const activeAppliedFeedback = appliedTokenFeedback[activeTab.id];
   const appliedTokenMessage =
     activeAppliedFeedback && activeAppliedFeedback.response === activeTab.response
@@ -877,10 +887,15 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
       <ApplyTokenModal
         open={tokenModalOpen}
         detectedTokens={detectedTokens}
-        otherTabs={otherTabs}
+        otherTabs={eligibleTokenTabs}
+        scopeLabel={tokenScopeLabel}
+        excludedOtherTabsCount={excludedTokenTabsCount}
         onClose={() => setTokenModalOpen(false)}
         onApply={(tabIds, token, prefix) => {
-          const count = applyTokenToTabs(tabIds, token, { prefix });
+          const count = applyTokenToTabs(tabIds, token, {
+            prefix,
+            sourceCollectionId: activeCollectionId,
+          });
           if (count > 0) {
             setAppliedTokenFeedback((prev) => ({
               ...prev,
@@ -893,6 +908,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
         }}
         onCreateTabWithToken={(token, prefix) => {
           createTab({
+            collectionId: activeCollectionId,
             authType: "bearer",
             authConfig: { token, prefix },
           });

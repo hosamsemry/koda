@@ -1,4 +1,4 @@
-import { Eye, EyeOff, KeyRound, Plus, X } from "lucide-react";
+import { Eye, EyeOff, KeyRound, Lock, Plus, X } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 
 import { methodTextClass } from "../../lib/format";
@@ -9,6 +9,8 @@ interface ApplyTokenModalProps {
   open: boolean;
   detectedTokens: DetectedToken[];
   otherTabs: RequestTab[];
+  scopeLabel?: string;
+  excludedOtherTabsCount?: number;
   onClose: () => void;
   onApply: (tabIds: string[], token: string, prefix: string) => void;
   onCreateTabWithToken?: (token: string, prefix: string) => void;
@@ -26,6 +28,8 @@ export function ApplyTokenModal({
   open,
   detectedTokens,
   otherTabs,
+  scopeLabel,
+  excludedOtherTabsCount = 0,
   onClose,
   onApply,
   onCreateTabWithToken,
@@ -224,13 +228,21 @@ export function ApplyTokenModal({
 
             {/* Target Tabs Checklist */}
             <div>
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-xs font-medium text-slate-300">
-                  Target Tabs{" "}
-                  <span className="font-mono text-[11px] text-slate-500">
-                    ({selectedTabIds.length}/{otherTabs.length})
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-medium text-slate-300">
+                    Target Tabs{" "}
+                    <span className="font-mono text-[11px] text-slate-500">
+                      ({selectedTabIds.length}/{otherTabs.length})
+                    </span>
                   </span>
-                </span>
+                  {scopeLabel && (
+                    <span className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
+                      <Lock className="h-2.5 w-2.5 text-emerald-400" />
+                      {scopeLabel}
+                    </span>
+                  )}
+                </div>
                 {otherTabs.length > 0 && (
                   <label className="flex cursor-pointer items-center gap-1.5 text-xs text-emerald-300 hover:text-emerald-200">
                     <input
@@ -247,8 +259,18 @@ export function ApplyTokenModal({
               {otherTabs.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-slate-800 bg-slate-950/50 p-4 text-center">
                   <p className="text-xs text-slate-400">
-                    No other request tabs are currently open in this workspace.
+                    {scopeLabel
+                      ? `No other open tabs match this scope (${scopeLabel}).`
+                      : "No other request tabs are currently open in this scope."}
                   </p>
+                  {excludedOtherTabsCount > 0 && (
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      {excludedOtherTabsCount}{" "}
+                      {excludedOtherTabsCount === 1 ? "tab" : "tabs"} from other collections{" "}
+                      {excludedOtherTabsCount === 1 ? "is" : "are"} excluded to keep tokens
+                      collection-strict.
+                    </p>
+                  )}
                   {onCreateTabWithToken && (
                     <button
                       type="button"
@@ -262,60 +284,70 @@ export function ApplyTokenModal({
                   )}
                 </div>
               ) : (
-                <div className="max-h-56 divide-y divide-slate-800/80 overflow-y-auto rounded-lg border border-slate-800 bg-slate-950/60">
-                  {otherTabs.map((tab) => {
-                    const checked = selectedTabIds.includes(tab.id);
-                    const hasManualAuthHeader = tab.headers.some(
-                      (h) => h.enabled && h.key.trim().toLowerCase() === "authorization"
-                    );
-                    return (
-                      <label
-                        key={tab.id}
-                        className={`flex cursor-pointer items-center justify-between gap-3 px-3 py-2 text-xs transition-colors ${
-                          checked ? "bg-emerald-500/5" : "hover:bg-slate-900/60"
-                        }`}
-                      >
-                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => handleToggleTab(tab.id)}
-                            className="h-3.5 w-3.5 shrink-0 rounded accent-emerald-500"
-                          />
-                          <span
-                            className={`w-11 shrink-0 font-mono text-[10px] font-bold ${methodTextClass(
-                              tab.method
-                            )}`}
-                          >
-                            {tab.method}
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate font-medium text-slate-200">
-                              {tab.title}
-                            </div>
-                            <div className="truncate font-mono text-[11px] text-slate-500">
-                              {tab.url.trim() || "No URL"}
+                <>
+                  <div className="max-h-56 divide-y divide-slate-800/80 overflow-y-auto rounded-lg border border-slate-800 bg-slate-950/60">
+                    {otherTabs.map((tab) => {
+                      const checked = selectedTabIds.includes(tab.id);
+                      const hasManualAuthHeader = tab.headers.some(
+                        (h) => h.enabled && h.key.trim().toLowerCase() === "authorization"
+                      );
+                      return (
+                        <label
+                          key={tab.id}
+                          className={`flex cursor-pointer items-center justify-between gap-3 px-3 py-2 text-xs transition-colors ${
+                            checked ? "bg-emerald-500/5" : "hover:bg-slate-900/60"
+                          }`}
+                        >
+                          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => handleToggleTab(tab.id)}
+                              className="h-3.5 w-3.5 shrink-0 rounded accent-emerald-500"
+                            />
+                            <span
+                              className={`w-11 shrink-0 font-mono text-[10px] font-bold ${methodTextClass(
+                                tab.method
+                              )}`}
+                            >
+                              {tab.method}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate font-medium text-slate-200">
+                                {tab.title}
+                              </div>
+                              <div className="truncate font-mono text-[11px] text-slate-500">
+                                {tab.url.trim() || "No URL"}
+                              </div>
                             </div>
                           </div>
-                        </div>
 
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          {hasManualAuthHeader && (
-                            <span
-                              title="An enabled manual Authorization header on this tab will be disabled so the new token takes effect"
-                              className="rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-300"
-                            >
-                              Header Auth
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {hasManualAuthHeader && (
+                              <span
+                                title="An enabled manual Authorization header on this tab will be disabled so the new token takes effect"
+                                className="rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-300"
+                              >
+                                Header Auth
+                              </span>
+                            )}
+                            <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                              {AUTH_LABELS[tab.authType]}
                             </span>
-                          )}
-                          <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
-                            {AUTH_LABELS[tab.authType]}
-                          </span>
-                        </div>
-                      </label>
-                    );
-                  })}
-                </div>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  {excludedOtherTabsCount > 0 && (
+                    <p className="mt-1.5 flex items-center gap-1.5 text-[11px] text-slate-500">
+                      <Lock className="h-3 w-3 shrink-0 text-slate-500" />
+                      {excludedOtherTabsCount}{" "}
+                      {excludedOtherTabsCount === 1 ? "tab" : "tabs"} from other collections{" "}
+                      {excludedOtherTabsCount === 1 ? "is" : "are"} excluded (collection-strict).
+                    </p>
+                  )}
+                </>
               )}
             </div>
           </div>
