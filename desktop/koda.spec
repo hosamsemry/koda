@@ -9,7 +9,8 @@ SPEC_DIR = Path(SPECPATH).resolve()
 REPO_ROOT = SPEC_DIR.parent
 BACKEND_DIR = REPO_ROOT / "backend"
 FRONTEND_DIST = REPO_ROOT / "frontend" / "dist"
-ICON_PATH = REPO_ROOT / "frontend" / "public" / "koda.ico"
+ICON_ICO = REPO_ROOT / "frontend" / "public" / "koda.ico"
+ICON_ICNS = SPEC_DIR / "koda.icns"
 
 # Ensure backend packages (`apps`, `config`) are discoverable during PyInstaller analysis
 if str(BACKEND_DIR) not in sys.path:
@@ -87,24 +88,67 @@ a = Analysis(
 
 pyz = PYZ(a.pure)
 
-exe = EXE(
-    pyz,
-    a.scripts,
-    a.binaries,
-    a.datas,
-    [],
-    name="Koda",
-    debug=False,
-    bootloader_ignore_signals=False,
-    strip=False,
-    upx=False,
-    upx_exclude=[],
-    runtime_tmpdir=None,
-    console=False,
-    disable_windowed_traceback=False,
-    argv_emulation=False,
-    target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
-    icon=str(ICON_PATH) if ICON_PATH.is_file() else None,
-)
+if sys.platform == "darwin":
+    # macOS: onedir + native .app bundle (faster launch & clean Finder double-click)
+    exe = EXE(
+        pyz,
+        a.scripts,
+        [],
+        exclude_binaries=True,
+        name="Koda",
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=False,
+        console=False,
+        disable_windowed_traceback=False,
+        argv_emulation=False,
+        target_arch=None,
+        codesign_identity=None,
+        entitlements_file=None,
+        icon=str(ICON_ICNS) if ICON_ICNS.is_file() else None,
+    )
+    coll = COLLECT(
+        exe,
+        a.binaries,
+        a.datas,
+        strip=False,
+        upx=False,
+        upx_exclude=[],
+        name="Koda",
+    )
+    app = BUNDLE(
+        coll,
+        name="Koda.app",
+        icon=str(ICON_ICNS) if ICON_ICNS.is_file() else None,
+        bundle_identifier="dev.koda.desktop",
+        info_plist={
+            "CFBundleDisplayName": "Koda",
+            "CFBundleName": "Koda",
+            "NSHighResolutionCapable": True,
+            "LSUIElement": False,
+        },
+    )
+else:
+    # Windows (Koda.exe) & Linux (Koda): single-file standalone executable
+    exe = EXE(
+        pyz,
+        a.scripts,
+        a.binaries,
+        a.datas,
+        [],
+        name="Koda",
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=False,
+        upx_exclude=[],
+        runtime_tmpdir=None,
+        console=False,
+        disable_windowed_traceback=False,
+        argv_emulation=False,
+        target_arch=None,
+        codesign_identity=None,
+        entitlements_file=None,
+        icon=str(ICON_ICO) if (sys.platform == "win32" and ICON_ICO.is_file()) else None,
+    )

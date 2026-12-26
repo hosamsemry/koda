@@ -37,9 +37,9 @@
 
 | Area | Capabilities |
 |---|---|
-| **API Request Builder** | `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`; query params, headers, JSON / raw / URL-encoded / form-data bodies; No Auth, Basic, Bearer, API Key (header/query), and OAuth 2.0 (direct + Client Credentials fetch); **opt-in, collection-strict auth token detection & tab sharing** (approve which open tabs in the same collection receive a response token); CodeMirror 6 JSON/XML/HTML editor; cURL & response copy; resizable split-pane layout with **Dark & Light** Graphite/Emerald themes. |
+| **API Request Builder** | `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`; query params, headers, JSON / raw / URL-encoded / form-data bodies; No Auth, Basic, Bearer, API Key (header/query), and OAuth 2.0 (direct + Client Credentials fetch); **opt-in, collection-strict auth token detection & tab sharing**; CodeMirror 6 JSON/XML/HTML editor; **multi-language code snippets (`cURL`, `fetch`, `axios`, `Python requests`)**; resizable split-pane layout with **Dark & Light** Graphite/Emerald themes. |
 | **Collections & Organization** | Multi-workspace isolation, collections, arbitrarily nested folders, duplicate/reorder/rename flows, and **Koda JSON** + **Postman Collection v2.1** import/export. |
-| **Environments & Variables** | Global, collection, and environment-scoped `{{variable}}` resolution across URLs, params, headers, bodies, and auth; instant environment switching; encrypted & masked secret values. |
+| **Environments & Variables** | Global, collection, and environment-scoped `{{variable}}` resolution across URLs, params, headers, bodies, and auth; **live URL & variable resolution hover preview** (flags unresolved vars and keeps secrets masked); instant environment switching; encrypted & masked secret values. |
 | **Request History** | Automatic execution logging with method, URL, status, latency, payload size, headers, and body; filter by method, status group, search, and date range; one-click rerun and scheduled retention pruning. |
 | **Automated Test Suites** | Declarative assertions (status code, response time threshold, headers, JSONPath, body contains/regex); chained request variable extractors (JSONPath, header, regex); sequential Test Suites with stop-on-failure, step-by-step reports, and Celery Beat cron schedules. |
 | **API Monitoring & Alerts** | Interval-based endpoint health checks via `django-celery-beat`, uptime & latency tracking, configurable status/latency thresholds, and in-app failure/recovery alerts with acknowledgement. |
@@ -113,15 +113,20 @@ cd koda
 
 ### macOS
 
+#### Option 1 — Standalone `Koda.app` *(Recommended · Zero Prerequisites · Apple Silicon)*
+
+Download **`Koda-macOS-arm64.zip`** from [GitHub Releases](https://github.com/hosamsemry/koda/releases), unzip it, and move **`Koda.app`** into `/Applications` — **no Python, Node.js, or Docker required**.
+
+- **First-run Gatekeeper prompt:** Because `Koda.app` is unsigned, right-click **`Koda.app` → Open** (or run `xattr -dr com.apple.quarantine /Applications/Koda.app` once).
+- **Optional checksum verification:** `shasum -a 256 -c Koda-macOS-arm64.zip.sha256`
+- **Data & logs:** Stored in `~/Library/Application Support/Koda/`.
+
+#### Option 2 — Run from Source *(macOS — Apple Silicon & Intel)*
+
 **Prerequisites:** [Homebrew](https://brew.sh/) + Python 3.12+, Node.js 20+, and Git:
 
 ```bash
 brew install python@3.12 node git
-```
-
-Clone the repository:
-
-```bash
 git clone https://github.com/hosamsemry/koda.git
 cd koda
 ```
@@ -150,16 +155,25 @@ cd koda
 
 ### Linux
 
+#### Option 1 — Standalone `Koda-Linux-x64` *(Recommended · Zero Prerequisites)*
+
+Download **`Koda-Linux-x64`** from [GitHub Releases](https://github.com/hosamsemry/koda/releases), make it executable, and run it — **no Python, Node.js, or Docker required**:
+
+```bash
+chmod +x Koda-Linux-x64
+./Koda-Linux-x64
+```
+
+- **Optional checksum verification:** `sha256sum -c Koda-Linux-x64.sha256`
+- **Data & logs:** Stored in `~/.local/share/koda/` (respects `XDG_DATA_HOME`).
+
+#### Option 2 — Run from Source *(Linux)*
+
 **Prerequisites:** Python 3.12+ (including `python3-venv`), Node.js 20+ (`npm`), and Git.
 
 ```bash
 # Example on Debian / Ubuntu:
 sudo apt-get update && sudo apt-get install -y git python3 python3-venv nodejs npm
-```
-
-Clone the repository:
-
-```bash
 git clone https://github.com/hosamsemry/koda.git
 cd koda
 ```
@@ -207,7 +221,10 @@ docker compose up --build
 
 ### Where Data & Logs Are Stored
 
-- **Windows standalone (`Koda.exe`):** `%LOCALAPPDATA%\Koda\` (SQLite DB, auto-generated `.env` encryption keys, and logs).
+- **Standalone desktop binaries:**
+  - Windows (`Koda.exe`): `%LOCALAPPDATA%\Koda\`
+  - macOS (`Koda.app`): `~/Library/Application Support/Koda/`
+  - Linux (`Koda-Linux-x64`): `~/.local/share/koda/` (or `$XDG_DATA_HOME/koda/`)
 - **Source launchers (`Koda.bat` / `Koda.sh`):** Startup & service logs are written to `.koda/logs/`, and the SQLite fallback database is stored in `backend/db.sqlite3`.
 
 ---

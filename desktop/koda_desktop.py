@@ -70,6 +70,22 @@ def _show_error_dialog(title: str, message: str) -> None:
             return
         except Exception:
             pass
+    elif sys.platform == "darwin":
+        try:
+            escaped_msg = message.replace("\\", "\\\\").replace('"', '\\"')
+            escaped_title = title.replace("\\", "\\\\").replace('"', '\\"')
+            subprocess.run(
+                [
+                    "osascript",
+                    "-e",
+                    f'display alert "{escaped_title}" message "{escaped_msg}" as critical',
+                ],
+                check=False,
+                timeout=30,
+            )
+            return
+        except Exception:
+            pass
     print(f"[{title}] {message}", file=sys.stderr)
 
 

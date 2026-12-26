@@ -26,6 +26,8 @@ media/
 .koda/
 build/
 dist/
+desktop/koda.icns
+desktop/*.iconset/
 
 # Node / Frontend
 node_modules/
