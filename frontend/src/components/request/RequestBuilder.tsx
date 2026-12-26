@@ -19,18 +19,18 @@ import {
   useUpdateSavedRequest,
 } from "../../hooks/useCollections";
 import { useCreateRequestExample } from "../../hooks/useDocs";
+import { useEnvironments, useScopedVariables } from "../../hooks/useEnvironments";
 import { HISTORY_KEY } from "../../hooks/useExecution";
 import { useSyncRequestRules } from "../../hooks/useTesting";
 import { apiClient, extractApiError } from "../../lib/api";
 import {
-  buildCurlCommand,
-  copyToClipboard,
   methodBadgeClass,
   methodTextClass,
   normalizeRequestUrl,
   tryFormatJson,
 } from "../../lib/format";
 import { detectResponseTokens } from "../../lib/tokenDetector";
+import { buildResolvedVariableMap } from "../../lib/variablePreview";
 import { DEFAULT_SPLIT_RATIO, useAppStore } from "../../store/useAppStore";
 import { useRequestStore } from "../../store/useRequestStore";
 import {
@@ -45,9 +45,11 @@ import { ResizeHandle } from "../layout/ResizeHandle";
 import { ApplyTokenModal } from "./ApplyTokenModal";
 import { AuthPanel } from "./AuthPanel";
 import { CodeEditor } from "./CodeEditor";
+import { CodeSnippetMenu } from "./CodeSnippetMenu";
 import { KeyValueEditor } from "./KeyValueEditor";
 import { ResponsePane } from "./ResponsePane";
 import { TestsPanel } from "./TestsPanel";
+import { VariablePreviewBar } from "./VariablePreviewBar";
 
 interface RequestBuilderProps {
   workspaceId: string | null;
@@ -89,7 +91,6 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
   const [tabErrors, setTabErrors] = useState<Record<string, string | null>>({});
   const [saveErrors, setSaveErrors] = useState<Record<string, string | null>>({});
   const [pendingTabIds, setPendingTabIds] = useState<Record<string, boolean>>({});
-  const [copiedCurl, setCopiedCurl] = useState(false);
   const [saveModalOpen, setSaveModalOpen] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
   const [tokenModalOpen, setTokenModalOpen] = useState(false);
@@ -100,6 +101,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
   const timersRef = useRef<number[]>([]);
 
   const { data: collections = [] } = useCollectionsTree(workspaceId);
+  const { data: environments = [] } = useEnvironments(workspaceId);
   const createSavedRequest = useCreateSavedRequest();
   const updateSavedRequest = useUpdateSavedRequest();
   const syncRequestRules = useSyncRequestRules();
@@ -134,6 +136,30 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
     [activeTab.response]
   );
   const activeCollectionId = activeTab.collectionId ?? null;
+  const { data: globalVars = [] } = useScopedVariables({
+    workspaceId,
+    scope: "global",
+  });
+  const { data: collectionVars = [] } = useScopedVariables({
+    workspaceId,
+    scope: "collection",
+    collectionId: activeCollectionId,
+    enabled: Boolean(activeCollectionId),
+  });
+  const activeEnvironment = useMemo(
+    () => environments.find((e) => e.id === activeEnvironmentId) ?? null,
+    [environments, activeEnvironmentId]
+  );
+  const resolvedVariables = useMemo(
+    () =>
+      buildResolvedVariableMap({
+        globalVars,
+        collectionVars: activeCollectionId ? collectionVars : undefined,
+        environmentVars: activeEnvironment?.variables,
+        environmentName: activeEnvironment?.name,
+      }),
+    [globalVars, collectionVars, activeCollectionId, activeEnvironment]
+  );
   const eligibleTokenTabs = useMemo(
     () =>
       tabs.filter(
@@ -171,7 +197,6 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
   useEffect(() => {
     setJustSaved(false);
     setJustSavedExample(false);
-    setCopiedCurl(false);
     setTokenModalOpen(false);
   }, [activeTab.id]);
 
@@ -395,15 +420,6 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  async function handleCopyCurl() {
-    const cmd = buildCurlCommand(activeTab);
-    const ok = await copyToClipboard(cmd);
-    if (ok) {
-      setCopiedCurl(true);
-      scheduleTimeout(() => setCopiedCurl(false), 1600);
-    }
-  }
-
   function handleBeautifyJson() {
     const { formatted, valid } = tryFormatJson(activeTab.bodyRaw);
     if (valid && formatted !== activeTab.bodyRaw) {
@@ -537,19 +553,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
           <span>{justSaved ? "Saved" : "Save"}</span>
         </button>
 
-        <button
-          type="button"
-          onClick={handleCopyCurl}
-          title="Copy as cURL"
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-2 text-xs text-slate-300 hover:border-slate-700 hover:text-slate-100"
-        >
-          {copiedCurl ? (
-            <Check className="h-3.5 w-3.5 text-emerald-400" />
-          ) : (
-            <Copy className="h-3.5 w-3.5" />
-          )}
-          <span className="hidden sm:inline">{copiedCurl ? "Copied cURL" : "cURL"}</span>
-        </button>
+        <CodeSnippetMenu tab={activeTab} />
 
         <button
           type="button"
@@ -567,6 +571,8 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
           )}
         </button>
       </form>
+
+      <VariablePreviewBar tab={activeTab} resolvedVariables={resolvedVariables} />
 
       {activeSaveError && (
         <div className="flex items-center justify-between gap-2 border-b border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-200">
