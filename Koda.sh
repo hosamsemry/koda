@@ -62,6 +62,24 @@ sys.exit(1)
 PY
 }
 
+hash_files() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    cat "$@" | sha256sum | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    cat "$@" | shasum -a 256 | awk '{print $1}'
+  else
+    python3 - "$@" <<'PY'
+import hashlib, sys
+h = hashlib.sha256()
+for path in sys.argv[1:]:
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+print(h.hexdigest())
+PY
+  fi
+}
+
 # 1. Ensure Python venv & dependencies
 if [[ ! -x "$BACKEND_DIR/.venv/bin/python" ]]; then
   echo "[Koda] Setting up Python virtual environment (first run)..."
@@ -72,7 +90,7 @@ if [[ ! -x "$BACKEND_DIR/.venv/bin/python" ]]; then
   fi
 fi
 
-REQ_HASH="$(cat "$BACKEND_DIR/requirements.txt" | sha256sum | awk '{print $1}')"
+REQ_HASH="$(hash_files "$BACKEND_DIR/requirements.txt")"
 REQ_STAMP="$BACKEND_DIR/.venv/.koda-deps.sha256"
 if [[ ! -f "$REQ_STAMP" ]] || [[ "$(cat "$REQ_STAMP")" != "$REQ_HASH" ]]; then
   echo "[Koda] Installing backend dependencies..."
@@ -88,7 +106,7 @@ if [[ ! -f "$REQ_STAMP" ]] || [[ "$(cat "$REQ_STAMP")" != "$REQ_HASH" ]]; then
 fi
 
 # 2. Ensure Frontend dependencies
-LOCK_HASH="$(sha256sum "$FRONTEND_DIR/package-lock.json" | awk '{print $1}')"
+LOCK_HASH="$(hash_files "$FRONTEND_DIR/package-lock.json")"
 LOCK_STAMP="$FRONTEND_DIR/node_modules/.lock.sha256"
 if [[ ! -d "$FRONTEND_DIR/node_modules" ]] || [[ ! -f "$LOCK_STAMP" ]] || [[ "$(cat "$LOCK_STAMP")" != "$LOCK_HASH" ]]; then
   echo "[Koda] Installing frontend dependencies..."

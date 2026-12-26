@@ -41,6 +41,24 @@ if [[ "${SKIP_DOCKER_INFRA:-false}" != "true" ]] && command -v docker >/dev/null
   fi
 fi
 
+hash_files() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    cat "$@" | sha256sum | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    cat "$@" | shasum -a 256 | awk '{print $1}'
+  else
+    python3 - "$@" <<'PY'
+import hashlib, sys
+h = hashlib.sha256()
+for path in sys.argv[1:]:
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+print(h.hexdigest())
+PY
+  fi
+}
+
 if [[ ! -x "$BACKEND_DIR/.venv/bin/python" ]]; then
   if command -v uv >/dev/null 2>&1; then
     uv venv "$BACKEND_DIR/.venv"
@@ -49,7 +67,7 @@ if [[ ! -x "$BACKEND_DIR/.venv/bin/python" ]]; then
   fi
 fi
 
-REQ_HASH="$(cat "$BACKEND_DIR/requirements.txt" "$BACKEND_DIR/requirements-dev.txt" | sha256sum | awk '{print $1}')"
+REQ_HASH="$(hash_files "$BACKEND_DIR/requirements.txt" "$BACKEND_DIR/requirements-dev.txt")"
 REQ_STAMP="$BACKEND_DIR/.venv/.deps.sha256"
 if [[ ! -f "$REQ_STAMP" ]] || [[ "$(cat "$REQ_STAMP")" != "$REQ_HASH" ]]; then
   if [[ -x "$BACKEND_DIR/.venv/bin/pip" ]]; then
@@ -65,7 +83,7 @@ fi
 
 (cd "$BACKEND_DIR" && .venv/bin/python manage.py migrate --noinput)
 
-LOCK_HASH="$(sha256sum "$FRONTEND_DIR/package-lock.json" | awk '{print $1}')"
+LOCK_HASH="$(hash_files "$FRONTEND_DIR/package-lock.json")"
 LOCK_STAMP="$FRONTEND_DIR/node_modules/.lock.sha256"
 if [[ ! -d "$FRONTEND_DIR/node_modules" ]] || [[ ! -f "$LOCK_STAMP" ]] || [[ "$(cat "$LOCK_STAMP")" != "$LOCK_HASH" ]]; then
   (cd "$FRONTEND_DIR" && npm install)
@@ -94,4 +112,8 @@ fi
 (cd "$FRONTEND_DIR" && npm run dev) & PIDS+=($!)
 
 echo "Koda running -> UI: http://127.0.0.1:5173 | API: http://127.0.0.1:8000/api/v1/health/"
-wait -n "${PIDS[@]}"
+if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) )); then
+  wait -n "${PIDS[@]}"
+else
+  wait "${PIDS[@]}"
+fi

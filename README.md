@@ -37,7 +37,7 @@
 
 | Area | Capabilities |
 |---|---|
-| **API Request Builder** | `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`; query params, headers, JSON / raw / URL-encoded / form-data bodies; No Auth, Basic, Bearer, API Key (header/query), and OAuth 2.0 (direct + Client Credentials fetch); CodeMirror 6 JSON/XML/HTML editor; cURL & response copy; resizable split-pane layout with **Dark & Light** Graphite/Emerald themes. |
+| **API Request Builder** | `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`; query params, headers, JSON / raw / URL-encoded / form-data bodies; No Auth, Basic, Bearer, API Key (header/query), and OAuth 2.0 (direct + Client Credentials fetch); **opt-in, collection-strict auth token detection & tab sharing** (approve which open tabs in the same collection receive a response token); CodeMirror 6 JSON/XML/HTML editor; cURL & response copy; resizable split-pane layout with **Dark & Light** Graphite/Emerald themes. |
 | **Collections & Organization** | Multi-workspace isolation, collections, arbitrarily nested folders, duplicate/reorder/rename flows, and **Koda JSON** + **Postman Collection v2.1** import/export. |
 | **Environments & Variables** | Global, collection, and environment-scoped `{{variable}}` resolution across URLs, params, headers, bodies, and auth; instant environment switching; encrypted & masked secret values. |
 | **Request History** | Automatic execution logging with method, URL, status, latency, payload size, headers, and body; filter by method, status group, search, and date range; one-click rerun and scheduled retention pruning. |
@@ -64,17 +64,60 @@ See [docs/architecture.md](docs/architecture.md) for the full system architectur
 
 ## Quick Start
 
-### Option A — Windows Standalone `Koda.exe` *(Zero Prerequisites)*
+Choose your operating system below. Every local launch mode automatically detects PostgreSQL, MySQL, or SQL Server if running (or falls back to zero-setup **SQLite** in WAL mode), and works with or without Redis/Celery.
 
-Download **`Koda.exe`** from [GitHub Releases](https://github.com/hosamsemry/koda/releases) and double-click it — **no Python, no Node.js, no Docker, no PostgreSQL, and no Redis required**.
-
-- Bundles the Django API, React UI, Waitress server, SQLite (WAL), and built-in scheduler into one executable.
-- Stores persistent data and auto-generated encryption keys in `%LOCALAPPDATA%\Koda\` (optional `.env` overrides supported there too).
-- Opens in a frameless Edge / Chrome / Brave desktop window and shuts down cleanly when closed.
+> **Jump to:** [Windows](#windows) · [macOS](#macos) · [Linux](#linux) · [Docker Compose (All OSes)](#docker-compose-windows--macos--linux)
 
 ---
 
-### Option B — One-Click Desktop Launcher from Source *(Windows / Linux / macOS)*
+### Windows
+
+#### Option 1 — Standalone `Koda.exe` *(Recommended · Zero Prerequisites)*
+
+Download **`Koda.exe`** from [GitHub Releases](https://github.com/hosamsemry/koda/releases) and double-click it — **no Python, Node.js, Docker, PostgreSQL, or Redis required**.
+
+- Bundles the Django API, React UI, Waitress server, SQLite (WAL), and built-in scheduler into a single executable.
+- Opens in a frameless Edge / Chrome / Brave desktop window and shuts down cleanly when closed.
+- **First-run SmartScreen prompt:** Because `Koda.exe` is unsigned, Windows Defender SmartScreen may show *"Windows protected your PC"*. Click **More info → Run anyway**.
+- **Optional checksum verification (PowerShell):**
+  ```powershell
+  Get-FileHash .\Koda.exe -Algorithm SHA256
+  # Compare with the value in Koda.exe.sha256 from the same release
+  ```
+- **Data & logs:** Stored in `%LOCALAPPDATA%\Koda\` (optional `.env` overrides are supported there too).
+
+#### Option 2 — Run from Source *(Windows)*
+
+**Prerequisites:** [Git](https://git-scm.com/), [Python 3.12+](https://www.python.org/downloads/), and [Node.js 20+](https://nodejs.org/).
+
+```powershell
+git clone https://github.com/hosamsemry/koda.git
+cd koda
+```
+
+- **One-click desktop window:** Double-click **`Koda.bat`** *(installs dependencies automatically on first run and opens a frameless desktop window; run `powershell -ExecutionPolicy Bypass -File .\scripts\create-windows-shortcut.ps1` once to add a **Koda** Desktop shortcut).*
+- **Terminal dev mode:**
+  ```powershell
+  copy .env.example .env
+
+  # Standalone (local Postgres/Redis if running, or zero-setup SQLite):
+  powershell -ExecutionPolicy Bypass -File .\scripts\dev.ps1 -SkipDockerInfra
+
+  # Or with Docker Desktop for PostgreSQL + Redis:
+  powershell -ExecutionPolicy Bypass -File .\scripts\dev.ps1
+  ```
+  Open **http://localhost:5173** (API health: `http://127.0.0.1:8000/api/v1/health/`).
+  *(Note: `scripts\dev.ps1` uses Celery `--pool=threads --concurrency=4` because `prefork` is Unix-only.)*
+
+---
+
+### macOS
+
+**Prerequisites:** [Homebrew](https://brew.sh/) + Python 3.12+, Node.js 20+, and Git:
+
+```bash
+brew install python@3.12 node git
+```
 
 Clone the repository:
 
@@ -83,46 +126,75 @@ git clone https://github.com/hosamsemry/koda.git
 cd koda
 ```
 
-Opens Koda in a clean **frameless desktop window** (Chrome / Edge / Brave `--app` mode — no browser tabs or address bar), automatically sets up dependencies on first run, uses PostgreSQL / MySQL / SQL Server if running or falls back to local **SQLite**, and runs with or without Redis/Celery. Closing the Koda window shuts down the background processes cleanly.
+- **One-click desktop window:**
+  ```bash
+  chmod +x Koda.sh
+  ./Koda.sh
+  ```
+  On first run this creates `backend/.venv`, installs backend & frontend dependencies, runs migrations, and opens Koda in a frameless Chrome / Brave / Edge / Chromium window. Closing the window shuts down the background processes cleanly.
+  *(If none of those Chromium browsers are installed, Koda opens in your default browser such as Safari and keeps the local servers running in the background; check `.koda/logs/` if you need to inspect or stop them.)*
+- **Terminal dev mode:**
+  ```bash
+  cp .env.example .env
+  chmod +x scripts/dev.sh
 
-- **Windows:** Double-click **`Koda.bat`** *(optional: run `.\scripts\create-windows-shortcut.ps1` once to put a **Koda** shortcut with its icon on your Desktop).*
-- **Linux / macOS:** Run **`./Koda.sh`** *(optional on Linux: run `./scripts/install-desktop.sh` once to add **Koda** to your Applications menu and Dock).*
+  # Standalone (no Docker needed — uses local Postgres/Redis or SQLite + built-in scheduler):
+  SKIP_DOCKER_INFRA=true ./scripts/dev.sh
 
-### Option C — Terminal Dev Mode (Linux / macOS)
+  # Or with Docker for PostgreSQL + Redis:
+  ./scripts/dev.sh
+  ```
+  Open **http://localhost:5173** (API health: `http://127.0.0.1:8000/api/v1/health/`).
+
+---
+
+### Linux
+
+**Prerequisites:** Python 3.12+ (including `python3-venv`), Node.js 20+ (`npm`), and Git.
+
+```bash
+# Example on Debian / Ubuntu:
+sudo apt-get update && sudo apt-get install -y git python3 python3-venv nodejs npm
+```
+
+Clone the repository:
+
+```bash
+git clone https://github.com/hosamsemry/koda.git
+cd koda
+```
+
+- **One-click desktop window:**
+  ```bash
+  chmod +x Koda.sh
+  ./Koda.sh
+  ```
+  *(Optional: run `./scripts/install-desktop.sh` once to add **Koda** with its icon to your Linux Applications menu and Dock.)*
+- **Terminal dev mode:**
+  ```bash
+  cp .env.example .env
+  chmod +x scripts/dev.sh
+
+  # With Docker for PostgreSQL + Redis (auto-falls back to SQLite if Docker isn't running):
+  ./scripts/dev.sh
+
+  # Or skip Docker completely:
+  SKIP_DOCKER_INFRA=true ./scripts/dev.sh
+  ```
+  Open **http://localhost:5173** (API health: `http://127.0.0.1:8000/api/v1/health/`).
+
+---
+
+### Docker Compose *(Windows / macOS / Linux)*
+
+**Prerequisites:** Docker & Docker Compose.
 
 ```bash
 cp .env.example .env
-chmod +x scripts/dev.sh
-./scripts/dev.sh
-
-# Or skip Docker completely (uses existing Postgres/Redis or standalone SQLite + in-process scheduler):
-SKIP_DOCKER_INFRA=true ./scripts/dev.sh
-```
-
-Open **http://localhost:5173** (API health check: `http://127.0.0.1:8000/api/v1/health/`).
-
-### Option D — Terminal Dev Mode (Windows)
-
-Runs Django, Celery (`--pool=threads`), Celery Beat, and Vite directly on Windows so requests to `localhost` and LAN IPs need zero container network translation.
-
-```powershell
-cp .env.example .env
-
-# With Docker Desktop for PostgreSQL + Redis:
-.\scripts\dev.ps1
-
-# Or 100% native (PostgreSQL/Redis installed locally, or standalone SQLite mode):
-.\scripts\dev.ps1 -SkipDockerInfra
-```
-
-> **Note:** Celery's default `prefork` pool is Unix-only; `scripts/dev.ps1` automatically configures `--pool=threads --concurrency=4`.
-
-### Option E — Full Docker Compose
-
-```bash
-cp .env.example .env
-# Generate a persistent Fernet encryption key and add it to .env as KODA_ENCRYPTION_KEY=...
-python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+# Generate a persistent Fernet encryption key (works on any OS with Python 3 — no extra packages needed)
+# and add it to .env as KODA_ENCRYPTION_KEY=<generated-key>:
+python3 -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"
+# (On Windows PowerShell without python3, use `python -c ...` or `docker run --rm python:3.12-slim python -c "..."`.)
 
 docker compose up --build
 ```
@@ -130,6 +202,13 @@ docker compose up --build
 - **Frontend UI:** `http://localhost:3000`
 - **Backend API:** `http://localhost:8000/api/v1/health/`
 - `extra_hosts: ["host.docker.internal:host-gateway"]` is preconfigured so requests from Docker can reach services running on your host (`http://host.docker.internal:<port>`).
+
+---
+
+### Where Data & Logs Are Stored
+
+- **Windows standalone (`Koda.exe`):** `%LOCALAPPDATA%\Koda\` (SQLite DB, auto-generated `.env` encryption keys, and logs).
+- **Source launchers (`Koda.bat` / `Koda.sh`):** Startup & service logs are written to `.koda/logs/`, and the SQLite fallback database is stored in `backend/db.sqlite3`.
 
 ---
 
