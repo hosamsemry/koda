@@ -79,9 +79,22 @@ class ExecuteRequestSerializer(serializers.Serializer):
     verify_ssl = serializers.BooleanField(required=False, default=True)
     save_history = serializers.BooleanField(required=False, default=True)
     assertions = InlineAssertionSerializer(many=True, required=False, default=list)
+    # Hosts the user confirmed for stored secrets (see services/secret_hosts.py).
+    allow_secret_hosts = serializers.ListField(
+        child=serializers.CharField(max_length=300),
+        required=False,
+        default=list,
+        max_length=20,
+    )
 
 
 class OAuth2TokenRequestSerializer(serializers.Serializer):
+    allow_secret_hosts = serializers.ListField(
+        child=serializers.CharField(max_length=300),
+        required=False,
+        default=list,
+        max_length=20,
+    )
     token_url = serializers.CharField(max_length=2048)
     client_id = serializers.CharField(max_length=512)
     client_secret = serializers.CharField(max_length=2048, allow_blank=True, default="")

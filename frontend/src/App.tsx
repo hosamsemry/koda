@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useEffect } from "react";
 
+import { SecretHostConfirmDialog } from "./components/common/SecretHostConfirmDialog";
 import { AppShell } from "./components/layout/AppShell";
 import { useAppStore } from "./store/useAppStore";
 
@@ -30,6 +31,7 @@ export function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <AppShell />
+      <SecretHostConfirmDialog />
     </QueryClientProvider>
   );
 }

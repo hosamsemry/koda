@@ -51,6 +51,11 @@ def _sqlite_config(base_dir: Path, path_override: str | None = None) -> dict[str
         "NAME": str(db_path),
         "OPTIONS": {
             "timeout": 20,
+            # Take the write lock when a transaction begins. With the default (DEFERRED)
+            # a transaction that reads first and writes later fails immediately with
+            # "database is locked" if another writer got in between; the busy timeout
+            # does not apply to that upgrade.
+            "transaction_mode": "IMMEDIATE",
         },
     }
 

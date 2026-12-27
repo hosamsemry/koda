@@ -21,6 +21,8 @@ class Collection(TimeStampedModel):
         default=AuthType.NONE,
     )
     default_auth_config_encrypted = models.TextField(blank=True, default="")
+    # Hosts (host[:port]) the stored default credentials may be sent to.
+    default_auth_allowed_hosts = models.JSONField(default=list, blank=True)
     position = models.PositiveIntegerField(default=0, db_index=True)
 
     class Meta:
@@ -89,6 +91,8 @@ class ApiRequest(TimeStampedModel):
     body_raw_content_type = models.CharField(max_length=120, blank=True, default="text/plain")
     auth_type = models.CharField(max_length=20, choices=AuthType.choices, default=AuthType.NONE)
     auth_config_encrypted = models.TextField(blank=True, default="")
+    # Hosts (host[:port]) the stored credentials may be sent to.
+    auth_allowed_hosts = models.JSONField(default=list, blank=True)
     timeout_ms = models.PositiveIntegerField(null=True, blank=True)
     follow_redirects = models.BooleanField(default=True)
     verify_ssl = models.BooleanField(default=True)

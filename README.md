@@ -255,7 +255,11 @@ All configuration is driven through environment variables (see [.env.example](.e
 | `DJANGO_SECRET_KEY` | dev key | Strong random 50+ char secret |
 | `KODA_ENCRYPTION_KEY` | ephemeral dev key | Required Fernet key (comma-separated `new_key,old_key` supported for zero-downtime rotation; legacy `GETMAN_ENCRYPTION_KEY` also accepted) |
 | `BLOCK_PRIVATE_IPS` | `false` | `true` on hosted/shared servers to block SSRF to loopback, RFC1918, and cloud metadata IPs |
-| `DEFAULT_REQUEST_TIMEOUT_MS` | `30000` | `10000`–`30000` |
+| `CORS_ALLOWED_ORIGINS` | Vite/nginx dev origins | Exact origin(s) of your frontend; API calls from any other browser origin are rejected with 403 |
+| `KODA_API_TOKEN` | unset (the desktop app generates one per launch) | Optional shared token required in `X-Koda-Token` on every API call |
+| `DEFAULT_REQUEST_TIMEOUT_MS` | `30000` | `10000`–`30000` (a total deadline for the whole exchange, not per read) |
+| `MAX_CONCURRENT_EXECUTIONS` | `6` | Outgoing interactive sends allowed in flight at once |
+| `REGEX_TIMEOUT_MS` | `1000` | Time limit for one regex assertion/extractor |
 | `MAX_RESPONSE_SIZE_BYTES` | `10485760` (10 MB) | Tune to memory budget |
 
 ---

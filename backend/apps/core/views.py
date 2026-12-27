@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import logging
 import mimetypes
 from pathlib import Path
@@ -46,7 +47,27 @@ def serve_spa_asset(request: HttpRequest, asset_path: str = "") -> HttpResponse:
     index_file = dist_root / "index.html"
     if not index_file.is_file():
         raise Http404("Frontend index.html not found.")
-    return FileResponse(index_file.open("rb"), content_type="text/html; charset=utf-8")
+    return _render_index(index_file)
+
+
+def _render_index(index_file: Path) -> HttpResponse:
+    """Serve index.html, handing the API session token to the bundled UI when one is set.
+
+    Other origins cannot read this response (no CORS headers are sent for it), so the
+    token reaches only pages loaded from this server.
+    """
+    document = index_file.read_text(encoding="utf-8")
+    token = getattr(settings, "KODA_API_TOKEN", "")
+    if token:
+        meta = f'<meta name="koda-api-token" content="{html.escape(token, quote=True)}" />'
+        if "<head>" in document:
+            document = document.replace("<head>", f"<head>\n    {meta}", 1)
+        else:
+            document = meta + document
+    response = HttpResponse(document, content_type="text/html; charset=utf-8")
+    response["Cache-Control"] = "no-store"
+    response["Cross-Origin-Resource-Policy"] = "same-origin"
+    return response
 
 
 class HealthCheckView(APIView):

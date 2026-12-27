@@ -22,7 +22,8 @@ import { useCreateRequestExample } from "../../hooks/useDocs";
 import { useEnvironments, useScopedVariables } from "../../hooks/useEnvironments";
 import { HISTORY_KEY } from "../../hooks/useExecution";
 import { useSyncRequestRules } from "../../hooks/useTesting";
-import { apiClient, extractApiError } from "../../lib/api";
+import { extractApiError } from "../../lib/api";
+import { postWithSecretHostConfirmation } from "../../lib/secretHosts";
 import {
   methodBadgeClass,
   methodTextClass,
@@ -230,7 +231,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
 
     setPendingTabIds((prev) => ({ ...prev, [targetTabId]: true }));
     try {
-      const { data: response } = await apiClient.post(
+      const { data: response } = await postWithSecretHostConfirmation<ExecutionResponse>(
         "/execution/send/",
         {
           workspace_id: workspaceId,

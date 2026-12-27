@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 import traceback
+import urllib.error
 import urllib.request
 import webbrowser
 from pathlib import Path
@@ -209,7 +210,10 @@ def _configure_environment(data_dir: Path, frontend_dist: Path, smoke_test: bool
         data_dir / "fernet.key", lambda: Fernet.generate_key().decode("ascii")
     )
 
-    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings.dev")
+    # Forced, not defaulted: the desktop app must never come up with development
+    # settings or without an API token, whatever a stray .env says.
+    os.environ["DJANGO_SETTINGS_MODULE"] = "config.settings.desktop"
+    os.environ["KODA_API_TOKEN"] = secrets.token_urlsafe(32)
     os.environ.setdefault("DJANGO_DEBUG", "false")
     os.environ.setdefault("DJANGO_SECRET_KEY", secret_key)
     os.environ.setdefault("KODA_ENCRYPTION_KEY", fernet_key)
@@ -241,7 +245,9 @@ def _start_django_waitress(port: int) -> threading.Thread:
         kwargs={
             "host": "127.0.0.1",
             "port": port,
-            "threads": 8,
+            # Outgoing executions are capped below this (MAX_CONCURRENT_EXECUTIONS), so
+            # slow targets cannot starve the UI of threads.
+            "threads": 16,
             "_quiet": True,
         },
         name="koda-waitress",
@@ -277,6 +283,34 @@ def _run_smoke_test(port: int) -> int:
 
     with urllib.request.urlopen(f"{base_url}/favicon.svg", timeout=5.0) as resp:
         assert resp.status == 200, f"favicon status {resp.status}"
+
+    # The API must refuse callers without the per-launch token and accept the bundled UI.
+    from django.conf import settings as django_settings
+
+    token = django_settings.KODA_API_TOKEN
+    assert token, "desktop settings did not configure an API token"
+    assert f'content="{token}"' in html, "index.html did not receive the API token"
+    api_url = f"{base_url}/api/v1/workspaces/"
+    try:
+        urllib.request.urlopen(api_url, timeout=5.0)
+        raise AssertionError("API answered without a token")
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 401, f"expected 401 without token, got {exc.code}"
+    with urllib.request.urlopen(
+        urllib.request.Request(api_url, headers={"X-Koda-Token": token}), timeout=5.0
+    ) as resp:
+        assert resp.status == 200, f"workspaces status with token {resp.status}"
+    forged = urllib.request.Request(
+        api_url,
+        data=b"name=x",
+        headers={"X-Koda-Token": token, "Origin": "http://localhost:9113"},
+        method="POST",
+    )
+    try:
+        urllib.request.urlopen(forged, timeout=5.0)
+        raise AssertionError("API accepted a cross-origin write")
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 403, f"expected 403 for foreign origin, got {exc.code}"
 
     logging.info("SMOKE TEST PASSED on %s: %s", base_url, data["runtime"])
     _safe_print(f"SMOKE TEST PASSED on {base_url}: {data['runtime']}")

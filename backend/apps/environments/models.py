@@ -66,6 +66,8 @@ class Variable(TimeStampedModel):
     value_plain = models.TextField(blank=True, default="")
     value_encrypted = models.TextField(blank=True, default="")
     is_secret = models.BooleanField(default=False)
+    # Hosts (host[:port]) a secret value may be sent to. Unused for plain variables.
+    allowed_hosts = models.JSONField(default=list, blank=True)
     enabled = models.BooleanField(default=True)
 
     class Meta:

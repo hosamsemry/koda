@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass
 from typing import Any
 
+from apps.core.services.safe_regex import (
+    MAX_PATTERN_LENGTH,
+    RegexError,
+    RegexTimeoutError,
+    safe_search,
+)
 from apps.testing.models import AssertionOperator, AssertionTarget
 from apps.testing.services.json_path import resolve_json_path
 
@@ -245,12 +250,14 @@ class AssertionEvaluatorService:
             return ok, "Matched." if ok else f"Expected value not to contain '{expected}'."
 
         if operator == AssertionOperator.REGEX:
-            if len(expected) > 500:
+            if len(expected) > MAX_PATTERN_LENGTH:
                 return False, "Regex pattern exceeds maximum allowed length (500 chars)."
             try:
-                ok = re.search(expected, str(actual)[:262_144]) is not None
-            except re.error as exc:
+                ok = safe_search(expected, str(actual)) is not None
+            except RegexError as exc:
                 return False, f"Invalid regex pattern: {exc}"
+            except RegexTimeoutError as exc:
+                return False, str(exc)
             return ok, "Matched." if ok else f"Value did not match regex '{expected}'."
 
         if operator == AssertionOperator.TYPE_IS:

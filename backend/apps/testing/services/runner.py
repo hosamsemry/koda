@@ -360,6 +360,7 @@ class TestSuiteRunnerService:
                     body_raw_content_type=req_obj.body_raw_content_type,
                     auth_type=req_obj.auth_type,
                     auth_config=auth_config,
+                    auth_from_store=True,
                     timeout_ms=req_obj.timeout_ms,
                     follow_redirects=req_obj.follow_redirects,
                     verify_ssl=req_obj.verify_ssl,
