@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { apiClient } from "../lib/api";
+import { postWithSecretHostConfirmation } from "../lib/secretHosts";
 import type {
   AuthConfig,
   AuthType,
@@ -47,9 +48,11 @@ export function useExecuteRequest() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async (payload: ExecuteRequestPayload) => {
-      const { data } = await apiClient.post<ExecutionResponse>("/execution/send/", payload, {
-        timeout: 130_000,
-      });
+      const { data } = await postWithSecretHostConfirmation<ExecutionResponse>(
+        "/execution/send/",
+        { ...payload },
+        { timeout: 130_000 }
+      );
       return data;
     },
     onSuccess: () => {
@@ -73,12 +76,12 @@ export interface OAuth2TokenPayload {
 export function useFetchOAuth2Token() {
   return useMutation({
     mutationFn: async (payload: OAuth2TokenPayload) => {
-      const { data } = await apiClient.post<{
+      const { data } = await postWithSecretHostConfirmation<{
         access_token: string;
         token_type: string;
         expires_in?: number;
         scope?: string;
-      }>("/execution/oauth2/token/", payload);
+      }>("/execution/oauth2/token/", { ...payload });
       return data;
     },
   });

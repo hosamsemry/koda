@@ -2,10 +2,23 @@ import axios from "axios";
 
 const baseURL = import.meta.env.VITE_API_BASE_URL || "/api/v1";
 
+export const API_TOKEN_HEADER = "X-Koda-Token";
+
+/**
+ * The desktop app requires a per-launch token on every API call. The server writes it
+ * into the index.html it serves, which only pages from that origin can read.
+ */
+export function readApiToken(doc: Document | undefined = globalThis.document): string {
+  return doc?.querySelector('meta[name="koda-api-token"]')?.getAttribute("content")?.trim() ?? "";
+}
+
+const apiToken = readApiToken();
+
 export const apiClient = axios.create({
   baseURL,
   headers: {
     "Content-Type": "application/json",
+    ...(apiToken ? { [API_TOKEN_HEADER]: apiToken } : {}),
   },
   timeout: 15000,
 });

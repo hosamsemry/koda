@@ -137,6 +137,7 @@ class TestFullAuditRegressions:
                 body_type=BodyType.JSON,
                 body_raw='[{"password": "array_pw_789", "note": "{{MY_SECRET}}"}]',
                 save_history=True,
+                approved_secret_hosts=["api.example.test"],
             ),
             transport=transport,
         )
@@ -207,6 +208,7 @@ class TestFullAuditRegressions:
                 url="https://api.example.test/items",
                 auth_type=AuthType.NONE,
                 save_history=False,
+                approved_secret_hosts=["api.example.test"],
             ),
             transport=httpx.MockTransport(handler),
         )

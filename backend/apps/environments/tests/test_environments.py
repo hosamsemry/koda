@@ -145,6 +145,7 @@ class TestEnvironmentsAndVariableResolution:
                 body_raw='{"note": "using {{secret_tok}}"}',
                 auth_type=AuthType.BEARER,
                 auth_config={"token": MASKED_PLACEHOLDER, "prefix": "Bearer"},
+                approved_secret_hosts=["global.test"],
             ),
             transport=httpx.MockTransport(handler),
         )

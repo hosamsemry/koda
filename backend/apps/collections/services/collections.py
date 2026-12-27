@@ -11,9 +11,11 @@ from rest_framework import status
 from apps.collections.models import ApiRequest, Collection, Folder
 from apps.collections.services.auth_crypto import (
     mask_auth_config,
-    merge_and_encrypt_auth_config,
+    merge_auth_config,
+    rebound_allowed_hosts,
 )
 from apps.core.exceptions import DomainError
+from apps.execution.services.secret_hosts import literal_host_key
 from apps.workspaces.models import Workspace
 
 
@@ -112,7 +114,7 @@ class CollectionService:
         max_pos = Collection.objects.filter(workspace=workspace).aggregate(m=Max("position"))["m"]
         next_pos = 0 if max_pos is None else max_pos + 1
         auth_config = validated_data.pop("default_auth_config", None)
-        encrypted_auth = merge_and_encrypt_auth_config(auth_config)
+        encrypted_auth = merge_auth_config(auth_config).encrypted
         return Collection.objects.create(
             workspace=workspace,
             name=validated_data["name"].strip(),
@@ -132,9 +134,13 @@ class CollectionService:
         if "default_auth_type" in validated_data:
             collection.default_auth_type = validated_data["default_auth_type"]
         if "default_auth_config" in validated_data:
-            collection.default_auth_config_encrypted = merge_and_encrypt_auth_config(
+            merge = merge_auth_config(
                 validated_data["default_auth_config"],
                 collection.default_auth_config_encrypted,
+            )
+            collection.default_auth_config_encrypted = merge.encrypted
+            collection.default_auth_allowed_hosts = rebound_allowed_hosts(
+                merge, collection.default_auth_allowed_hosts
             )
         if "position" in validated_data:
             collection.position = validated_data["position"]
@@ -211,7 +217,11 @@ class CollectionService:
         )["m"]
         next_pos = 0 if max_pos is None else max_pos + 1
         auth_config = validated_data.pop("auth_config", None)
-        encrypted_auth = merge_and_encrypt_auth_config(auth_config)
+        merge = merge_auth_config(auth_config)
+        encrypted_auth = merge.encrypted
+        allowed_hosts = rebound_allowed_hosts(
+            merge, [], literal_host_key(validated_data.get("url", ""))
+        )
 
         return ApiRequest.objects.create(
             collection=collection,
@@ -228,6 +238,7 @@ class CollectionService:
             body_raw_content_type=validated_data.get("body_raw_content_type", "text/plain"),
             auth_type=validated_data.get("auth_type", "none"),
             auth_config_encrypted=encrypted_auth,
+            auth_allowed_hosts=allowed_hosts,
             timeout_ms=validated_data.get("timeout_ms"),
             follow_redirects=validated_data.get("follow_redirects", True),
             verify_ssl=validated_data.get("verify_ssl", True),
@@ -280,9 +291,13 @@ class CollectionService:
                 setattr(req_obj, field_name, validated_data[field_name])
 
         if "auth_config" in validated_data:
-            req_obj.auth_config_encrypted = merge_and_encrypt_auth_config(
+            merge = merge_auth_config(
                 validated_data["auth_config"],
                 req_obj.auth_config_encrypted,
+            )
+            req_obj.auth_config_encrypted = merge.encrypted
+            req_obj.auth_allowed_hosts = rebound_allowed_hosts(
+                merge, req_obj.auth_allowed_hosts, literal_host_key(req_obj.url)
             )
 
         req_obj.save()
@@ -306,6 +321,7 @@ class CollectionService:
             body_raw_content_type=req_obj.body_raw_content_type,
             auth_type=req_obj.auth_type,
             auth_config_encrypted=req_obj.auth_config_encrypted,
+            auth_allowed_hosts=list(req_obj.auth_allowed_hosts or []),
             timeout_ms=req_obj.timeout_ms,
             follow_redirects=req_obj.follow_redirects,
             verify_ssl=req_obj.verify_ssl,

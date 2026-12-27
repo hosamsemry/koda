@@ -18,6 +18,10 @@ class VariableContext:
     secret_values: list[str] = field(default_factory=list)
     unresolved: set[str] = field(default_factory=set)
     resolved_count: int = 0
+    # Stored secret variables by key (the winning scope), and the subset that has
+    # actually been substituted into some text through this context.
+    secret_sources: dict[str, Variable] = field(default_factory=dict)
+    used_secret_variables: dict[str, Variable] = field(default_factory=dict)
 
 
 class VariableResolverService:
@@ -52,8 +56,13 @@ class VariableResolverService:
                 ctx.values[var.key] = val
                 if var.is_secret:
                     secret_keys.add(var.key)
+                    if val:
+                        ctx.secret_sources[var.key] = var
+                    else:
+                        ctx.secret_sources.pop(var.key, None)
                 else:
                     secret_keys.discard(var.key)
+                    ctx.secret_sources.pop(var.key, None)
 
         apply_vars(
             Variable.objects.filter(
@@ -86,6 +95,8 @@ class VariableResolverService:
         if runtime_overrides:
             for key, (val, is_secret) in runtime_overrides.items():
                 ctx.values[key] = val
+                # Runtime values come from this run's own responses, not from storage.
+                ctx.secret_sources.pop(key, None)
                 if is_secret:
                     secret_keys.add(key)
                 else:
@@ -104,6 +115,9 @@ class VariableResolverService:
             key = match.group(1)
             if key in ctx.values:
                 ctx.resolved_count += 1
+                source = ctx.secret_sources.get(key)
+                if source is not None:
+                    ctx.used_secret_variables[key] = source
                 return ctx.values[key]
             ctx.unresolved.add(key)
             return match.group(0)

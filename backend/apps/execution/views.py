@@ -1,5 +1,9 @@
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict
 
+from django.conf import settings
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.request import Request
@@ -7,6 +11,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
+from apps.core.exceptions import DomainError
 from apps.execution.serializers import (
     ClearHistorySerializer,
     ExecuteRequestSerializer,
@@ -21,6 +26,40 @@ from apps.execution.services.executor import (
     RequestExecutionService,
 )
 from apps.execution.services.history import HistoryService
+from apps.execution.services.secret_hosts import (
+    KIND_REQUEST_AUTH,
+    KIND_VARIABLE,
+    GuardedSecret,
+    SecretHostPolicy,
+)
+
+_execution_slots: threading.BoundedSemaphore | None = None
+_execution_slots_lock = threading.Lock()
+
+
+@contextmanager
+def execution_slot() -> Iterator[None]:
+    """Bound the number of outgoing requests in flight from the interactive endpoints.
+
+    Each one occupies a server thread until its target answers or the deadline passes.
+    Without a bound, a handful of slow targets leaves no thread for the rest of the UI.
+    """
+    global _execution_slots
+    with _execution_slots_lock:
+        if _execution_slots is None:
+            limit = max(1, int(getattr(settings, "KODA_MAX_CONCURRENT_EXECUTIONS", 6)))
+            _execution_slots = threading.BoundedSemaphore(limit)
+        slots = _execution_slots
+    if not slots.acquire(timeout=2.0):
+        raise DomainError(
+            "Too many requests are already in flight. Wait for one to finish and retry.",
+            code="too_many_concurrent_executions",
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        )
+    try:
+        yield
+    finally:
+        slots.release()
 
 
 class ExecuteRequestView(APIView):
@@ -53,8 +92,10 @@ class ExecuteRequestView(APIView):
             follow_redirects=data.get("follow_redirects", True),
             verify_ssl=data.get("verify_ssl", True),
             save_history=data.get("save_history", True),
+            approved_secret_hosts=list(data.get("allow_secret_hosts") or []),
         )
-        result = RequestExecutionService.execute(exec_req)
+        with execution_slot():
+            result = RequestExecutionService.execute(exec_req)
         raw_assertions = data.get("assertions") or []
         if raw_assertions:
             from apps.testing.services.assertions import (
@@ -82,7 +123,7 @@ class OAuth2TokenView(APIView):
     throttle_scope = "request_execution"
 
     def post(self, request: Request) -> Response:
-        from apps.collections.services.auth_crypto import resolve_execution_auth_config
+        from apps.collections.services.auth_crypto import resolve_execution_auth_config_tracked
         from apps.environments.services.resolver import VariableResolverService
 
         serializer = OAuth2TokenRequestSerializer(data=request.data)
@@ -93,6 +134,17 @@ class OAuth2TokenView(APIView):
         workspace = d.get("workspace") or (api_req.collection.workspace if api_req else None)
         collection = d.get("collection") or (api_req.collection if api_req else None)
         environment = d.get("environment")
+        if workspace is not None:
+            for linked, label in (
+                (api_req.collection if api_req else None, "Saved request"),
+                (collection, "Collection"),
+                (environment, "Environment"),
+            ):
+                if linked is not None and linked.workspace_id != workspace.id:
+                    raise DomainError(
+                        f"{label} does not belong to this workspace.",
+                        code="cross_workspace_access",
+                    )
 
         raw_cfg = {
             "token_url": d["token_url"],
@@ -101,25 +153,43 @@ class OAuth2TokenView(APIView):
             "scope": d.get("scope", ""),
             "audience": d.get("audience", ""),
         }
-        decrypted_cfg = resolve_execution_auth_config(
+        decrypted_cfg, used_stored_secret = resolve_execution_auth_config_tracked(
             raw_cfg,
             api_req.auth_config_encrypted if api_req else "",
         )
+        guarded: list[GuardedSecret] = []
+        if used_stored_secret and api_req is not None:
+            guarded.append(
+                GuardedSecret(
+                    kind=KIND_REQUEST_AUTH,
+                    name=api_req.name,
+                    obj=api_req,
+                    field="auth_allowed_hosts",
+                )
+            )
         if workspace is not None:
             var_ctx = VariableResolverService.build_context(
-                workspace=workspace,
-                collection=collection,
-                environment=environment,
+                workspace_id=str(workspace.id),
+                collection_id=str(collection.id) if collection else None,
+                environment_id=str(environment.id) if environment else None,
             )
             decrypted_cfg = VariableResolverService.resolve_dict(decrypted_cfg, var_ctx)
+            guarded.extend(
+                GuardedSecret(kind=KIND_VARIABLE, name=key, obj=var, field="allowed_hosts")
+                for key, var in var_ctx.used_secret_variables.items()
+            )
 
-        token_data = AuthInjectorService.fetch_oauth2_client_credentials(
-            token_url=str(decrypted_cfg.get("token_url") or ""),
-            client_id=str(decrypted_cfg.get("client_id") or ""),
-            client_secret=str(decrypted_cfg.get("client_secret") or ""),
-            scope=str(decrypted_cfg.get("scope") or ""),
-            audience=str(decrypted_cfg.get("audience") or ""),
-        )
+        token_url = str(decrypted_cfg.get("token_url") or "")
+        SecretHostPolicy.enforce(guarded, token_url, d.get("allow_secret_hosts") or [])
+
+        with execution_slot():
+            token_data = AuthInjectorService.fetch_oauth2_client_credentials(
+                token_url=token_url,
+                client_id=str(decrypted_cfg.get("client_id") or ""),
+                client_secret=str(decrypted_cfg.get("client_secret") or ""),
+                scope=str(decrypted_cfg.get("scope") or ""),
+                audience=str(decrypted_cfg.get("audience") or ""),
+            )
         return Response(token_data, status=status.HTTP_200_OK)
 
 

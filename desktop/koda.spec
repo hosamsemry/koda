@@ -35,6 +35,8 @@ hiddenimports = [
     "dotenv",
     "sqlite3",
     "_sqlite3",
+    "regex",
+    "regex._regex",
 ]
 
 for pkg in (

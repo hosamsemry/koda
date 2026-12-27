@@ -16,7 +16,8 @@ from rest_framework import status
 from apps.collections.models import ApiRequest, Collection
 from apps.collections.services.auth_crypto import (
     decrypt_auth_config,
-    resolve_execution_auth_config,
+    has_literal_secret,
+    resolve_execution_auth_config_tracked,
 )
 from apps.core.exceptions import DomainError
 from apps.core.services.crypto import (
@@ -31,7 +32,16 @@ from apps.environments.models import Environment
 from apps.environments.services.resolver import VariableResolverService
 from apps.execution.models import AuthType, BodyType, HttpMethod, RequestHistory
 from apps.execution.services.auth import AuthInjectorService
-from apps.execution.services.url_guard import UrlSafetyService
+from apps.execution.services.net import Deadline, build_guarded_transport
+from apps.execution.services.secret_hosts import (
+    KIND_COLLECTION_AUTH,
+    KIND_REQUEST_AUTH,
+    KIND_VARIABLE,
+    GuardedSecret,
+    SecretHostPolicy,
+    host_key,
+)
+from apps.execution.services.url_guard import UrlSafetyService, private_ip_guard_enabled
 from apps.workspaces.models import Workspace
 
 logger = logging.getLogger(__name__)
@@ -68,6 +78,11 @@ class ExecutionRequest:
     collection: Collection | None = None
     environment: Environment | None = None
     runtime_variables: dict[str, tuple[str, bool]] | None = None
+    # True when auth_config was read from the saved request by the server (suite runs,
+    # monitors) rather than supplied by the caller.
+    auth_from_store: bool = False
+    # Hosts the caller explicitly confirmed for stored secrets in this request.
+    approved_secret_hosts: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -171,6 +186,7 @@ class RequestExecutionService:
         # Decrypt stored masked auth placeholders for saved requests, inheriting collection
         # default auth when the request has auth_type == NONE and the collection defines one.
         effective_auth_type = req.auth_type
+        guarded_secrets: list[GuardedSecret] = []
         if (
             effective_auth_type == AuthType.NONE
             and effective_collection is not None
@@ -180,11 +196,31 @@ class RequestExecutionService:
             merged_auth_config = decrypt_auth_config(
                 effective_collection.default_auth_config_encrypted
             )
+            if has_literal_secret(merged_auth_config):
+                guarded_secrets.append(
+                    GuardedSecret(
+                        kind=KIND_COLLECTION_AUTH,
+                        name=effective_collection.name,
+                        obj=effective_collection,
+                        field="default_auth_allowed_hosts",
+                    )
+                )
         else:
-            merged_auth_config = resolve_execution_auth_config(
+            merged_auth_config, used_stored_auth = resolve_execution_auth_config_tracked(
                 req.auth_config,
                 req.api_request.auth_config_encrypted if req.api_request else "",
             )
+            if req.auth_from_store and req.api_request is not None:
+                used_stored_auth = has_literal_secret(merged_auth_config)
+            if used_stored_auth and req.api_request is not None:
+                guarded_secrets.append(
+                    GuardedSecret(
+                        kind=KIND_REQUEST_AUTH,
+                        name=req.api_request.name,
+                        obj=req.api_request,
+                        field="auth_allowed_hosts",
+                    )
+                )
         resolved_auth_config = VariableResolverService.resolve_dict(merged_auth_config, var_ctx)
 
         # Apply auth injection
@@ -218,6 +254,15 @@ class RequestExecutionService:
             headers=outgoing_headers,
         )
 
+        # Stored secrets (saved credentials, secret variables) only go to hosts that were
+        # approved for them. Everything that can carry a variable is resolved by now.
+        guarded_secrets.extend(
+            GuardedSecret(kind=KIND_VARIABLE, name=key, obj=var, field="allowed_hosts")
+            for key, var in var_ctx.used_secret_variables.items()
+        )
+        SecretHostPolicy.enforce(guarded_secrets, final_request_url, req.approved_secret_hosts)
+        first_host = host_key(final_request_url)
+
         # Resolve timeout bounds
         default_timeout_ms = getattr(settings, "GETMAN_DEFAULT_REQUEST_TIMEOUT_MS", 30_000)
         max_timeout_ms = getattr(settings, "GETMAN_MAX_REQUEST_TIMEOUT_MS", 120_000)
@@ -231,6 +276,25 @@ class RequestExecutionService:
             rewritten = UrlSafetyService.validate_and_prepare(str(httpx_req.url))
             if rewritten != str(httpx_req.url):
                 httpx_req.url = httpx.URL(rewritten)
+            # A redirect must not carry stored secrets on to a host nobody approved.
+            if (
+                guarded_secrets
+                and host_key(str(httpx_req.url)) != first_host
+                and _request_carries_secret(httpx_req, all_secrets)
+            ):
+                SecretHostPolicy.enforce(
+                    guarded_secrets, str(httpx_req.url), req.approved_secret_hosts
+                )
+
+        # One wall-clock budget for the whole exchange: connect, TLS, headers, body and
+        # any redirects. httpx's own timeout only bounds each individual socket read.
+        deadline = Deadline(effective_timeout_ms / 1000.0)
+        if transport is None:
+            transport = build_guarded_transport(
+                deadline,
+                verify_ssl=req.verify_ssl,
+                pin_public_ips=private_ip_guard_enabled(),
+            )
 
         started = time.perf_counter()
         status_code: int | None = None
@@ -275,6 +339,8 @@ class RequestExecutionService:
                     chunks: list[bytes] = []
                     total_bytes = 0
                     for chunk in resp.iter_bytes():
+                        if deadline.expired():
+                            raise httpx.ReadTimeout("Total request deadline exceeded.")
                         if not chunk:
                             continue
                         remaining = max_response_bytes - total_bytes
@@ -373,6 +439,19 @@ class RequestExecutionService:
             resolved_variables_count=var_ctx.resolved_count,
             unresolved_variables=sorted(var_ctx.unresolved),
         )
+
+
+def _request_carries_secret(httpx_req: httpx.Request, secrets: list[str]) -> bool:
+    """Whether an outgoing (redirected) request still contains any known secret value."""
+    values = [s for s in secrets if s]
+    if not values:
+        return False
+    haystacks = [str(httpx_req.url), *httpx_req.headers.values()]
+    try:
+        haystacks.append(httpx_req.content.decode("utf-8", errors="replace"))
+    except httpx.RequestNotRead:
+        return True  # streamed body we cannot inspect: assume it does
+    return any(secret in text for secret in values for text in haystacks)
 
 
 def _merge_query_params(url: str, extra_params: list[tuple[str, str]]) -> str:

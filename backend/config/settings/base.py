@@ -54,6 +54,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "corsheaders.middleware.CorsMiddleware",
+    "apps.core.middleware.ApiAccessGuardMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
@@ -143,10 +144,10 @@ REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [],
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.AllowAny"],
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
+    # JSON only. Form and multipart bodies are "simple" requests that a browser sends
+    # cross-origin without a CORS preflight; nothing in the API needs them.
     "DEFAULT_PARSER_CLASSES": [
         "rest_framework.parsers.JSONParser",
-        "rest_framework.parsers.MultiPartParser",
-        "rest_framework.parsers.FormParser",
     ],
     "DEFAULT_FILTER_BACKENDS": [
         "django_filters.rest_framework.DjangoFilterBackend",
@@ -161,6 +162,8 @@ REST_FRAMEWORK = {
     },
 }
 
+# Browser origins other than the API's own host that may call the API. Requests from any
+# other origin are rejected by ApiAccessGuardMiddleware, not merely left unreadable.
 CORS_ALLOWED_ORIGINS = env_list(
     "CORS_ALLOWED_ORIGINS",
     [
@@ -170,6 +173,20 @@ CORS_ALLOWED_ORIGINS = env_list(
         "http://127.0.0.1:3000",
     ],
 )
+
+CORS_ALLOW_HEADERS = (
+    "accept",
+    "authorization",
+    "content-type",
+    "user-agent",
+    "x-csrftoken",
+    "x-requested-with",
+    "x-koda-token",
+)
+
+# Optional shared secret required in the X-Koda-Token header on every API call. The
+# desktop launcher generates a fresh one per launch.
+KODA_API_TOKEN = os.getenv("KODA_API_TOKEN", "").strip()
 
 DATA_UPLOAD_MAX_MEMORY_SIZE = 15 * 1024 * 1024
 FILE_UPLOAD_MAX_MEMORY_SIZE = 15 * 1024 * 1024
@@ -196,6 +213,11 @@ KODA_DEFAULT_REQUEST_TIMEOUT_MS = int(os.getenv("DEFAULT_REQUEST_TIMEOUT_MS", "3
 GETMAN_DEFAULT_REQUEST_TIMEOUT_MS = KODA_DEFAULT_REQUEST_TIMEOUT_MS
 KODA_MAX_REQUEST_TIMEOUT_MS = int(os.getenv("MAX_REQUEST_TIMEOUT_MS", "120000"))
 GETMAN_MAX_REQUEST_TIMEOUT_MS = KODA_MAX_REQUEST_TIMEOUT_MS
+# Upper bound for one user-supplied regex (assertions, extractors).
+KODA_REGEX_TIMEOUT_MS = int(os.getenv("REGEX_TIMEOUT_MS", "1000"))
+# Outgoing requests allowed in flight at once from the interactive endpoints. Keeps
+# slow targets from occupying every server thread.
+KODA_MAX_CONCURRENT_EXECUTIONS = int(os.getenv("MAX_CONCURRENT_EXECUTIONS", "6"))
 KODA_MAX_RESPONSE_SIZE_BYTES = int(os.getenv("MAX_RESPONSE_SIZE_BYTES", str(10 * 1024 * 1024)))
 GETMAN_MAX_RESPONSE_SIZE_BYTES = KODA_MAX_RESPONSE_SIZE_BYTES
 

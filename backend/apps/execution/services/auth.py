@@ -11,7 +11,8 @@ from rest_framework import status
 
 from apps.core.exceptions import DomainError
 from apps.execution.models import AuthType
-from apps.execution.services.url_guard import UrlSafetyService
+from apps.execution.services.net import Deadline, build_guarded_transport
+from apps.execution.services.url_guard import UrlSafetyService, private_ip_guard_enabled
 
 
 @dataclass
@@ -102,6 +103,11 @@ class AuthInjectorService:
 
         timeout = httpx.Timeout(timeout_ms / 1000.0)
         max_token_bytes = 256 * 1024
+        deadline = Deadline(timeout_ms / 1000.0)
+        if transport is None:
+            transport = build_guarded_transport(
+                deadline, pin_public_ips=private_ip_guard_enabled()
+            )
         try:
             with httpx.Client(
                 timeout=timeout, transport=transport, follow_redirects=False
@@ -116,6 +122,8 @@ class AuthInjectorService:
                     chunks: list[bytes] = []
                     total = 0
                     for chunk in response.iter_bytes():
+                        if deadline.expired():
+                            raise httpx.ReadTimeout("Total request deadline exceeded.")
                         total += len(chunk)
                         if total > max_token_bytes:
                             raise DomainError(

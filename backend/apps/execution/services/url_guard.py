@@ -106,37 +106,60 @@ class UrlSafetyService:
 
     @staticmethod
     def _assert_public_host(hostname: str, port: int) -> None:
-        # Check literal IP addresses first without DNS
-        try:
-            if _is_blocked_ip(hostname):
-                raise UrlSafetyError(
-                    f"Target IP '{hostname}' is blocked by private-network SSRF policy.",
-                    code="ssrf_blocked",
-                )
-            return
-        except ValueError:
-            pass
+        resolve_public_addresses(hostname, port)
 
-        if hostname.lower() in {"localhost", "host.docker.internal"} or hostname.lower().endswith(
-            ".local"
-        ):
+
+def private_ip_guard_enabled() -> bool:
+    return bool(getattr(settings, "GETMAN_BLOCK_PRIVATE_IPS", False))
+
+
+def resolve_public_addresses(hostname: str, port: int) -> list[str]:
+    """Resolve a host and return its addresses, refusing if any of them is non-public.
+
+    Callers that go on to open a connection must dial one of the returned addresses
+    rather than resolving the name again, otherwise the answer can change in between.
+    """
+    # Literal IP addresses need no DNS.
+    try:
+        literal_blocked = _is_blocked_ip(hostname)
+    except ValueError:
+        literal_blocked = None
+    if literal_blocked is True:
+        raise UrlSafetyError(
+            f"Target IP '{hostname}' is blocked by private-network SSRF policy.",
+            code="ssrf_blocked",
+        )
+    if literal_blocked is False:
+        return [hostname]
+
+    lowered = hostname.lower()
+    if lowered in {"localhost", "host.docker.internal"} or lowered.endswith(".local"):
+        raise UrlSafetyError(
+            f"Target host '{hostname}' is blocked by private-network SSRF policy.",
+            code="ssrf_blocked",
+        )
+
+    try:
+        addr_infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    except (socket.gaierror, UnicodeError) as exc:
+        raise UrlSafetyError(
+            f"Could not resolve hostname '{hostname}'.",
+            code="dns_resolution_failed",
+        ) from exc
+
+    addresses: list[str] = []
+    for _, _, _, _, sockaddr in addr_infos:
+        resolved_ip = str(sockaddr[0])
+        if _is_blocked_ip(resolved_ip):
             raise UrlSafetyError(
-                f"Target host '{hostname}' is blocked by private-network SSRF policy.",
+                f"Target host '{hostname}' resolves to blocked private IP '{resolved_ip}'.",
                 code="ssrf_blocked",
             )
-
-        try:
-            addr_infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
-        except socket.gaierror as exc:
-            raise UrlSafetyError(
-                f"Could not resolve hostname '{hostname}'.",
-                code="dns_resolution_failed",
-            ) from exc
-
-        for _, _, _, _, sockaddr in addr_infos:
-            resolved_ip = sockaddr[0]
-            if _is_blocked_ip(resolved_ip):
-                raise UrlSafetyError(
-                    f"Target host '{hostname}' resolves to blocked private IP '{resolved_ip}'.",
-                    code="ssrf_blocked",
-                )
+        if resolved_ip not in addresses:
+            addresses.append(resolved_ip)
+    if not addresses:
+        raise UrlSafetyError(
+            f"Could not resolve hostname '{hostname}'.",
+            code="dns_resolution_failed",
+        )
+    return addresses

@@ -92,7 +92,8 @@ def test_serve_spa_asset_serves_files_and_blocks_traversal(settings, tmp_path: P
 
     res_index = serve_spa_asset(rf.get("/"), "")
     assert res_index.status_code == 200
-    assert b"<title>Koda</title>" in b"".join(res_index.streaming_content)
+    assert b"<title>Koda</title>" in res_index.content
+    assert res_index["Cache-Control"] == "no-store"
 
     res_js = serve_spa_asset(rf.get("/assets/app.js"), "assets/app.js")
     assert res_js.status_code == 200
@@ -101,7 +102,7 @@ def test_serve_spa_asset_serves_files_and_blocks_traversal(settings, tmp_path: P
     # SPA client-side route falls back to index.html
     res_spa = serve_spa_asset(rf.get("/workspaces/123"), "workspaces/123")
     assert res_spa.status_code == 200
-    assert b"<title>Koda</title>" in b"".join(res_spa.streaming_content)
+    assert b"<title>Koda</title>" in res_spa.content
 
     # Path traversal blocked
     with pytest.raises(Http404):

@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass
 from typing import Any
 
+from apps.core.services.safe_regex import (
+    MAX_PATTERN_LENGTH,
+    RegexError,
+    RegexTimeoutError,
+    safe_search,
+)
 from apps.testing.models import ExtractorSource
 from apps.testing.services.json_path import resolve_json_path
 
@@ -79,15 +84,18 @@ class VariableExtractorService:
                     )
                     continue
             elif spec.source == ExtractorSource.REGEX:
-                if len(spec.expression) > 500:
+                if len(spec.expression) > MAX_PATTERN_LENGTH:
                     warnings.append(
                         f"Extractor '{var_name}' skipped: regex exceeds 500 character limit."
                     )
                     continue
                 try:
-                    match = re.search(spec.expression, (response_body or "")[:262_144])
-                except re.error as exc:
+                    match = safe_search(spec.expression, response_body or "")
+                except RegexError as exc:
                     warnings.append(f"Extractor '{var_name}' has invalid regex: {exc}")
+                    continue
+                except RegexTimeoutError as exc:
+                    warnings.append(f"Extractor '{var_name}' skipped: {exc}")
                     continue
                 if match is not None:
                     found = True

@@ -263,10 +263,24 @@ erDiagram
 3. **Defense-in-Depth Secret Handling:**
    - Secret environment/collection/global variables and saved auth credentials (`password`, `token`, `api_key`, `client_secret`) are encrypted at rest with **Fernet / MultiFernet** (`KODA_ENCRYPTION_KEY` / legacy `GETMAN_ENCRYPTION_KEY`, comma-separated keys for seamless rotation).
    - API responses mask secrets as `••••••••`; history snapshots, request examples, Postman/OpenAPI/Markdown/HTML exports, and structured JSON logs automatically redact sensitive headers, query parameters, and body fields (`[REDACTED]`).
-4. **Configurable SSRF Protection (`BLOCK_PRIVATE_IPS`):**
+   - **Stored secrets only go to approved hosts.** Masking protects what is read back, not what the server sends. Each saved credential and secret variable keeps a list of hosts (`host[:port]`) it may be sent to (`apps/execution/services/secret_hosts.py`). A request that would send one anywhere else — in the URL, a header, the body, or after a redirect — is refused with `409 secret_host_confirmation_required`; the UI asks the user and repeats the request with `allow_secret_hosts`. Credentials saved with a literal URL are pre-approved for that host; changing the URL while keeping the stored secret does not widen the list. Suite runs and monitors cannot confirm, so they fail with a message until the request has been sent once from the builder. Secrets typed into the request itself are not gated.
+
+   ![What every request passes through after the security hardening](diagrams/security-hardening.png)
+
+4. **Local API Access Control (`apps/core/middleware.py`):**
+   - There is no login, so reaching the port is reaching the data. Every `/api/` request from a browser origin other than the API's own host or `CORS_ALLOWED_ORIGINS` is rejected with 403 (not merely left unreadable), and the API accepts JSON bodies only, so no state-changing request can be sent cross-origin without a preflight.
+   - The desktop app runs `config.settings.desktop`: no CORS at all, and a **per-launch token** (`X-Koda-Token`) required on every API call except the liveness probe. The launcher generates the token; the server writes it into the `index.html` it serves, which other origins cannot read. `KODA_API_TOKEN` enables the same check in any other deployment.
+   - `config.settings.dev` no longer allows all origins.
+5. **Bounded Execution:**
+   - One wall-clock deadline (`timeout_ms`) covers connect, TLS, headers, body, and redirects of an outgoing request; it is enforced inside the network layer (`apps/execution/services/net.py`) so a response trickled byte-by-byte cannot outlive it. Behind an HTTP(S) proxy the deadline is checked between body chunks instead.
+   - Interactive sends are capped at `MAX_CONCURRENT_EXECUTIONS` in flight (default 6) so slow targets cannot occupy every server thread.
+   - User-supplied regular expressions (assertions, extractors) run on the `regex` engine with a `REGEX_TIMEOUT_MS` limit (default 1000 ms) and without holding the GIL.
+   - SQLite transactions begin `IMMEDIATE`, so concurrent writers queue on the busy timeout instead of failing with "database is locked".
+6. **Configurable SSRF Protection (`BLOCK_PRIVATE_IPS`):**
    - Scheme allowlist (`http://`, `https://` only) is **always** enforced — `file://`, `ftp://`, `gopher://`, etc. are unconditionally rejected.
    - `BLOCK_PRIVATE_IPS=false` by default for local development (`localhost`, `127.0.0.1`, LAN IPs).
    - Setting `BLOCK_PRIVATE_IPS=true` resolves hostnames (including IPv4-mapped IPv6 unwrapping) and blocks loopback, RFC1918 private, link-local (`169.254.169.254`), and multicast targets before sending and on every redirect hop.
-5. **Windows + Linux Parity:**
+   - The connection is then opened to the address that was checked, not to the name, so a hostname cannot resolve public for the check and private for the connect. (Not applicable when an HTTP(S) proxy performs the resolution.)
+7. **Windows + Linux Parity:**
    - Native Windows development runs Celery with `--pool=threads` via `scripts/dev.ps1` (bypassing Celery's Unix-only `prefork` pool) while sharing the exact same PostgreSQL + Redis stack.
    - Full Docker Compose adds `extra_hosts: ["host.docker.internal:host-gateway"]` so containerized workers can still test services on the host machine.
