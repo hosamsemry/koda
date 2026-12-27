@@ -21,6 +21,7 @@ import {
 import { useCreateRequestExample } from "../../hooks/useDocs";
 import { useEnvironments, useScopedVariables } from "../../hooks/useEnvironments";
 import { HISTORY_KEY } from "../../hooks/useExecution";
+import { ANALYTICS_KEY } from "../../hooks/useMonitoring";
 import { useSyncRequestRules } from "../../hooks/useTesting";
 import { extractApiError } from "../../lib/api";
 import { postWithSecretHostConfirmation } from "../../lib/secretHosts";
@@ -278,7 +279,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
       );
       setTabResponse(targetTabId, response);
       queryClient.invalidateQueries({ queryKey: HISTORY_KEY });
-      queryClient.invalidateQueries({ queryKey: ["analytics"] });
+      queryClient.invalidateQueries({ queryKey: ANALYTICS_KEY });
     } catch (err) {
       setTabErrors((prev) => ({ ...prev, [targetTabId]: extractApiError(err) }));
     } finally {
@@ -377,7 +378,14 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
   }) {
     const targetTabId = activeTab.id;
     setSaveErrors((prev) => ({ ...prev, [targetTabId]: null }));
-    const saved = await createSavedRequest.mutateAsync(buildSavePayload(target));
+    const liveTab = useRequestStore.getState().tabs.find((t) => t.id === targetTabId);
+    const payload = buildSavePayload(target);
+    const saved = liveTab?.savedRequestId
+      ? await updateSavedRequest.mutateAsync({
+          id: liveTab.savedRequestId,
+          payload,
+        })
+      : await createSavedRequest.mutateAsync(payload);
     // Mark saved immediately so any rule-sync retry updates instead of duplicating the request
     markTabSaved(targetTabId, saved);
     if ((activeTab.assertions?.length ?? 0) > 0 || (activeTab.extractors?.length ?? 0) > 0) {
@@ -930,7 +938,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
         initialDescription={activeTab.description ?? ""}
         initialCollectionId={activeTab.collectionId}
         initialFolderId={activeTab.folderId}
-        isSubmitting={createSavedRequest.isPending}
+        isSubmitting={isSaving}
         onClose={() => setSaveModalOpen(false)}
         onSave={handleSaveNew}
       />

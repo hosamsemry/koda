@@ -62,11 +62,47 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
     pagination_class = None
 
     def get_queryset(self):
-        qs = TestSuite.objects.select_related("workspace", "environment").all()
+        from django.db.models import Prefetch
+
+        from apps.testing.models import TestSuiteStep
+
+        qs = (
+            TestSuite.objects.select_related("workspace", "environment")
+            .prefetch_related(
+                Prefetch(
+                    "steps",
+                    queryset=TestSuiteStep.objects.select_related("request")
+                    .prefetch_related("request__assertions", "request__extractors")
+                    .order_by("position", "created_at"),
+                    to_attr="prefetched_steps",
+                )
+            )
+            .all()
+        )
         workspace_id = self.request.query_params.get("workspace")
         if workspace_id:
             qs = qs.filter(workspace_id=workspace_id)
         return qs
+
+    def list(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        suites = list(self.get_queryset())
+        suite_ids = [s.id for s in suites]
+        latest_runs_map: dict[str, TestRun] = {}
+        if suite_ids:
+            for run in (
+                TestRun.objects.filter(test_suite_id__in=suite_ids)
+                .select_related("test_suite", "environment")
+                .order_by("-started_at", "-created_at")
+            ):
+                sid = str(run.test_suite_id)
+                if sid not in latest_runs_map:
+                    latest_runs_map[sid] = run
+        serializer = self.get_serializer(
+            suites,
+            many=True,
+            context={**self.get_serializer_context(), "latest_runs_map": latest_runs_map},
+        )
+        return Response(serializer.data)
 
     def create(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         serializer = self.get_serializer(data=request.data)
@@ -81,6 +117,8 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
         serializer = self.get_serializer(instance, data=request.data, partial=partial)
         serializer.is_valid(raise_exception=True)
         suite = TestSuiteService.update_suite(instance, serializer.validated_data)
+        if hasattr(suite, "prefetched_steps"):
+            delattr(suite, "prefetched_steps")
         return Response(self.get_serializer(suite).data)
 
     def destroy(self, request: Request, *args: Any, **kwargs: Any) -> Response:
@@ -127,11 +165,9 @@ class TestRunViewSet(
     """Read and inspect historical TestRun execution reports."""
 
     def get_queryset(self):
-        qs = (
-            TestRun.objects.select_related("test_suite", "environment")
-            .prefetch_related("step_results")
-            .all()
-        )
+        qs = TestRun.objects.select_related("test_suite", "environment").all()
+        if self.action == "retrieve":
+            qs = qs.prefetch_related("step_results")
         workspace_id = self.request.query_params.get("workspace")
         if workspace_id:
             qs = qs.filter(test_suite__workspace_id=workspace_id)

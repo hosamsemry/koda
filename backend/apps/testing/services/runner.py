@@ -192,14 +192,17 @@ class TestSuiteService:
     @staticmethod
     @transaction.atomic
     def delete_suite(suite: TestSuite) -> None:
-        periodic = suite.periodic_task
+        periodic_id = suite.periodic_task_id
         suite.delete()
-        if periodic is not None:
-            periodic.delete()
+        if periodic_id is not None:
+            PeriodicTask.objects.filter(pk=periodic_id).delete()
 
     @staticmethod
     def _sync_steps(suite: TestSuite, steps_data: list[dict[str, Any]]) -> None:
-        TestSuiteStep.objects.filter(test_suite=suite).delete()
+        existing_by_id = {
+            str(s.id): s for s in TestSuiteStep.objects.filter(test_suite=suite)
+        }
+        kept_ids: set[str] = set()
         for idx, item in enumerate(steps_data):
             req_obj: ApiRequest = item["request"]
             if req_obj.collection.workspace_id != suite.workspace_id:
@@ -207,13 +210,36 @@ class TestSuiteService:
                     f"Request '{req_obj.name}' does not belong to this workspace.",
                     code="cross_workspace_access",
                 )
-            TestSuiteStep.objects.create(
-                test_suite=suite,
-                request=req_obj,
-                position=idx,
-                enabled=bool(item.get("enabled", True)),
-                continue_on_failure=bool(item.get("continue_on_failure", False)),
-            )
+            step_id = str(item["id"]) if item.get("id") else None
+            existing = existing_by_id.get(step_id) if step_id else None
+            if existing is not None and str(existing.id) not in kept_ids:
+                existing.request = req_obj
+                existing.position = idx
+                existing.enabled = bool(item.get("enabled", True))
+                existing.continue_on_failure = bool(item.get("continue_on_failure", False))
+                existing.save(
+                    update_fields=[
+                        "request",
+                        "position",
+                        "enabled",
+                        "continue_on_failure",
+                        "updated_at",
+                    ]
+                )
+                kept_ids.add(str(existing.id))
+            else:
+                created = TestSuiteStep.objects.create(
+                    test_suite=suite,
+                    request=req_obj,
+                    position=idx,
+                    enabled=bool(item.get("enabled", True)),
+                    continue_on_failure=bool(item.get("continue_on_failure", False)),
+                )
+                kept_ids.add(str(created.id))
+
+        delete_ids = [sid for sid in existing_by_id if sid not in kept_ids]
+        if delete_ids:
+            TestSuiteStep.objects.filter(id__in=delete_ids).delete()
 
     @staticmethod
     def _sync_periodic_task(suite: TestSuite) -> None:
@@ -256,6 +282,34 @@ class TestSuiteService:
             suite.save(update_fields=["periodic_task", "updated_at"])
 
 
+def _collect_effective_auth_secrets(
+    req_obj: ApiRequest,
+    var_ctx: Any,
+) -> list[str]:
+    """Return all secret values injected by request or inherited collection default auth."""
+    from apps.execution.models import AuthType
+    from apps.execution.services.auth import AuthInjectorService
+
+    effective_auth_type = req_obj.auth_type
+    if (
+        effective_auth_type == AuthType.NONE
+        and req_obj.collection is not None
+        and req_obj.collection.default_auth_type != AuthType.NONE
+    ):
+        effective_auth_type = req_obj.collection.default_auth_type
+        raw_auth = decrypt_auth_config(req_obj.collection.default_auth_config_encrypted)
+    elif effective_auth_type != AuthType.NONE:
+        raw_auth = decrypt_auth_config(req_obj.auth_config_encrypted)
+    else:
+        return []
+
+    resolved_auth = VariableResolverService.resolve_dict(raw_auth, var_ctx)
+    try:
+        return list(AuthInjectorService.build_auth(effective_auth_type, resolved_auth).secrets)
+    except DomainError:
+        return []
+
+
 class TestSuiteRunnerService:
     """Executes a TestSuite sequentially with chained runtime variables and assertions."""
 
@@ -267,6 +321,8 @@ class TestSuiteRunnerService:
         trigger: str = TestRunTrigger.MANUAL,
         transport: httpx.BaseTransport | None = None,
     ) -> TestRun:
+        from apps.core.services.crypto import redact_secrets_in_text, scrub_urls_in_text
+
         effective_env = environment if environment is not None else suite.environment
         if effective_env is not None and effective_env.workspace_id != suite.workspace_id:
             raise DomainError(
@@ -319,6 +375,16 @@ class TestSuiteRunnerService:
                         position=idx,
                     )
                     continue
+
+                var_ctx = VariableResolverService.build_context(
+                    workspace_id=str(suite.workspace_id),
+                    collection_id=str(req_obj.collection_id),
+                    environment_id=str(effective_env.id) if effective_env else None,
+                    runtime_overrides=dict(runtime_vars),
+                )
+                step_secrets = list(var_ctx.secret_values) + _collect_effective_auth_secrets(
+                    req_obj, var_ctx
+                )
 
                 auth_config = decrypt_auth_config(req_obj.auth_config_encrypted)
                 exec_req = ExecutionRequest(
@@ -373,6 +439,9 @@ class TestSuiteRunnerService:
                 except DomainError as exc:
                     had_error = True
                     failed_count += 1
+                    safe_err = scrub_urls_in_text(
+                        redact_secrets_in_text(exc.message, step_secrets, case_insensitive=True)
+                    )
                     TestStepResult.objects.create(
                         test_run=test_run,
                         step=step,
@@ -380,7 +449,7 @@ class TestSuiteRunnerService:
                         method=req_obj.method,
                         resolved_url="",
                         status=StepResultStatus.ERROR,
-                        error_message=exc.message,
+                        error_message=safe_err,
                         position=idx,
                     )
                     if suite.stop_on_failure and not step.continue_on_failure:
@@ -389,12 +458,6 @@ class TestSuiteRunnerService:
 
                 total_duration_ms += exec_resp.response_time_ms
 
-                var_ctx = VariableResolverService.build_context(
-                    workspace_id=str(suite.workspace_id),
-                    collection_id=str(req_obj.collection_id),
-                    environment_id=str(effective_env.id) if effective_env else None,
-                    runtime_overrides=dict(runtime_vars),
-                )
                 assertion_specs = [
                     AssertionSpec(
                         target=a.target,
@@ -437,16 +500,23 @@ class TestSuiteRunnerService:
                     )
                     runtime_vars.update(outcome.runtime_variables)
                     extracted_names = outcome.extracted_names
+                    # Include newly extracted secret values before redacting (HIGH-05)
+                    for extracted_val, is_sec in outcome.runtime_variables.values():
+                        if is_sec and extracted_val:
+                            step_secrets.append(extracted_val)
 
-                from apps.core.services.crypto import redact_secrets_in_text
-
-                secrets = list(var_ctx.secret_values)
                 safe_assertion_results = [
                     {
                         **r,
-                        "expected": redact_secrets_in_text(str(r.get("expected", "")), secrets),
-                        "actual": redact_secrets_in_text(str(r.get("actual", "")), secrets),
-                        "message": redact_secrets_in_text(str(r.get("message", "")), secrets),
+                        "expected": scrub_urls_in_text(
+                            redact_secrets_in_text(str(r.get("expected", "")), step_secrets)
+                        ),
+                        "actual": scrub_urls_in_text(
+                            redact_secrets_in_text(str(r.get("actual", "")), step_secrets)
+                        ),
+                        "message": scrub_urls_in_text(
+                            redact_secrets_in_text(str(r.get("message", "")), step_secrets)
+                        ),
                     }
                     for r in assertion_results
                 ]
@@ -474,7 +544,11 @@ class TestSuiteRunnerService:
                     response_time_ms=exec_resp.response_time_ms,
                     assertion_results=safe_assertion_results,
                     extracted_var_names=extracted_names,
-                    error_message=redact_secrets_in_text(exec_resp.error_message, secrets),
+                    error_message=scrub_urls_in_text(
+                        redact_secrets_in_text(
+                            exec_resp.error_message, step_secrets, case_insensitive=True
+                        )
+                    ),
                     position=idx,
                 )
 

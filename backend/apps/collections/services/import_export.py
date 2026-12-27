@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 from urllib.parse import parse_qsl, urlparse
@@ -14,16 +15,36 @@ from apps.collections.services.auth_crypto import (
     decrypt_auth_config,
     merge_and_encrypt_auth_config,
 )
-from apps.collections.services.collections import CollectionService
+from apps.collections.services.collections import MAX_FOLDER_DEPTH, CollectionService
 from apps.core.exceptions import DomainError
+from apps.core.services.crypto import (
+    REDACTED_VALUE,
+    is_pure_template,
+    is_sensitive_key,
+    redact_url_query,
+    scrub_urls_in_text,
+)
 from apps.environments.models import Variable, VariableScope
 from apps.execution.models import AuthType, BodyType, HttpMethod
+from apps.testing.models import (
+    Assertion,
+    AssertionOperator,
+    AssertionTarget,
+    ExtractorSource,
+    VariableExtractor,
+)
 from apps.workspaces.models import Workspace
 
 POSTMAN_V21_SCHEMA = "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
 KODA_EXPORT_VERSION = "1.0"
 GETMAN_EXPORT_VERSION = KODA_EXPORT_VERSION
 _PURE_VAR_TEMPLATE = re.compile(r"^\{\{\s*[A-Za-z0-9_.-]+\s*\}\}$")
+
+MAX_IMPORT_BYTES = 5 * 1024 * 1024
+MAX_IMPORT_DEPTH = MAX_FOLDER_DEPTH
+MAX_IMPORT_FOLDERS = 500
+MAX_IMPORT_REQUESTS = 2000
+MAX_IMPORT_VARIABLES = 500
 
 
 def _sanitized_auth_for_export(encrypted: str) -> dict[str, Any]:
@@ -38,6 +59,57 @@ def _sanitized_auth_for_export(encrypted: str) -> dict[str, Any]:
     return sanitized
 
 
+def _redact_json_for_export(value: Any, depth: int = 0) -> Any:
+    """Recursively redact sensitive keys in JSON bodies while preserving pure {{var}} templates."""
+    if depth > 40:
+        return value
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            if is_sensitive_key(str(k)):
+                if isinstance(v, str) and is_pure_template(v):
+                    out[k] = v
+                elif v in ("", None):
+                    out[k] = v
+                else:
+                    out[k] = REDACTED_VALUE
+            else:
+                out[k] = _redact_json_for_export(v, depth + 1)
+        return out
+    if isinstance(value, list):
+        return [_redact_json_for_export(item, depth + 1) for item in value]
+    return value
+
+
+def _redact_kv_list_for_export(items: Any) -> list[dict[str, Any]]:
+    if not isinstance(items, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("key") or "")
+        val = str(item.get("value") or "")
+        enabled = bool(item.get("enabled", True))
+        if is_sensitive_key(key) and val and not is_pure_template(val):
+            val = REDACTED_VALUE
+        out.append({"key": key, "value": val, "enabled": enabled})
+    return out
+
+
+def _redact_body_raw_for_export(body_type: str, body_raw: str) -> str:
+    if not body_raw or not body_raw.strip():
+        return body_raw
+    if body_type == BodyType.JSON:
+        try:
+            parsed = json.loads(body_raw)
+        except ValueError:
+            return scrub_urls_in_text(body_raw)
+        if isinstance(parsed, (dict, list)):
+            return json.dumps(_redact_json_for_export(parsed), indent=2)
+    return scrub_urls_in_text(body_raw)
+
+
 class CollectionTransferService:
     """Handles Native JSON and Postman Collection v2.1 export and import."""
 
@@ -47,7 +119,9 @@ class CollectionTransferService:
             Folder.objects.filter(collection=collection).order_by("position", "created_at")
         )
         requests = list(
-            ApiRequest.objects.filter(collection=collection).order_by("position", "created_at")
+            ApiRequest.objects.filter(collection=collection)
+            .prefetch_related("assertions", "extractors")
+            .order_by("position", "created_at")
         )
         variables = list(
             Variable.objects.filter(collection=collection, scope=VariableScope.COLLECTION).order_by(
@@ -63,18 +137,39 @@ class CollectionTransferService:
                     "name": req.name,
                     "description": req.description,
                     "method": req.method,
-                    "url": req.url,
-                    "query_params": req.query_params,
-                    "headers": req.headers,
+                    "url": redact_url_query(req.url),
+                    "query_params": _redact_kv_list_for_export(req.query_params),
+                    "headers": _redact_kv_list_for_export(req.headers),
                     "body_type": req.body_type,
-                    "body_raw": req.body_raw,
-                    "body_form": req.body_form,
+                    "body_raw": _redact_body_raw_for_export(req.body_type, req.body_raw),
+                    "body_form": _redact_kv_list_for_export(req.body_form),
                     "body_raw_content_type": req.body_raw_content_type,
                     "auth_type": req.auth_type,
                     "auth_config": _sanitized_auth_for_export(req.auth_config_encrypted),
                     "timeout_ms": req.timeout_ms,
                     "follow_redirects": req.follow_redirects,
                     "verify_ssl": req.verify_ssl,
+                    "assertions": [
+                        {
+                            "target": a.target,
+                            "property": a.property,
+                            "operator": a.operator,
+                            "expected_value": a.expected_value,
+                            "enabled": a.enabled,
+                            "position": a.position,
+                        }
+                        for a in req.assertions.all()
+                    ],
+                    "extractors": [
+                        {
+                            "source": e.source,
+                            "expression": e.expression,
+                            "target_variable": e.target_variable,
+                            "is_secret": e.is_secret,
+                            "enabled": e.enabled,
+                        }
+                        for e in req.extractors.all()
+                    ],
                 }
             )
 
@@ -83,12 +178,24 @@ class CollectionTransferService:
             pkey = str(fld.parent_id) if fld.parent_id else None
             folders_by_parent.setdefault(pkey, []).append(fld)
 
-        def serialize_folder(fld: Folder) -> dict[str, Any]:
+        visited_folders: set[str] = set()
+
+        def serialize_folder(fld: Folder, depth: int = 1) -> dict[str, Any]:
             fid = str(fld.id)
+            if depth > MAX_IMPORT_DEPTH or fid in visited_folders:
+                return {
+                    "name": fld.name,
+                    "description": fld.description,
+                    "folders": [],
+                    "requests": reqs_by_folder.get(fid, []),
+                }
+            visited_folders.add(fid)
             return {
                 "name": fld.name,
                 "description": fld.description,
-                "folders": [serialize_folder(child) for child in folders_by_parent.get(fid, [])],
+                "folders": [
+                    serialize_folder(child, depth + 1) for child in folders_by_parent.get(fid, [])
+                ],
                 "requests": reqs_by_folder.get(fid, []),
             }
 
@@ -110,7 +217,7 @@ class CollectionTransferService:
                     }
                     for v in variables
                 ],
-                "folders": [serialize_folder(f) for f in folders_by_parent.get(None, [])],
+                "folders": [serialize_folder(f, 1) for f in folders_by_parent.get(None, [])],
                 "requests": reqs_by_folder.get(None, []),
             },
         }
@@ -139,16 +246,23 @@ class CollectionTransferService:
             pkey = str(fld.parent_id) if fld.parent_id else None
             folders_by_parent.setdefault(pkey, []).append(fld)
 
-        def build_items(parent_id: str | None) -> list[dict[str, Any]]:
+        visited_folders: set[str] = set()
+
+        def build_items(parent_id: str | None, depth: int = 1) -> list[dict[str, Any]]:
             items: list[dict[str, Any]] = []
-            for fld in folders_by_parent.get(parent_id, []):
-                items.append(
-                    {
-                        "name": fld.name,
-                        "description": fld.description,
-                        "item": build_items(str(fld.id)),
-                    }
-                )
+            if depth <= MAX_IMPORT_DEPTH:
+                for fld in folders_by_parent.get(parent_id, []):
+                    fid = str(fld.id)
+                    if fid in visited_folders:
+                        continue
+                    visited_folders.add(fid)
+                    items.append(
+                        {
+                            "name": fld.name,
+                            "description": fld.description,
+                            "item": build_items(fid, depth + 1),
+                        }
+                    )
             for req in reqs_by_folder.get(parent_id, []):
                 items.append(_to_postman_request_item(req))
             return items
@@ -160,7 +274,7 @@ class CollectionTransferService:
                 "description": collection.description,
                 "schema": POSTMAN_V21_SCHEMA,
             },
-            "item": build_items(None),
+            "item": build_items(None, 1),
             "variable": [
                 {
                     "key": v.key,
@@ -185,6 +299,13 @@ class CollectionTransferService:
         """Auto-detect Native Koda/Getman JSON or Postman Collection v2.0/v2.1 and import."""
         if not isinstance(payload, dict):
             raise DomainError("Import payload must be a JSON object.", code="invalid_import")
+
+        if len(json.dumps(payload, default=str).encode("utf-8")) > MAX_IMPORT_BYTES:
+            max_mb = MAX_IMPORT_BYTES // (1024 * 1024)
+            raise DomainError(
+                f"Import payload exceeds maximum allowed size ({max_mb} MB).",
+                code="import_too_large",
+            )
 
         if (
             ("koda_version" in payload or "getman_version" in payload)
@@ -218,6 +339,8 @@ class CollectionTransferService:
         raw_vars = data.get("variables")
         cls._import_variables(workspace, collection, raw_vars if isinstance(raw_vars, list) else [])
 
+        counts = {"folders": 0, "requests": 0}
+
         def _safe_timeout(val: Any) -> int | None:
             if val is None or isinstance(val, bool):
                 return None
@@ -229,12 +352,23 @@ class CollectionTransferService:
                 return num
             return None
 
-        def walk_folders(folder_list: Any, parent: Folder | None) -> None:
+        def walk_folders(folder_list: Any, parent: Folder | None, depth: int = 1) -> None:
             if not isinstance(folder_list, list):
                 return
+            if depth > MAX_IMPORT_DEPTH:
+                raise DomainError(
+                    f"Collection folder nesting exceeds maximum depth ({MAX_IMPORT_DEPTH}).",
+                    code="import_depth_exceeded",
+                )
             for idx, entry in enumerate(folder_list):
                 if not isinstance(entry, dict):
                     continue
+                counts["folders"] += 1
+                if counts["folders"] > MAX_IMPORT_FOLDERS:
+                    raise DomainError(
+                        f"Import exceeds maximum allowed folders ({MAX_IMPORT_FOLDERS}).",
+                        code="import_limit_exceeded",
+                    )
                 fld = Folder.objects.create(
                     collection=collection,
                     parent=parent,
@@ -242,7 +376,7 @@ class CollectionTransferService:
                     description=str(entry.get("description") or ""),
                     position=idx,
                 )
-                walk_folders(entry.get("folders"), fld)
+                walk_folders(entry.get("folders"), fld, depth + 1)
                 walk_requests(entry.get("requests"), fld)
 
         def walk_requests(req_list: Any, folder: Folder | None) -> None:
@@ -251,8 +385,14 @@ class CollectionTransferService:
             for idx, entry in enumerate(req_list):
                 if not isinstance(entry, dict):
                     continue
+                counts["requests"] += 1
+                if counts["requests"] > MAX_IMPORT_REQUESTS:
+                    raise DomainError(
+                        f"Import exceeds maximum allowed requests ({MAX_IMPORT_REQUESTS}).",
+                        code="import_limit_exceeded",
+                    )
                 raw_auth = entry.get("auth_config")
-                ApiRequest.objects.create(
+                api_req = ApiRequest.objects.create(
                     collection=collection,
                     folder=folder,
                     name=(str(entry.get("name") or "").strip() or "Request")[:200],
@@ -276,8 +416,9 @@ class CollectionTransferService:
                     verify_ssl=bool(entry.get("verify_ssl", True)),
                     position=idx,
                 )
+                _import_request_rules(api_req, entry.get("assertions"), entry.get("extractors"))
 
-        walk_folders(data.get("folders"), None)
+        walk_folders(data.get("folders"), None, 1)
         walk_requests(data.get("requests"), None)
         return collection
 
@@ -315,13 +456,30 @@ class CollectionTransferService:
             ]
             cls._import_variables(workspace, collection, normalized_vars)
 
-        def walk_items(items: list[Any], parent_folder: Folder | None) -> None:
+        counts = {"folders": 0, "requests": 0}
+
+        def walk_items(items: list[Any], parent_folder: Folder | None, depth: int = 1) -> None:
+            if depth > MAX_IMPORT_DEPTH:
+                raise DomainError(
+                    f"Collection folder nesting exceeds maximum depth ({MAX_IMPORT_DEPTH}).",
+                    code="import_depth_exceeded",
+                )
             folder_pos = 0
             req_pos = 0
             for entry in items:
                 if not isinstance(entry, dict):
                     continue
-                if "item" in entry and isinstance(entry["item"], list) and "request" not in entry:
+                if (
+                    "item" in entry
+                    and isinstance(entry["item"], list)
+                    and entry.get("request") is None
+                ):
+                    counts["folders"] += 1
+                    if counts["folders"] > MAX_IMPORT_FOLDERS:
+                        raise DomainError(
+                            f"Import exceeds maximum allowed folders ({MAX_IMPORT_FOLDERS}).",
+                            code="import_limit_exceeded",
+                        )
                     f_desc = entry.get("description", "")
                     fld = Folder.objects.create(
                         collection=collection,
@@ -335,13 +493,19 @@ class CollectionTransferService:
                         position=folder_pos,
                     )
                     folder_pos += 1
-                    walk_items(entry["item"], fld)
-                elif "request" in entry:
+                    walk_items(entry["item"], fld, depth + 1)
+                elif entry.get("request") is not None:
+                    counts["requests"] += 1
+                    if counts["requests"] > MAX_IMPORT_REQUESTS:
+                        raise DomainError(
+                            f"Import exceeds maximum allowed requests ({MAX_IMPORT_REQUESTS}).",
+                            code="import_limit_exceeded",
+                        )
                     _create_request_from_postman(collection, parent_folder, entry, req_pos)
                     req_pos += 1
 
         if isinstance(data.get("item"), list):
-            walk_items(data["item"], None)
+            walk_items(data["item"], None, 1)
 
         return collection
 
@@ -361,6 +525,11 @@ class CollectionTransferService:
             key = str(entry.get("key") or "").strip()[:160]
             if not key:
                 continue
+            if key not in deduped and len(deduped) >= MAX_IMPORT_VARIABLES:
+                raise DomainError(
+                    f"Import exceeds maximum allowed variables ({MAX_IMPORT_VARIABLES}).",
+                    code="import_limit_exceeded",
+                )
             deduped[key] = (
                 str(entry.get("value") or ""),
                 bool(entry.get("is_secret", False)),
@@ -377,6 +546,52 @@ class CollectionTransferService:
                 value_encrypted=crypto.encrypt(raw_val) if is_secret and raw_val else "",
                 is_secret=is_secret,
                 enabled=enabled,
+            )
+
+
+def _import_request_rules(
+    api_req: ApiRequest,
+    raw_assertions: Any,
+    raw_extractors: Any,
+) -> None:
+    if isinstance(raw_assertions, list):
+        for idx, item in enumerate(raw_assertions[:200]):
+            if not isinstance(item, dict):
+                continue
+            target = str(item.get("target") or "")
+            operator = str(item.get("operator") or "")
+            if target not in AssertionTarget.values or operator not in AssertionOperator.values:
+                continue
+            raw_pos = item.get("position", idx)
+            pos = (
+                int(raw_pos)
+                if isinstance(raw_pos, int) and not isinstance(raw_pos, bool)
+                else idx
+            )
+            Assertion.objects.create(
+                request=api_req,
+                target=target,
+                property=str(item.get("property") or "")[:255],
+                operator=operator,
+                expected_value=str(item.get("expected_value") or ""),
+                enabled=bool(item.get("enabled", True)),
+                position=pos,
+            )
+    if isinstance(raw_extractors, list):
+        for item in raw_extractors[:200]:
+            if not isinstance(item, dict):
+                continue
+            source = str(item.get("source") or "")
+            target_var = str(item.get("target_variable") or "").strip()[:160]
+            if source not in ExtractorSource.values or not target_var:
+                continue
+            VariableExtractor.objects.create(
+                request=api_req,
+                source=source,
+                expression=str(item.get("expression") or "")[:255],
+                target_variable=target_var,
+                is_secret=bool(item.get("is_secret", False)),
+                enabled=bool(item.get("enabled", True)),
             )
 
 
@@ -411,20 +626,21 @@ def _clean_kv_list(items: Any) -> list[dict[str, Any]]:
 
 
 def _to_postman_request_item(req: ApiRequest) -> dict[str, Any]:
-    parsed = urlparse(req.url)
+    safe_url = redact_url_query(req.url)
+    parsed = urlparse(safe_url)
     host_parts = parsed.hostname.split(".") if parsed.hostname else []
     path_parts = [p for p in parsed.path.split("/") if p]
     query_items = [
         {
-            "key": p.get("key", ""),
-            "value": p.get("value", ""),
-            "disabled": not bool(p.get("enabled", True)),
+            "key": p["key"],
+            "value": p["value"],
+            "disabled": not p["enabled"],
         }
-        for p in (req.query_params or [])
-        if isinstance(p, dict) and p.get("key")
+        for p in _redact_kv_list_for_export(req.query_params)
+        if p["key"]
     ]
 
-    url_obj: dict[str, Any] = {"raw": req.url}
+    url_obj: dict[str, Any] = {"raw": safe_url}
     if parsed.scheme:
         url_obj["protocol"] = parsed.scheme
     if host_parts:
@@ -442,12 +658,12 @@ def _to_postman_request_item(req: ApiRequest) -> dict[str, Any]:
 
     headers = [
         {
-            "key": h.get("key", ""),
-            "value": h.get("value", ""),
-            "disabled": not bool(h.get("enabled", True)),
+            "key": h["key"],
+            "value": h["value"],
+            "disabled": not h["enabled"],
         }
-        for h in (req.headers or [])
-        if isinstance(h, dict) and h.get("key")
+        for h in _redact_kv_list_for_export(req.headers)
+        if h["key"]
     ]
 
     pm_request: dict[str, Any] = {
@@ -476,22 +692,25 @@ def _to_postman_body(req: ApiRequest) -> dict[str, Any] | None:
     if req.body_type == BodyType.JSON:
         return {
             "mode": "raw",
-            "raw": req.body_raw,
+            "raw": _redact_body_raw_for_export(req.body_type, req.body_raw),
             "options": {"raw": {"language": "json"}},
         }
     if req.body_type == BodyType.RAW:
-        return {"mode": "raw", "raw": req.body_raw}
+        return {
+            "mode": "raw",
+            "raw": _redact_body_raw_for_export(req.body_type, req.body_raw),
+        }
     if req.body_type == BodyType.URLENCODED:
         return {
             "mode": "urlencoded",
             "urlencoded": [
                 {
-                    "key": r.get("key", ""),
-                    "value": r.get("value", ""),
-                    "disabled": not bool(r.get("enabled", True)),
+                    "key": r["key"],
+                    "value": r["value"],
+                    "disabled": not r["enabled"],
                 }
-                for r in (req.body_form or [])
-                if isinstance(r, dict) and r.get("key")
+                for r in _redact_kv_list_for_export(req.body_form)
+                if r["key"]
             ],
         }
     if req.body_type == BodyType.FORM_DATA:
@@ -499,13 +718,13 @@ def _to_postman_body(req: ApiRequest) -> dict[str, Any] | None:
             "mode": "formdata",
             "formdata": [
                 {
-                    "key": r.get("key", ""),
-                    "value": r.get("value", ""),
+                    "key": r["key"],
+                    "value": r["value"],
                     "type": "text",
-                    "disabled": not bool(r.get("enabled", True)),
+                    "disabled": not r["enabled"],
                 }
-                for r in (req.body_form or [])
-                if isinstance(r, dict) and r.get("key")
+                for r in _redact_kv_list_for_export(req.body_form)
+                if r["key"]
             ],
         }
     return None

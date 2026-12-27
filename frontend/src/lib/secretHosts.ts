@@ -16,24 +16,39 @@ export interface SecretHostRequest {
   secrets: { kind: "variable" | "request_auth" | "collection_auth"; name: string }[];
 }
 
-interface PromptState {
-  pending: (SecretHostRequest & { resolve: (approved: boolean) => void }) | null;
-  ask: (request: SecretHostRequest) => Promise<boolean>;
-  answer: (approved: boolean) => void;
+export interface PendingSecretHostPrompt extends SecretHostRequest {
+  id: number;
+  resolve: (approved: boolean) => void;
 }
 
+interface PromptState {
+  queue: PendingSecretHostPrompt[];
+  pending: PendingSecretHostPrompt | null;
+  ask: (request: SecretHostRequest) => Promise<boolean>;
+  answer: (approved: boolean, promptId?: number) => void;
+}
+
+let nextPromptId = 1;
+
 export const useSecretHostPrompt = create<PromptState>((set, get) => ({
+  queue: [],
   pending: null,
   ask: (request) =>
     new Promise<boolean>((resolve) => {
-      // Only one question at a time; a newer one supersedes (and declines) the older.
-      get().pending?.resolve(false);
-      set({ pending: { ...request, resolve } });
+      const entry: PendingSecretHostPrompt = { ...request, id: nextPromptId++, resolve };
+      set((state) => {
+        const queue = [...state.queue, entry];
+        return { queue, pending: queue[0] ?? null };
+      });
     }),
-  answer: (approved) => {
-    const pending = get().pending;
-    set({ pending: null });
-    pending?.resolve(approved);
+  answer: (approved, promptId) => {
+    const state = get();
+    const current = state.queue[0];
+    if (!current) return;
+    if (promptId !== undefined && current.id !== promptId) return;
+    const rest = state.queue.slice(1);
+    set({ queue: rest, pending: rest[0] ?? null });
+    current.resolve(approved);
   },
 }));
 

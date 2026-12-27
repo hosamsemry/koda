@@ -118,20 +118,36 @@ fi
 (cd "$BACKEND_DIR" && .venv/bin/python manage.py migrate --noinput >> "$LOG_DIR/migrate.log" 2>&1)
 
 STARTED_PIDS=()
+kill_tree() {
+  local pid="$1"
+  local child
+  for child in $(pgrep -P "$pid" 2>/dev/null || true); do
+    kill_tree "$child"
+  done
+  kill "$pid" 2>/dev/null || true
+}
 cleanup() {
   if [[ "$KEEP_RUNNING" == "true" ]]; then
     return
   fi
   for pid in "${STARTED_PIDS[@]:-}"; do
-    kill "$pid" 2>/dev/null || true
+    [[ -n "$pid" ]] && kill_tree "$pid"
   done
   wait 2>/dev/null || true
 }
 trap cleanup INT TERM EXIT
 
+# Ensure Django allows the active UI port origin even when KODA_UI_PORT is customized
+EXTRA_CORS="http://127.0.0.1:${UI_PORT},http://localhost:${UI_PORT}"
+if [[ -n "${CORS_ALLOWED_ORIGINS:-}" ]]; then
+  EFFECTIVE_CORS="${CORS_ALLOWED_ORIGINS},${EXTRA_CORS}"
+else
+  EFFECTIVE_CORS="http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000,${EXTRA_CORS}"
+fi
+
 # 4. Start Django API if not already listening
 if ! port_open 127.0.0.1 "$API_PORT"; then
-  (cd "$BACKEND_DIR" && .venv/bin/python manage.py runserver --noreload "127.0.0.1:${API_PORT}" >> "$LOG_DIR/backend.log" 2>&1) &
+  (cd "$BACKEND_DIR" && CORS_ALLOWED_ORIGINS="$EFFECTIVE_CORS" .venv/bin/python manage.py runserver --noreload "127.0.0.1:${API_PORT}" >> "$LOG_DIR/backend.log" 2>&1) &
   STARTED_PIDS+=($!)
 fi
 
@@ -148,7 +164,7 @@ fi
 
 # 6. Start Vite UI if not already listening
 if ! port_open 127.0.0.1 "$UI_PORT"; then
-  (cd "$FRONTEND_DIR" && npx vite --host 127.0.0.1 --port "$UI_PORT" --strictPort >> "$LOG_DIR/frontend.log" 2>&1) &
+  (cd "$FRONTEND_DIR" && VITE_PROXY_TARGET="http://127.0.0.1:${API_PORT}" npx vite --host 127.0.0.1 --port "$UI_PORT" --strictPort >> "$LOG_DIR/frontend.log" 2>&1) &
   STARTED_PIDS+=($!)
 fi
 

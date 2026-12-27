@@ -108,10 +108,10 @@ class MonitorService:
     @staticmethod
     @transaction.atomic
     def delete_monitor(monitor: Monitor) -> None:
-        periodic = monitor.periodic_task
+        periodic_id = monitor.periodic_task_id
         monitor.delete()
-        if periodic is not None:
-            periodic.delete()
+        if periodic_id is not None:
+            PeriodicTask.objects.filter(pk=periodic_id).delete()
 
     @staticmethod
     def _sync_periodic_task(monitor: Monitor) -> None:
@@ -222,10 +222,20 @@ class MonitorRunnerService:
         *,
         transport: httpx.BaseTransport | None = None,
     ) -> MonitorCheck:
-        from apps.core.services.crypto import redact_secrets_in_text
+        from apps.core.services.crypto import redact_secrets_in_text, scrub_urls_in_text
+        from apps.testing.services.runner import _collect_effective_auth_secrets
 
         req_obj = monitor.request
         auth_config = decrypt_auth_config(req_obj.auth_config_encrypted)
+
+        var_ctx = VariableResolverService.build_context(
+            workspace_id=str(monitor.workspace_id),
+            collection_id=str(req_obj.collection_id),
+            environment_id=str(monitor.environment_id) if monitor.environment_id else None,
+        )
+        secret_values = list(var_ctx.secret_values) + _collect_effective_auth_secrets(
+            req_obj, var_ctx
+        )
 
         exec_req = ExecutionRequest(
             workspace=monitor.workspace,
@@ -279,7 +289,6 @@ class MonitorRunnerService:
         is_up = False
         is_degraded = False
         error_message = ""
-        secret_values: list[str] = []
 
         # Execute external HTTP I/O outside any DB transaction to avoid holding connections open
         try:
@@ -290,12 +299,6 @@ class MonitorRunnerService:
 
             saved_assertions = list(req_obj.assertions.filter(enabled=True))
             if saved_assertions:
-                var_ctx = VariableResolverService.build_context(
-                    workspace_id=str(monitor.workspace_id),
-                    collection_id=str(req_obj.collection_id),
-                    environment_id=str(monitor.environment_id) if monitor.environment_id else None,
-                )
-                secret_values = list(var_ctx.secret_values)
                 specs = [
                     AssertionSpec(
                         target=a.target,
@@ -336,7 +339,9 @@ class MonitorRunnerService:
             assertions_passed = False
             error_message = exc.message
 
-        safe_error_message = redact_secrets_in_text(error_message, secret_values)
+        safe_error_message = scrub_urls_in_text(
+            redact_secrets_in_text(error_message, secret_values, case_insensitive=True)
+        )
 
         # Acquire row lock inside a short transaction to prevent lost-update / duplicate-alert races
         with transaction.atomic():

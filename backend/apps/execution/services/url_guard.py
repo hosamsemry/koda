@@ -7,10 +7,10 @@ import socket
 from urllib.parse import urlparse, urlunparse
 
 import httpx
-from django.conf import settings
 from rest_framework import status
 
 from apps.core.exceptions import DomainError
+from apps.core.services.settings_compat import get_compat_setting
 
 ALLOWED_SCHEMES = frozenset({"http", "https"})
 LOCALHOST_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
@@ -76,12 +76,18 @@ class UrlSafetyService:
             raise UrlSafetyError(f"Malformed request URL: {exc}", code="invalid_url") from exc
 
         should_block = (
-            getattr(settings, "GETMAN_BLOCK_PRIVATE_IPS", False)
+            bool(get_compat_setting("KODA_BLOCK_PRIVATE_IPS", "GETMAN_BLOCK_PRIVATE_IPS", False))
             if block_private_ips is None
             else block_private_ips
         )
         should_rewrite = (
-            getattr(settings, "GETMAN_REWRITE_LOCALHOST_FOR_DOCKER", False)
+            bool(
+                get_compat_setting(
+                    "KODA_REWRITE_LOCALHOST_FOR_DOCKER",
+                    "GETMAN_REWRITE_LOCALHOST_FOR_DOCKER",
+                    False,
+                )
+            )
             if rewrite_localhost_for_docker is None
             else rewrite_localhost_for_docker
         )
@@ -110,7 +116,7 @@ class UrlSafetyService:
 
 
 def private_ip_guard_enabled() -> bool:
-    return bool(getattr(settings, "GETMAN_BLOCK_PRIVATE_IPS", False))
+    return bool(get_compat_setting("KODA_BLOCK_PRIVATE_IPS", "GETMAN_BLOCK_PRIVATE_IPS", False))
 
 
 def resolve_public_addresses(hostname: str, port: int) -> list[str]:

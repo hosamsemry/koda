@@ -55,6 +55,7 @@ class RequestRulesSyncSerializer(serializers.Serializer):
 
 
 class TestSuiteStepInputSerializer(serializers.Serializer):
+    id = serializers.UUIDField(required=False, allow_null=True)
     request = serializers.PrimaryKeyRelatedField(
         queryset=ApiRequest.objects.select_related("collection")
     )
@@ -173,17 +174,28 @@ class TestSuiteSerializer(serializers.ModelSerializer):
         return value.strip()
 
     def get_latest_run(self, obj: TestSuite) -> dict | None:
-        latest = obj.runs.order_by("-started_at", "-created_at").first()
+        latest_runs_map = self.context.get("latest_runs_map")
+        if latest_runs_map is not None:
+            latest = latest_runs_map.get(str(obj.id))
+        else:
+            latest = (
+                obj.runs.select_related("test_suite", "environment")
+                .order_by("-started_at", "-created_at")
+                .first()
+            )
         return TestRunSummarySerializer(latest).data if latest else None
 
     def to_representation(self, instance: TestSuite) -> dict:
         data = super().to_representation(instance)
-        steps_qs = (
-            instance.steps.select_related("request")
-            .prefetch_related("request__assertions", "request__extractors")
-            .order_by("position", "created_at")
-        )
-        data["steps"] = TestSuiteStepReadSerializer(steps_qs, many=True).data
+        if hasattr(instance, "prefetched_steps"):
+            steps_list = instance.prefetched_steps
+        else:
+            steps_list = (
+                instance.steps.select_related("request")
+                .prefetch_related("request__assertions", "request__extractors")
+                .order_by("position", "created_at")
+            )
+        data["steps"] = TestSuiteStepReadSerializer(steps_list, many=True).data
         return data
 
 

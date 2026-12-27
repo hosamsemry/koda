@@ -31,12 +31,17 @@ def serve_spa_asset(request: HttpRequest, asset_path: str = "") -> HttpResponse:
         raise Http404("Frontend bundle not configured.")
 
     dist_root = Path(dist_raw).resolve()
+    index_file = (dist_root / "index.html").resolve()
     if asset_path:
         candidate = (dist_root / asset_path).resolve()
         try:
             candidate.relative_to(dist_root)
         except ValueError as exc:
             raise Http404("Invalid asset path.") from exc
+        if candidate == index_file:
+            if not index_file.is_file():
+                raise Http404("Frontend index.html not found.")
+            return _render_index(index_file)
         if candidate.is_file():
             content_type, _ = mimetypes.guess_type(str(candidate))
             return FileResponse(
@@ -44,7 +49,6 @@ def serve_spa_asset(request: HttpRequest, asset_path: str = "") -> HttpResponse:
                 content_type=content_type or "application/octet-stream",
             )
 
-    index_file = dist_root / "index.html"
     if not index_file.is_file():
         raise Http404("Frontend index.html not found.")
     return _render_index(index_file)

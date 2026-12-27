@@ -33,7 +33,22 @@ def run_test_suite_async(test_suite_id: str, environment_id: str | None = None) 
     except TestSuite.DoesNotExist:
         logger.warning("Async test suite %s no longer exists.", test_suite_id)
         return {"status": "missing", "test_suite_id": test_suite_id}
-    env = Environment.objects.filter(id=environment_id).first() if environment_id else None
+    env: Environment | None = None
+    if environment_id:
+        env = Environment.objects.filter(
+            id=environment_id, workspace_id=suite.workspace_id
+        ).first()
+        if env is None:
+            logger.warning(
+                "Requested environment %s for async suite %s no longer exists; aborting run.",
+                environment_id,
+                test_suite_id,
+            )
+            return {
+                "status": "missing_environment",
+                "test_suite_id": test_suite_id,
+                "environment_id": environment_id,
+            }
     run = TestSuiteRunnerService.run_suite(
         suite,
         environment=env,

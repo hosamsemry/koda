@@ -53,7 +53,8 @@ class WorkspaceService:
             )
 
         wants_default = bool(validated_data.get("is_default", False))
-        has_any = Workspace.objects.exists()
+        locked_existing = list(Workspace.objects.select_for_update().all())
+        has_any = bool(locked_existing)
         is_default = wants_default or not has_any
 
         if is_default:
@@ -70,6 +71,7 @@ class WorkspaceService:
     @staticmethod
     @transaction.atomic
     def update_workspace(workspace: Workspace, validated_data: dict[str, Any]) -> Workspace:
+        list(Workspace.objects.select_for_update().all())
         if "name" in validated_data:
             new_name = validated_data["name"].strip()
             conflict = (
@@ -119,13 +121,15 @@ class WorkspaceService:
     @staticmethod
     @transaction.atomic
     def delete_workspace(workspace: Workspace) -> None:
-        if Workspace.objects.count() <= 1:
+        locked = list(Workspace.objects.select_for_update().order_by("created_at"))
+        if len(locked) <= 1:
             raise DomainError(
                 "Cannot delete the last remaining workspace.",
                 code="workspace_last_remaining",
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
 
+        workspace_id = str(workspace.id)
         was_default = workspace.is_default
         workspace.delete()
 
@@ -134,3 +138,7 @@ class WorkspaceService:
             if replacement is not None:
                 replacement.is_default = True
                 replacement.save(update_fields=["is_default", "updated_at"])
+
+        from apps.analytics.services import AnalyticsService
+
+        AnalyticsService.invalidate_workspace_cache(workspace_id)

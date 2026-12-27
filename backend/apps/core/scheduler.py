@@ -6,13 +6,17 @@ working seamlessly inside the Django process.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
 
 from django.conf import settings
 from django.db import close_old_connections
@@ -22,6 +26,38 @@ logger = logging.getLogger(__name__)
 
 _SCHEDULER_LOCK = threading.Lock()
 _SCHEDULER_STARTED = False
+_SCHEDULER_LOCK_FILE: Any = None
+
+
+def _acquire_process_scheduler_lock() -> bool:
+    """Acquire a non-blocking process-wide lock so multi-worker servers run only one scheduler."""
+    global _SCHEDULER_LOCK_FILE
+    db_name = str(getattr(settings, "DATABASES", {}).get("default", {}).get("NAME", "default"))
+    digest = hashlib.sha256(db_name.encode("utf-8")).hexdigest()[:16]
+    lock_path = Path(tempfile.gettempdir()) / f"koda-scheduler-{digest}.lock"
+    try:
+        fh = lock_path.open("a+b")
+    except OSError as exc:
+        logger.warning("Could not open scheduler lock file %s: %s", lock_path, exc)
+        return True
+
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        logger.info("Another worker already holds the standalone scheduler lock; skipping.")
+        return False
+
+    _SCHEDULER_LOCK_FILE = fh
+    return True
 
 
 def _parse_cron_field(expr: str, min_val: int, max_val: int) -> set[int]:
@@ -100,13 +136,15 @@ def _run_monitor_safe(monitor_id: str) -> None:
     close_old_connections()
     try:
         from apps.monitoring.models import Monitor
-        from apps.monitoring.services.monitoring import MonitorService
+        from apps.monitoring.services.monitoring import MonitorRunnerService
 
-        monitor = Monitor.objects.select_related("request", "environment").filter(
-            pk=monitor_id, is_active=True
-        ).first()
+        monitor = (
+            Monitor.objects.select_related("request", "request__collection", "environment")
+            .filter(pk=monitor_id, is_active=True)
+            .first()
+        )
         if monitor is not None:
-            MonitorService.execute_check(monitor)
+            MonitorRunnerService.execute_check(monitor)
     except Exception as exc:
         logger.warning("In-process monitor check failed for %s: %s", monitor_id, exc)
     finally:
@@ -116,14 +154,20 @@ def _run_monitor_safe(monitor_id: str) -> None:
 def _run_suite_safe(suite_id: str) -> None:
     close_old_connections()
     try:
-        from apps.testing.models import TestSuite
+        from apps.testing.models import TestRunTrigger, TestSuite
         from apps.testing.services.runner import TestSuiteRunnerService
 
-        suite = TestSuite.objects.select_related("environment").filter(
-            pk=suite_id, schedule_enabled=True
-        ).first()
+        suite = (
+            TestSuite.objects.select_related("environment")
+            .filter(pk=suite_id, schedule_enabled=True)
+            .first()
+        )
         if suite is not None:
-            TestSuiteRunnerService.run_suite(suite, environment=suite.environment)
+            TestSuiteRunnerService.run_suite(
+                suite,
+                environment=suite.environment,
+                trigger=TestRunTrigger.SCHEDULED,
+            )
     except Exception as exc:
         logger.warning("In-process scheduled suite run failed for %s: %s", suite_id, exc)
     finally:
@@ -136,7 +180,9 @@ def _scheduler_loop(poll_interval: int = 15) -> None:
         poll_interval,
     )
     pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="koda-sched")
+    state_lock = threading.Lock()
     in_flight_monitors: set[str] = set()
+    in_flight_suites: set[str] = set()
     ran_suite_minutes: dict[str, str] = {}
     last_prune_at: datetime | None = None
 
@@ -147,64 +193,97 @@ def _scheduler_loop(poll_interval: int = 15) -> None:
         now_utc = now.astimezone(UTC)
         minute_key = now_utc.strftime("%Y-%m-%d %H:%M")
 
+        # 1. Due Monitors
         try:
-            # 1. Due Monitors
             from apps.monitoring.models import Monitor
 
             for monitor in Monitor.objects.filter(is_active=True).only(
                 "id", "interval_seconds", "last_checked_at"
             ):
                 mid = str(monitor.id)
-                if mid in in_flight_monitors:
+                due = monitor.last_checked_at is None or (
+                    now - monitor.last_checked_at
+                ) >= timedelta(seconds=monitor.interval_seconds)
+                if not due:
                     continue
-                due = (
-                    monitor.last_checked_at is None
-                    or (now - monitor.last_checked_at)
-                    >= timedelta(seconds=monitor.interval_seconds)
-                )
-                if due:
+                with state_lock:
+                    if mid in in_flight_monitors:
+                        continue
                     in_flight_monitors.add(mid)
 
-                    def _exec_monitor(target_id: str = mid) -> None:
-                        try:
-                            _run_monitor_safe(target_id)
-                        finally:
+                def _exec_monitor(target_id: str = mid) -> None:
+                    try:
+                        _run_monitor_safe(target_id)
+                    finally:
+                        with state_lock:
                             in_flight_monitors.discard(target_id)
 
-                    pool.submit(_exec_monitor)
+                pool.submit(_exec_monitor)
+        except Exception as exc:
+            logger.warning("Standalone scheduler monitor tick failed: %s", exc)
 
-            # 2. Due Scheduled Test Suites
+        # 2. Due Scheduled Test Suites
+        try:
             from apps.testing.models import TestSuite
 
-            for suite in TestSuite.objects.filter(schedule_enabled=True).exclude(
-                cron_expression=""
-            ).only("id", "cron_expression"):
+            active_suite_ids: set[str] = set()
+            for suite in (
+                TestSuite.objects.filter(schedule_enabled=True)
+                .exclude(cron_expression="")
+                .only("id", "cron_expression")
+            ):
                 sid = str(suite.id)
-                if ran_suite_minutes.get(sid) == minute_key:
+                active_suite_ids.add(sid)
+                if not cron_matches(suite.cron_expression, now_utc):
                     continue
-                if cron_matches(suite.cron_expression, now_utc):
+                with state_lock:
+                    if ran_suite_minutes.get(sid) == minute_key or sid in in_flight_suites:
+                        continue
                     ran_suite_minutes[sid] = minute_key
-                    pool.submit(_run_suite_safe, sid)
+                    in_flight_suites.add(sid)
 
-            # 3. Daily history pruning
+                def _exec_suite(target_id: str = sid) -> None:
+                    try:
+                        _run_suite_safe(target_id)
+                    finally:
+                        with state_lock:
+                            in_flight_suites.discard(target_id)
+
+                pool.submit(_exec_suite)
+
+            with state_lock:
+                stale_keys = [
+                    k
+                    for k, mk in ran_suite_minutes.items()
+                    if k not in active_suite_ids or mk != minute_key
+                ]
+                for k in stale_keys:
+                    ran_suite_minutes.pop(k, None)
+        except Exception as exc:
+            logger.warning("Standalone scheduler suite tick failed: %s", exc)
+
+        # 3. Daily history pruning (advance last_prune_at ONLY after prune succeeds)
+        try:
             if last_prune_at is None or (now - last_prune_at) >= timedelta(hours=24):
-                last_prune_at = now
                 from apps.execution.services.history import HistoryService
 
                 HistoryService.prune_expired_history()
+                last_prune_at = now
         except Exception as exc:
-            logger.debug("Standalone scheduler tick skipped: %s", exc)
+            logger.warning("Standalone scheduler history pruning failed: %s", exc)
         finally:
             close_old_connections()
 
 
 def start_inprocess_scheduler_if_needed() -> None:
-    """Start the standalone scheduler daemon once per server process if needed."""
+    """Start the standalone scheduler daemon once per deployment if needed."""
     global _SCHEDULER_STARTED
     if not _should_start_scheduler():
         return
     with _SCHEDULER_LOCK:
         if _SCHEDULER_STARTED:
+            return
+        if not _acquire_process_scheduler_lock():
             return
         _SCHEDULER_STARTED = True
         thread = threading.Thread(

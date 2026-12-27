@@ -13,7 +13,7 @@ import {
   Trash2,
   XCircle,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useCollectionsTree } from "../../hooks/useCollections";
 import {
@@ -94,11 +94,27 @@ export function TestSuiteWorkspace({
   const [steps, setSteps] = useState<TestSuiteStep[]>(suite.steps);
   const [requestToAdd, setRequestToAdd] = useState("");
   const [selectedRunId, setSelectedRunId] = useState<string | null>(
-    initialRun?.id ?? suite.latest_run?.id ?? null
+    initialRun && initialRun.test_suite === suite.id
+      ? initialRun.id
+      : suite.latest_run?.id ?? null
   );
-  const [liveRun, setLiveRun] = useState<TestRunDetail | null>(initialRun ?? null);
+  const [liveRun, setLiveRun] = useState<TestRunDetail | null>(
+    initialRun && initialRun.test_suite === suite.id ? initialRun : null
+  );
   const [error, setError] = useState<string | null>(null);
   const [savedToast, setSavedToast] = useState(false);
+  const activeSuiteIdRef = useRef(suite.id);
+  const toastTimerRef = useRef<number | null>(null);
+
+  activeSuiteIdRef.current = suite.id;
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   const allRequests = useMemo(() => flattenRequests(collections), [collections]);
 
@@ -144,11 +160,13 @@ export function TestSuiteWorkspace({
     }
   }, [initialRun, suite.id]);
 
-  const { data: fetchedRunDetail } = useTestRunDetail(
-    liveRun && liveRun.id === selectedRunId ? null : selectedRunId
-  );
+  const matchingLiveRun =
+    liveRun && liveRun.test_suite === suite.id && liveRun.id === selectedRunId ? liveRun : null;
+
+  const { data: fetchedRunDetail } = useTestRunDetail(matchingLiveRun ? null : selectedRunId);
   const activeRun =
-    liveRun && liveRun.id === selectedRunId ? liveRun : fetchedRunDetail ?? null;
+    matchingLiveRun ??
+    (fetchedRunDetail && fetchedRunDetail.test_suite === suite.id ? fetchedRunDetail : null);
 
   function handleAddStep() {
     if (!requestToAdd) return;
@@ -192,6 +210,7 @@ export function TestSuiteWorkspace({
         schedule_enabled: scheduleEnabled,
         cron_expression: scheduleEnabled ? cronExpression.trim() : "",
         steps: steps.map((s) => ({
+          ...(s.id ? { id: s.id } : {}),
           request: s.request,
           enabled: s.enabled,
           continue_on_failure: s.continue_on_failure,
@@ -205,24 +224,35 @@ export function TestSuiteWorkspace({
     try {
       await persistSuite();
       setSavedToast(true);
-      setTimeout(() => setSavedToast(false), 1500);
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      toastTimerRef.current = window.setTimeout(() => {
+        setSavedToast(false);
+        toastTimerRef.current = null;
+      }, 1500);
     } catch (err) {
       setError(extractApiError(err));
     }
   }
 
   async function handleRunNow() {
+    const runningSuiteId = suite.id;
     setError(null);
     try {
       await persistSuite();
       const result = await runSuite.mutateAsync({
-        suiteId: suite.id,
+        suiteId: runningSuiteId,
         environmentId: environmentId || null,
       });
-      setLiveRun(result);
-      setSelectedRunId(result.id);
+      if (activeSuiteIdRef.current === runningSuiteId) {
+        setLiveRun(result);
+        setSelectedRunId(result.id);
+      }
     } catch (err) {
-      setError(extractApiError(err));
+      if (activeSuiteIdRef.current === runningSuiteId) {
+        setError(extractApiError(err));
+      }
     }
   }
 

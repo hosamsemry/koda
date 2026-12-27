@@ -159,6 +159,7 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
   }
 
   async function handleOpenRequest(reqSummary: SavedRequestSummary) {
+    const originatingWorkspaceId = workspaceId;
     setPanelError(null);
     const existingTab = useRequestStore
       .getState()
@@ -169,9 +170,14 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
     }
     try {
       const full = await fetchSavedRequest(reqSummary.id);
+      if (useRequestStore.getState().currentWorkspaceId !== originatingWorkspaceId) {
+        return;
+      }
       openSavedRequest(full);
     } catch (err) {
-      setPanelError(extractApiError(err));
+      if (useRequestStore.getState().currentWorkspaceId === originatingWorkspaceId) {
+        setPanelError(extractApiError(err));
+      }
     }
   }
 
@@ -378,7 +384,10 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              duplicateSavedRequest.mutate(req.id);
+              setPanelError(null);
+              duplicateSavedRequest.mutate(req.id, {
+                onError: (err) => setPanelError(extractApiError(err)),
+              });
             }}
             title="Duplicate request"
             className="rounded p-0.5 text-slate-500 hover:bg-slate-700 hover:text-slate-200"
@@ -389,8 +398,10 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
             type="button"
             onClick={(e) => {
               e.stopPropagation();
+              setPanelError(null);
               deleteSavedRequest.mutate(req.id, {
                 onSuccess: () => unlinkDeletedRequest(req.id),
+                onError: (err) => setPanelError(extractApiError(err)),
               });
             }}
             title="Delete request"

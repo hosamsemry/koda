@@ -1,4 +1,6 @@
+import re
 from typing import Any
+from urllib.parse import quote
 
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
@@ -15,6 +17,15 @@ from apps.docs.services.generator import DocsGeneratorService, create_redacted_e
 from apps.docs.services.openapi import OpenApiService
 
 
+def _content_disposition_attachment(raw_name: str, suffix: str) -> str:
+    ascii_slug = re.sub(r"[^a-z0-9]+", "-", raw_name.lower()).strip("-") or "api"
+    utf8_slug = (
+        re.sub(r"[^\w\-]+", "-", raw_name.strip(), flags=re.UNICODE).strip("-") or ascii_slug
+    )
+    encoded = quote(f"{utf8_slug}{suffix}", safe="")
+    return f'attachment; filename="{ascii_slug}{suffix}"; filename*=UTF-8\'\'{encoded}'
+
+
 class CollectionDocsView(APIView):
     """Returns auto-generated structured documentation for a Collection."""
 
@@ -29,20 +40,21 @@ class CollectionDocsExportView(APIView):
     def get(self, request: Request, collection_id: str) -> HttpResponse | Response:
         collection = get_object_or_404(Collection, id=collection_id)
         export_format = (request.query_params.get("export_format") or "markdown").lower()
-        slug = (
-            "".join(c if c.isalnum() else "-" for c in collection.name.lower()).strip("-") or "api"
-        )
 
         if export_format == "markdown":
             content = DocsGeneratorService.render_markdown(collection)
             resp = HttpResponse(content, content_type="text/markdown; charset=utf-8")
-            resp["Content-Disposition"] = f'attachment; filename="{slug}.docs.md"'
+            resp["Content-Disposition"] = _content_disposition_attachment(
+                collection.name, ".docs.md"
+            )
             return resp
 
         if export_format == "html":
             content = DocsGeneratorService.render_html(collection)
             resp = HttpResponse(content, content_type="text/html; charset=utf-8")
-            resp["Content-Disposition"] = f'attachment; filename="{slug}.docs.html"'
+            resp["Content-Disposition"] = _content_disposition_attachment(
+                collection.name, ".docs.html"
+            )
             return resp
 
         if export_format == "openapi":

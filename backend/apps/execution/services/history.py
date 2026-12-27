@@ -69,6 +69,9 @@ class HistoryService:
     @staticmethod
     def clear_workspace_history(workspace_id: str) -> int:
         deleted_count, _ = RequestHistory.objects.filter(workspace_id=workspace_id).delete()
+        from apps.analytics.services import AnalyticsService
+
+        AnalyticsService.invalidate_workspace_cache(workspace_id)
         return deleted_count
 
     @staticmethod

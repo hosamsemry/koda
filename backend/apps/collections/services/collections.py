@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from django.db import transaction
-from django.db.models import Max
+from django.db.models import F, Max
 from rest_framework import status
 
 from apps.collections.models import ApiRequest, Collection, Folder
@@ -17,6 +17,43 @@ from apps.collections.services.auth_crypto import (
 from apps.core.exceptions import DomainError
 from apps.execution.services.secret_hosts import literal_host_key
 from apps.workspaces.models import Workspace
+
+MAX_FOLDER_DEPTH = 20
+
+
+def _folder_depth(folder: Folder | None) -> int:
+    depth = 0
+    cursor = folder
+    seen: set[str] = set()
+    while cursor is not None:
+        fid = str(cursor.id)
+        if fid in seen:
+            break
+        seen.add(fid)
+        depth += 1
+        cursor = cursor.parent
+    return depth
+
+
+def _subtree_height(folder: Folder) -> int:
+    """Height of the subtree rooted at `folder` (1 when it has no children)."""
+    children_by_parent: dict[str, list[str]] = {}
+    for fid, pid in Folder.objects.filter(collection_id=folder.collection_id).values_list(
+        "id", "parent_id"
+    ):
+        if pid is not None:
+            children_by_parent.setdefault(str(pid), []).append(str(fid))
+
+    def _walk(node_id: str, visited: set[str]) -> int:
+        if node_id in visited:
+            return 0
+        visited.add(node_id)
+        kids = children_by_parent.get(node_id, [])
+        if not kids:
+            return 1
+        return 1 + max(_walk(kid, visited) for kid in kids)
+
+    return _walk(str(folder.id), set())
 
 
 class CollectionService:
@@ -158,6 +195,12 @@ class CollectionService:
                 code="invalid_folder_parent",
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
+        if parent is not None and _folder_depth(parent) + 1 > MAX_FOLDER_DEPTH:
+            raise DomainError(
+                f"Folder nesting cannot exceed maximum depth of {MAX_FOLDER_DEPTH}.",
+                code="max_folder_depth_exceeded",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
         max_pos = Folder.objects.filter(collection=collection, parent=parent).aggregate(
             m=Max("position")
         )["m"]
@@ -190,6 +233,11 @@ class CollectionService:
                             code="circular_folder_parent",
                         )
                     cursor = cursor.parent
+                if _folder_depth(new_parent) + _subtree_height(folder) > MAX_FOLDER_DEPTH:
+                    raise DomainError(
+                        f"Folder nesting cannot exceed maximum depth of {MAX_FOLDER_DEPTH}.",
+                        code="max_folder_depth_exceeded",
+                    )
             folder.parent = new_parent
 
         if "name" in validated_data:
@@ -306,7 +354,15 @@ class CollectionService:
     @staticmethod
     @transaction.atomic
     def duplicate_request(req_obj: ApiRequest) -> ApiRequest:
-        return ApiRequest.objects.create(
+        from apps.testing.models import Assertion, VariableExtractor
+
+        ApiRequest.objects.filter(
+            collection=req_obj.collection,
+            folder=req_obj.folder,
+            position__gt=req_obj.position,
+        ).update(position=F("position") + 1)
+
+        cloned = ApiRequest.objects.create(
             collection=req_obj.collection,
             folder=req_obj.folder,
             name=f"{req_obj.name} (copy)"[:200],
@@ -327,6 +383,37 @@ class CollectionService:
             verify_ssl=req_obj.verify_ssl,
             position=req_obj.position + 1,
         )
+
+        assertions = [
+            Assertion(
+                request=cloned,
+                target=a.target,
+                property=a.property,
+                operator=a.operator,
+                expected_value=a.expected_value,
+                enabled=a.enabled,
+                position=a.position,
+            )
+            for a in req_obj.assertions.all()
+        ]
+        if assertions:
+            Assertion.objects.bulk_create(assertions)
+
+        extractors = [
+            VariableExtractor(
+                request=cloned,
+                source=e.source,
+                expression=e.expression,
+                target_variable=e.target_variable,
+                is_secret=e.is_secret,
+                enabled=e.enabled,
+            )
+            for e in req_obj.extractors.all()
+        ]
+        if extractors:
+            VariableExtractor.objects.bulk_create(extractors)
+
+        return cloned
 
     @staticmethod
     @transaction.atomic
@@ -363,7 +450,7 @@ class CollectionService:
             folder.position = int(entry["position"])
             folder.save(update_fields=["parent", "position", "updated_at"])
 
-        # Verify no cycles were introduced across batch parent updates
+        # Verify no cycles or excessive nesting depth were introduced across batch parent updates
         for folder in Folder.objects.filter(collection=collection).only("id", "parent_id"):
             seen: set[str] = {str(folder.id)}
             curr_parent = folder.parent_id
@@ -375,6 +462,11 @@ class CollectionService:
                         code="circular_folder_parent",
                     )
                 seen.add(pid)
+                if len(seen) > MAX_FOLDER_DEPTH:
+                    raise DomainError(
+                        f"Folder nesting cannot exceed maximum depth of {MAX_FOLDER_DEPTH}.",
+                        code="max_folder_depth_exceeded",
+                    )
                 parent_obj = valid_folders.get(pid)
                 curr_parent = parent_obj.parent_id if parent_obj else None
 

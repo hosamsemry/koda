@@ -16,10 +16,14 @@ import ssl
 import time
 import typing
 import urllib.request
+import zlib
+from urllib.parse import urlsplit
 
 import httpcore
 import httpx
+from rest_framework import status
 
+from apps.core.exceptions import DomainError
 from apps.execution.services.url_guard import resolve_public_addresses
 
 
@@ -135,11 +139,39 @@ class GuardedNetworkBackend(httpcore.NetworkBackend):
 
 
 def environment_proxies_configured() -> bool:
-    """True when httpx would route through a proxy taken from the environment/OS."""
+    """True when any actual HTTP/HTTPS proxy (excluding NO_PROXY) is configured in env/OS."""
     try:
-        return bool(urllib.request.getproxies())
+        raw_proxies = urllib.request.getproxies()
     except Exception:
         return False
+
+    # `urllib.request.getproxies()` places NO_PROXY under key "no", which is not a proxy.
+    proxies = {k.lower(): v for k, v in raw_proxies.items() if k.lower() != "no" and v}
+    return any(scheme in proxies for scheme in ("http", "https", "all"))
+
+
+def proxy_applies_to_url(url: str | None = None) -> bool:
+    """True when httpx would route `url` through an active env/OS proxy."""
+    if not environment_proxies_configured():
+        return False
+    if url is None:
+        return True
+    try:
+        raw_proxies = urllib.request.getproxies()
+    except Exception:
+        return False
+    proxies = {k.lower(): v for k, v in raw_proxies.items() if k.lower() != "no" and v}
+    parsed = urlsplit(url)
+    scheme = (parsed.scheme or "").lower()
+    hostname = parsed.hostname or ""
+    if hostname:
+        host_port = f"{hostname}:{parsed.port}" if parsed.port else hostname
+        try:
+            if urllib.request.proxy_bypass(hostname) or urllib.request.proxy_bypass(host_port):
+                return False
+        except Exception:
+            pass
+    return bool(proxies.get(scheme) or proxies.get("all"))
 
 
 def build_guarded_transport(
@@ -147,15 +179,16 @@ def build_guarded_transport(
     *,
     verify_ssl: bool = True,
     pin_public_ips: bool = False,
+    target_url: str | None = None,
 ) -> httpx.BaseTransport | None:
     """Return a transport enforcing the deadline (and IP pinning), or None behind a proxy.
 
     Passing an explicit transport makes httpx ignore HTTP(S)_PROXY, so when a proxy is
-    configured we return None and let httpx build its own proxy transport. In that case
-    the caller still enforces the deadline between body chunks, and target resolution
-    happens on the proxy.
+    configured for the target URL we return None and let httpx build its own proxy
+    transport. In that case the caller still enforces the deadline between body chunks,
+    and target resolution happens on the proxy.
     """
-    if environment_proxies_configured():
+    if proxy_applies_to_url(target_url):
         return None
 
     transport = httpx.HTTPTransport(verify=verify_ssl, retries=0)
@@ -172,3 +205,143 @@ def build_guarded_transport(
         network_backend=GuardedNetworkBackend(deadline, pin_public_ips=pin_public_ips),
     )
     return transport
+
+
+def read_bounded_response_body(
+    resp: httpx.Response,
+    *,
+    max_bytes: int,
+    deadline: Deadline,
+    raise_on_exceed: bool = False,
+    exceed_error_message: str = "Response exceeded maximum allowed size.",
+    exceed_error_code: str = "response_too_large",
+    exceed_status_code: int = status.HTTP_502_BAD_GATEWAY,
+) -> tuple[bytes, bool]:
+    """Read an httpx streaming response with strict bounds on compressed AND decompressed bytes.
+
+    Uses `resp.iter_raw()` + incremental `zlib.decompressobj(max_length=...)` so gzip/deflate
+    decompression bombs cannot expand past `max_bytes` inside a single read step.
+    """
+
+    def _handle_exceed() -> bool:
+        if raise_on_exceed:
+            raise DomainError(
+                exceed_error_message,
+                code=exceed_error_code,
+                status_code=exceed_status_code,
+            )
+        return True
+
+    # Eagerly constructed responses (e.g. httpx.MockTransport) already hold `_content`.
+    if hasattr(resp, "_content"):
+        if deadline.expired():
+            raise httpx.ReadTimeout("Total request deadline exceeded.")
+        content = resp._content  # noqa: SLF001
+        if len(content) > max_bytes:
+            _handle_exceed()
+            return content[:max_bytes], True
+        return content, False
+
+    raw_encoding = (resp.headers.get("content-encoding") or "").strip().lower()
+    encodings = [
+        enc.strip()
+        for enc in raw_encoding.split(",")
+        if enc.strip() and enc.strip() != "identity"
+    ]
+
+    decompressor: zlib._Decompress | None = None
+    is_deflate = False
+    first_chunk_seen = False
+    if len(encodings) == 1:
+        enc = encodings[0]
+        if enc in {"gzip", "x-gzip"}:
+            decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        elif enc == "deflate":
+            decompressor = zlib.decompressobj(zlib.MAX_WBITS)
+            is_deflate = True
+    elif len(encodings) > 1:
+        raise httpx.DecodingError(f"Unsupported chained Content-Encoding: {raw_encoding}")
+
+    chunks: list[bytes] = []
+    total_out = 0
+    total_raw = 0
+    max_raw_bytes = max(max_bytes * 4, 256 * 1024)
+    truncated = False
+
+    def _append_bounded(data: bytes) -> bool:
+        nonlocal total_out
+        if not data:
+            return False
+        remaining = max_bytes - total_out
+        if remaining <= 0:
+            return _handle_exceed()
+        if len(data) > remaining:
+            chunks.append(data[:remaining])
+            total_out += remaining
+            return _handle_exceed()
+        chunks.append(data)
+        total_out += len(data)
+        return False
+
+    for raw_chunk in resp.iter_raw():
+        if deadline.expired():
+            raise httpx.ReadTimeout("Total request deadline exceeded.")
+        if not raw_chunk:
+            continue
+        total_raw += len(raw_chunk)
+
+        if decompressor is None:
+            if _append_bounded(raw_chunk):
+                truncated = True
+                break
+            continue
+
+        if total_raw > max_raw_bytes:
+            truncated = _handle_exceed()
+            break
+
+        pending = raw_chunk
+        while pending:
+            remaining = max_bytes - total_out
+            if remaining <= 0:
+                truncated = _handle_exceed()
+                break
+            try:
+                out = decompressor.decompress(pending, remaining + 1)
+            except zlib.error as exc:
+                if is_deflate and not first_chunk_seen:
+                    # RFC 1951 raw deflate fallback when server omits zlib header
+                    decompressor = zlib.decompressobj(-zlib.MAX_WBITS)
+                    is_deflate = False
+                    try:
+                        out = decompressor.decompress(pending, remaining + 1)
+                    except zlib.error as inner_exc:
+                        raise httpx.DecodingError(
+                            f"Failed to decode deflate response: {inner_exc}"
+                        ) from inner_exc
+                else:
+                    raise httpx.DecodingError(
+                        f"Failed to decode compressed response: {exc}"
+                    ) from exc
+            first_chunk_seen = True
+            if _append_bounded(out):
+                truncated = True
+                break
+            pending = decompressor.unconsumed_tail
+            if pending and (max_bytes - total_out) <= 0:
+                truncated = _handle_exceed()
+                break
+        if truncated:
+            break
+
+    if not truncated and decompressor is not None:
+        remaining = max_bytes - total_out
+        if remaining >= 0:
+            try:
+                tail = decompressor.flush(remaining + 1)
+            except zlib.error as exc:
+                raise httpx.DecodingError(f"Failed to finalize compressed response: {exc}") from exc
+            if _append_bounded(tail):
+                truncated = True
+
+    return b"".join(chunks), truncated

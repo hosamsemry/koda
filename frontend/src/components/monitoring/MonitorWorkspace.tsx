@@ -10,7 +10,7 @@ import {
   RefreshCw,
   Save,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Area,
   AreaChart,
@@ -79,6 +79,15 @@ export function MonitorWorkspace({
   const [isActive, setIsActive] = useState(monitor.is_active);
   const [error, setError] = useState<string | null>(null);
   const [savedToast, setSavedToast] = useState(false);
+  const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   // Sync only when switching to a different monitor ID
   useEffect(() => {
@@ -140,7 +149,13 @@ export function MonitorWorkspace({
         },
       });
       setSavedToast(true);
-      setTimeout(() => setSavedToast(false), 1500);
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      toastTimerRef.current = window.setTimeout(() => {
+        setSavedToast(false);
+        toastTimerRef.current = null;
+      }, 1500);
     } catch (err) {
       setError(extractApiError(err));
     }
@@ -485,7 +500,12 @@ export function MonitorWorkspace({
                     {!a.is_acknowledged && (
                       <button
                         type="button"
-                        onClick={() => ackAlert.mutate(a.id)}
+                        onClick={() => {
+                          setError(null);
+                          ackAlert.mutate(a.id, {
+                            onError: (err) => setError(extractApiError(err)),
+                          });
+                        }}
                         title="Acknowledge alert"
                         className="shrink-0 rounded border border-slate-700 bg-slate-900 p-1 text-slate-300 hover:text-emerald-300"
                       >

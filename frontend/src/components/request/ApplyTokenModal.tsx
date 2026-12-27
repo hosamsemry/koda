@@ -1,5 +1,5 @@
 import { Eye, EyeOff, KeyRound, Lock, Plus, X } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { methodTextClass } from "../../lib/format";
 import type { DetectedToken } from "../../lib/tokenDetector";
@@ -39,16 +39,33 @@ export function ApplyTokenModal({
   const [prefix, setPrefix] = useState("Bearer");
   const [revealToken, setRevealToken] = useState(false);
   const [selectedTabIds, setSelectedTabIds] = useState<string[]>([]);
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
-    const primary = detectedTokens[0];
-    setSelectedCandidateId(primary?.id ?? "");
-    setTokenValue(primary?.token ?? "");
-    setPrefix(primary?.prefix ?? "Bearer");
-    setRevealToken(false);
-    setSelectedTabIds(otherTabs.map((t) => t.id));
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      const primary = detectedTokens[0];
+      setSelectedCandidateId(primary?.id ?? "");
+      setTokenValue(primary?.token ?? "");
+      setPrefix(primary?.prefix ?? "Bearer");
+      setRevealToken(false);
+      setSelectedTabIds(otherTabs.map((t) => t.id));
+    }
   }, [open, detectedTokens, otherTabs]);
+
+  // While open, only prune IDs of tabs that were closed without overwriting user selections/edits
+  useEffect(() => {
+    if (!open || !wasOpenRef.current) return;
+    const validIds = new Set(otherTabs.map((t) => t.id));
+    setSelectedTabIds((prev) => {
+      const next = prev.filter((id) => validIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [open, otherTabs]);
 
   useEffect(() => {
     if (!open) return;

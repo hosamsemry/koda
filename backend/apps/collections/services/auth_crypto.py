@@ -27,13 +27,38 @@ def decrypt_auth_config(encrypted: str) -> dict[str, Any]:
     return EncryptionService().decrypt_json(encrypted)
 
 
+def normalize_auth_config_dict(value: dict[str, Any]) -> dict[str, str]:
+    """Ensure auth_config keys are strings and all values are normalized scalar strings."""
+    normalized: dict[str, str] = {}
+    for key, val in value.items():
+        if not isinstance(key, str):
+            raise ValueError("Auth config keys must be strings.")
+        if val is None:
+            normalized[key] = ""
+        elif isinstance(val, str):
+            normalized[key] = val
+        elif isinstance(val, (bool, int, float)):
+            normalized[key] = str(val)
+        else:
+            raise ValueError(f"Auth config field '{key}' must be a string or scalar value.")
+    return normalized
+
+
+def _coerce_secret_scalar(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    return str(value)
+
+
 def mask_auth_config(encrypted: str) -> dict[str, Any]:
     """Return auth_config safe for API responses (secrets replaced with masked placeholder)."""
     raw = decrypt_auth_config(encrypted)
     masked: dict[str, Any] = {}
     for key, val in raw.items():
         if key in AUTH_SECRET_FIELDS:
-            masked[key] = MASKED_PLACEHOLDER if val else ""
+            masked[key] = MASKED_PLACEHOLDER if _coerce_secret_scalar(val) else ""
         else:
             masked[key] = val
     return masked
@@ -45,9 +70,10 @@ def is_literal_secret(value: Any) -> bool:
     A field holding only templates carries no secret of its own; the variables it names
     are guarded separately.
     """
-    if not isinstance(value, str) or not value or value == MASKED_PLACEHOLDER:
+    text = _coerce_secret_scalar(value)
+    if not text or text == MASKED_PLACEHOLDER:
         return False
-    return bool(_TEMPLATE.sub("", value).strip())
+    return bool(_TEMPLATE.sub("", text).strip())
 
 
 def has_literal_secret(config: dict[str, Any] | None) -> bool:
@@ -81,11 +107,12 @@ def merge_auth_config(
     fresh = False
     for key, val in incoming.items():
         if key in AUTH_SECRET_FIELDS and val == MASKED_PLACEHOLDER:
-            merged[key] = existing.get(key, "")
+            merged[key] = _coerce_secret_scalar(existing.get(key, ""))
             kept = kept or is_literal_secret(merged[key])
         else:
-            merged[key] = val
-            fresh = fresh or (key in AUTH_SECRET_FIELDS and is_literal_secret(val))
+            coerced = _coerce_secret_scalar(val) if key in AUTH_SECRET_FIELDS else val
+            merged[key] = coerced
+            fresh = fresh or (key in AUTH_SECRET_FIELDS and is_literal_secret(coerced))
 
     return AuthMergeResult(
         EncryptionService().encrypt_json(merged),

@@ -12,18 +12,22 @@ function describe(secret: SecretHostRequest["secrets"][number]): string {
 /** Asks before a stored secret is sent to a host it has not been sent to before. */
 export function SecretHostConfirmDialog() {
   const pending = useSecretHostPrompt((s) => s.pending);
+  const queueLength = useSecretHostPrompt((s) => s.queue.length);
   const answer = useSecretHostPrompt((s) => s.answer);
 
   useEffect(() => {
     if (!pending) return;
+    const currentId = pending.id;
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") answer(false);
+      if (e.key === "Escape") answer(false, currentId);
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [pending, answer]);
 
   if (!pending) return null;
+
+  const currentId = pending.id;
 
   return (
     <div
@@ -33,7 +37,7 @@ export function SecretHostConfirmDialog() {
       aria-labelledby="secret-host-title"
       aria-describedby="secret-host-body"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) answer(false);
+        if (e.target === e.currentTarget) answer(false, currentId);
       }}
     >
       <div className="w-full max-w-md rounded-xl border border-slate-800 bg-slate-900 shadow-2xl">
@@ -42,9 +46,16 @@ export function SecretHostConfirmDialog() {
             <ShieldAlert className="h-4 w-4" />
           </div>
           <div className="min-w-0 flex-1">
-            <h2 id="secret-host-title" className="text-sm font-semibold text-slate-100">
-              Send stored secrets to a new host?
-            </h2>
+            <div className="flex items-center justify-between gap-2">
+              <h2 id="secret-host-title" className="text-sm font-semibold text-slate-100">
+                Send stored secrets to a new host?
+              </h2>
+              {queueLength > 1 && (
+                <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                  1 of {queueLength}
+                </span>
+              )}
+            </div>
             <div id="secret-host-body" className="mt-1 text-xs leading-relaxed text-slate-400">
               <p>This request would send secrets Koda has stored for you to</p>
               <p className="my-2 break-all rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-sm text-slate-100">
@@ -67,14 +78,14 @@ export function SecretHostConfirmDialog() {
           <button
             type="button"
             autoFocus
-            onClick={() => answer(false)}
+            onClick={() => answer(false, currentId)}
             className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
           >
             Don’t send
           </button>
           <button
             type="button"
-            onClick={() => answer(true)}
+            onClick={() => answer(true, currentId)}
             className="rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400"
           >
             Allow and send

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from datetime import timedelta
 from typing import Any
 
@@ -25,10 +26,34 @@ RANGE_WINDOWS: dict[str, timedelta | None] = {
     "all": None,
 }
 ANALYTICS_CACHE_TTL_SECONDS = 30
+TERMINAL_TEST_RUN_STATUSES = (
+    TestRunStatus.PASSED,
+    TestRunStatus.FAILED,
+    TestRunStatus.ERROR,
+)
+
+
+def _canonical_workspace_id(workspace_id: str) -> str:
+    try:
+        return str(uuid.UUID(str(workspace_id)))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise DomainError("Invalid workspace ID.", code="invalid_workspace_id") from exc
 
 
 class AnalyticsService:
     """Computes workspace request, testing, and monitoring analytics with Redis caching."""
+
+    @staticmethod
+    def invalidate_workspace_cache(workspace_id: str) -> None:
+        try:
+            canonical_id = _canonical_workspace_id(workspace_id)
+        except DomainError:
+            return
+        keys = [f"getman:analytics:v1:{canonical_id}:{r}" for r in RANGE_WINDOWS]
+        try:
+            cache.delete_many(keys)
+        except Exception:
+            logger.warning("Analytics cache invalidation failed.", exc_info=True)
 
     @classmethod
     def get_dashboard(
@@ -44,6 +69,7 @@ class AnalyticsService:
                 code="invalid_analytics_range",
             )
 
+        workspace_id = _canonical_workspace_id(workspace_id)
         cache_key = f"getman:analytics:v1:{workspace_id}:{range_key}"
         if not bypass_cache:
             try:
@@ -138,8 +164,11 @@ class AnalyticsService:
             )[:10]
         ]
 
-        # Test suite analytics
-        runs_qs = TestRun.objects.filter(test_suite__workspace_id=workspace_id)
+        # Test suite analytics (only completed/terminal runs count toward pass rate & avg duration)
+        runs_qs = TestRun.objects.filter(
+            test_suite__workspace_id=workspace_id,
+            status__in=TERMINAL_TEST_RUN_STATUSES,
+        )
         if cutoff is not None:
             runs_qs = runs_qs.filter(created_at__gte=cutoff)
 

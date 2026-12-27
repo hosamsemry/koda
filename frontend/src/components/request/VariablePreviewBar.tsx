@@ -41,7 +41,9 @@ export function VariablePreviewBar({ tab, resolvedVariables }: VariablePreviewBa
               if (seg.type === "text") {
                 return <span key={idx}>{seg.text}</span>;
               }
-              const entry = resolvedVariables[seg.name];
+              const entry = Object.prototype.hasOwnProperty.call(resolvedVariables, seg.name)
+                ? resolvedVariables[seg.name]
+                : undefined;
               if (!entry) {
                 return (
                   <span
@@ -74,7 +76,9 @@ export function VariablePreviewBar({ tab, resolvedVariables }: VariablePreviewBa
       {/* Interactive variable chips with hover/focus popover */}
       <div className="flex flex-wrap items-center gap-1.5">
         {variableNames.map((name) => {
-          const entry = resolvedVariables[name];
+          const entry = Object.prototype.hasOwnProperty.call(resolvedVariables, name)
+            ? resolvedVariables[name]
+            : undefined;
           const isOpen = hoveredVar === name;
           return (
             <div

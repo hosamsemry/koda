@@ -82,129 +82,172 @@ function Find-ChromiumBrowser {
     return $null
 }
 
-# 1. Ensure Python virtual environment & backend packages
-$VenvPython = Join-Path $BackendDir ".venv\Scripts\python.exe"
-$VenvPip = Join-Path $BackendDir ".venv\Scripts\pip.exe"
-$VenvCelery = Join-Path $BackendDir ".venv\Scripts\celery.exe"
-
-if (-not (Test-Path $VenvPython)) {
-    $uv = Get-Command uv -ErrorAction SilentlyContinue
-    if ($uv) {
-        & $uv.Source venv (Join-Path $BackendDir ".venv") | Out-Null
-    } else {
-        python -m venv (Join-Path $BackendDir ".venv")
+function Show-ErrorDialog([string]$Title, [string]$Message) {
+    try {
+        Add-Type -AssemblyName PresentationFramework -ErrorAction SilentlyContinue
+        [System.Windows.MessageBox]::Show($Message, $Title, 'OK', 'Error') | Out-Null
+    } catch {
+        Write-Error "$Title`: $Message"
     }
 }
 
-$ReqFile = Join-Path $BackendDir "requirements.txt"
-$ReqHash = (Get-FileHash -Algorithm SHA256 $ReqFile).Hash
-$ReqStamp = Join-Path $BackendDir ".venv\.koda-deps.sha256"
-if (-not (Test-Path $ReqStamp) -or ((Get-Content $ReqStamp -Raw).Trim() -ne $ReqHash)) {
-    if (Test-Path $VenvPip) {
-        & $VenvPip install -q -r $ReqFile
-    } elseif (Get-Command uv -ErrorAction SilentlyContinue) {
-        uv pip install --python $VenvPython -r $ReqFile
-    } else {
-        & $VenvPython -m ensurepip --upgrade
-        & $VenvPip install -q -r $ReqFile
+function Assert-LastExitCode([string]$StepName) {
+    if ($LASTEXITCODE -ne 0) {
+        throw "$StepName failed with exit code $LASTEXITCODE. Check logs in $LogDir."
     }
-    Set-Content -Path $ReqStamp -Value $ReqHash -NoNewline
 }
-
-# 2. Ensure frontend node_modules
-$NodeModules = Join-Path $FrontendDir "node_modules"
-$LockFile = Join-Path $FrontendDir "package-lock.json"
-$LockHash = (Get-FileHash -Algorithm SHA256 $LockFile).Hash
-$LockStamp = Join-Path $NodeModules ".lock.sha256"
-if (-not (Test-Path $NodeModules) -or -not (Test-Path $LockStamp) -or ((Get-Content $LockStamp -Raw).Trim() -ne $LockHash)) {
-    Push-Location $FrontendDir
-    try { npm install --silent } finally { Pop-Location }
-    Set-Content -Path $LockStamp -Value $LockHash -NoNewline
-}
-
-# 3. Apply migrations (auto-selects PostgreSQL / MySQL / SQL Server / SQLite)
-Push-Location $BackendDir
-try {
-    & $VenvPython manage.py migrate --noinput *> (Join-Path $LogDir "migrate.log")
-} finally {
-    Pop-Location
-}
-
-$StartedProcs = New-Object System.Collections.Generic.List[System.Diagnostics.Process]
 
 try {
-    # 4. Start Django API if not already listening
-    if (-not (Test-TcpPort "127.0.0.1" $ApiPort)) {
-        $p = Start-Process -FilePath $VenvPython `
-            -ArgumentList "manage.py", "runserver", "--noreload", "127.0.0.1:$ApiPort" `
-            -WorkingDirectory $BackendDir `
-            -WindowStyle Hidden `
-            -RedirectStandardOutput (Join-Path $LogDir "backend.out.log") `
-            -RedirectStandardError (Join-Path $LogDir "backend.err.log") `
-            -PassThru
-        $StartedProcs.Add($p)
+    # 1. Ensure Python virtual environment & backend packages
+    $VenvPython = Join-Path $BackendDir ".venv\Scripts\python.exe"
+    $VenvPip = Join-Path $BackendDir ".venv\Scripts\pip.exe"
+    $VenvCelery = Join-Path $BackendDir ".venv\Scripts\celery.exe"
+
+    if (-not (Test-Path $VenvPython)) {
+        $uv = Get-Command uv -ErrorAction SilentlyContinue
+        if ($uv) {
+            & $uv.Source venv (Join-Path $BackendDir ".venv") | Out-Null
+        } else {
+            & python -m venv (Join-Path $BackendDir ".venv")
+        }
+        Assert-LastExitCode "Creating Python virtual environment"
     }
 
-    # 5. Start Celery worker + beat ONLY if Redis is reachable
-    if (($env:USE_REDIS -ne "false") -and (Test-TcpPort "127.0.0.1" 6379) -and (Test-Path $VenvCelery)) {
-        $w = Start-Process -FilePath $VenvCelery `
-            -ArgumentList "-A", "config", "worker", "--pool=threads", "--concurrency=4", "--loglevel=warning" `
-            -WorkingDirectory $BackendDir `
-            -WindowStyle Hidden `
-            -RedirectStandardOutput (Join-Path $LogDir "celery-worker.out.log") `
-            -RedirectStandardError (Join-Path $LogDir "celery-worker.err.log") `
-            -PassThru
-        $b = Start-Process -FilePath $VenvCelery `
-            -ArgumentList "-A", "config", "beat", "--loglevel=warning" `
-            -WorkingDirectory $BackendDir `
-            -WindowStyle Hidden `
-            -RedirectStandardOutput (Join-Path $LogDir "celery-beat.out.log") `
-            -RedirectStandardError (Join-Path $LogDir "celery-beat.err.log") `
-            -PassThru
-        $StartedProcs.Add($w)
-        $StartedProcs.Add($b)
+    $ReqFile = Join-Path $BackendDir "requirements.txt"
+    $ReqHash = (Get-FileHash -Algorithm SHA256 $ReqFile).Hash
+    $ReqStamp = Join-Path $BackendDir ".venv\.koda-deps.sha256"
+    if (-not (Test-Path $ReqStamp) -or ((Get-Content $ReqStamp -Raw).Trim() -ne $ReqHash)) {
+        if (Test-Path $VenvPip) {
+            & $VenvPip install -q -r $ReqFile
+        } elseif (Get-Command uv -ErrorAction SilentlyContinue) {
+            & uv pip install --python $VenvPython -r $ReqFile
+        } else {
+            & $VenvPython -m ensurepip --upgrade
+            Assert-LastExitCode "Bootstrapping pip"
+            & $VenvPip install -q -r $ReqFile
+        }
+        Assert-LastExitCode "Installing backend dependencies"
+        Set-Content -Path $ReqStamp -Value $ReqHash -NoNewline
     }
 
-    # 6. Start Vite UI if not already listening
-    if (-not (Test-TcpPort "127.0.0.1" $UiPort)) {
-        $v = Start-Process -FilePath "cmd.exe" `
-            -ArgumentList "/c", "npx vite --host 127.0.0.1 --port $UiPort --strictPort" `
-            -WorkingDirectory $FrontendDir `
-            -WindowStyle Hidden `
-            -RedirectStandardOutput (Join-Path $LogDir "frontend.out.log") `
-            -RedirectStandardError (Join-Path $LogDir "frontend.err.log") `
-            -PassThru
-        $StartedProcs.Add($v)
+    # 2. Ensure frontend node_modules
+    $NodeModules = Join-Path $FrontendDir "node_modules"
+    $LockFile = Join-Path $FrontendDir "package-lock.json"
+    $LockHash = (Get-FileHash -Algorithm SHA256 $LockFile).Hash
+    $LockStamp = Join-Path $NodeModules ".lock.sha256"
+    if (-not (Test-Path $NodeModules) -or -not (Test-Path $LockStamp) -or ((Get-Content $LockStamp -Raw).Trim() -ne $LockHash)) {
+        Push-Location $FrontendDir
+        try {
+            & npm install --silent
+            Assert-LastExitCode "Installing frontend dependencies"
+        } finally {
+            Pop-Location
+        }
+        Set-Content -Path $LockStamp -Value $LockHash -NoNewline
     }
 
-    [void](Wait-HttpReady $HealthUrl 25)
-    [void](Wait-HttpReady $UiUrl 25)
+    # 3. Apply migrations (auto-selects PostgreSQL / MySQL / SQL Server / SQLite)
+    Push-Location $BackendDir
+    try {
+        & $VenvPython manage.py migrate --noinput *> (Join-Path $LogDir "migrate.log")
+        Assert-LastExitCode "Applying database migrations"
+    } finally {
+        Pop-Location
+    }
 
-    # 7. Open frameless desktop app window
-    $Browser = Find-ChromiumBrowser
-    if ($Browser) {
-        $browserProc = Start-Process -FilePath $Browser `
-            -ArgumentList `
-                "--app=$UiUrl", `
-                "--user-data-dir=$ProfileDir", `
-                "--window-size=1440,900", `
-                "--no-first-run", `
-                "--no-default-browser-check" `
-            -PassThru
-        $browserProc.WaitForExit()
+    # Configure custom-port proxy & CORS origins for child processes
+    $ExtraCors = "http://127.0.0.1:$UiPort,http://localhost:$UiPort"
+    if ($env:CORS_ALLOWED_ORIGINS) {
+        $env:CORS_ALLOWED_ORIGINS = "$($env:CORS_ALLOWED_ORIGINS),$ExtraCors"
     } else {
-        $KeepRunning = $true
-        Start-Process $UiUrl
+        $env:CORS_ALLOWED_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000,$ExtraCors"
     }
-} finally {
-    if (-not $KeepRunning) {
-        foreach ($proc in $StartedProcs) {
-            if ($proc -and -not $proc.HasExited) {
-                try {
-                    # Kill process tree cleanly on Windows (e.g. cmd.exe -> node vite)
-                    & taskkill /PID $proc.Id /T /F 2>$null | Out-Null
-                } catch {}
+    $env:VITE_PROXY_TARGET = "http://127.0.0.1:$ApiPort"
+
+    $StartedProcs = New-Object System.Collections.Generic.List[System.Diagnostics.Process]
+
+    try {
+        # 4. Start Django API if not already listening
+        if (-not (Test-TcpPort "127.0.0.1" $ApiPort)) {
+            $p = Start-Process -FilePath $VenvPython `
+                -ArgumentList "manage.py", "runserver", "--noreload", "127.0.0.1:$ApiPort" `
+                -WorkingDirectory $BackendDir `
+                -WindowStyle Hidden `
+                -RedirectStandardOutput (Join-Path $LogDir "backend.out.log") `
+                -RedirectStandardError (Join-Path $LogDir "backend.err.log") `
+                -PassThru
+            $StartedProcs.Add($p)
+        }
+
+        # 5. Start Celery worker + beat ONLY if Redis is reachable
+        if (($env:USE_REDIS -ne "false") -and (Test-TcpPort "127.0.0.1" 6379) -and (Test-Path $VenvCelery)) {
+            $w = Start-Process -FilePath $VenvCelery `
+                -ArgumentList "-A", "config", "worker", "--pool=threads", "--concurrency=4", "--loglevel=warning" `
+                -WorkingDirectory $BackendDir `
+                -WindowStyle Hidden `
+                -RedirectStandardOutput (Join-Path $LogDir "celery-worker.out.log") `
+                -RedirectStandardError (Join-Path $LogDir "celery-worker.err.log") `
+                -PassThru
+            $b = Start-Process -FilePath $VenvCelery `
+                -ArgumentList "-A", "config", "beat", "--loglevel=warning" `
+                -WorkingDirectory $BackendDir `
+                -WindowStyle Hidden `
+                -RedirectStandardOutput (Join-Path $LogDir "celery-beat.out.log") `
+                -RedirectStandardError (Join-Path $LogDir "celery-beat.err.log") `
+                -PassThru
+            $StartedProcs.Add($w)
+            $StartedProcs.Add($b)
+        }
+
+        # 6. Start Vite UI if not already listening
+        if (-not (Test-TcpPort "127.0.0.1" $UiPort)) {
+            $v = Start-Process -FilePath "cmd.exe" `
+                -ArgumentList "/c", "npx vite --host 127.0.0.1 --port $UiPort --strictPort" `
+                -WorkingDirectory $FrontendDir `
+                -WindowStyle Hidden `
+                -RedirectStandardOutput (Join-Path $LogDir "frontend.out.log") `
+                -RedirectStandardError (Join-Path $LogDir "frontend.err.log") `
+                -PassThru
+            $StartedProcs.Add($v)
+        }
+
+        if (-not (Wait-HttpReady $HealthUrl 25)) {
+            throw "Koda API failed to start on $HealthUrl. Check logs in $LogDir."
+        }
+        if (-not (Wait-HttpReady $UiUrl 25)) {
+            throw "Koda UI failed to start on $UiUrl. Check logs in $LogDir."
+        }
+
+        # 7. Open frameless desktop app window
+        $Browser = Find-ChromiumBrowser
+        if ($Browser) {
+            $QuotedProfileArg = "`"--user-data-dir=$ProfileDir`""
+            $browserProc = Start-Process -FilePath $Browser `
+                -ArgumentList `
+                    "--app=$UiUrl", `
+                    $QuotedProfileArg, `
+                    "--window-size=1440,900", `
+                    "--no-first-run", `
+                    "--no-default-browser-check" `
+                -PassThru
+            $browserProc.WaitForExit()
+        } else {
+            $KeepRunning = $true
+            Start-Process $UiUrl
+        }
+    } finally {
+        if (-not $KeepRunning) {
+            foreach ($proc in $StartedProcs) {
+                if ($proc -and -not $proc.HasExited) {
+                    try {
+                        # Kill process tree cleanly on Windows (e.g. cmd.exe -> node vite)
+                        & taskkill /PID $proc.Id /T /F 2>$null | Out-Null
+                    } catch {}
+                }
             }
         }
     }
+} catch {
+    Show-ErrorDialog "Koda failed to start" "$($_.Exception.Message)`n`nLogs directory: $LogDir"
+    exit 1
 }

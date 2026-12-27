@@ -10,6 +10,8 @@ import type {
   VariableExtractorRule,
 } from "../types/testing";
 import { COLLECTIONS_TREE_KEY } from "./useCollections";
+import { HISTORY_KEY } from "./useExecution";
+import { ANALYTICS_KEY } from "./useMonitoring";
 
 export const TEST_SUITES_KEY = ["test-suites"] as const;
 export const TEST_RUNS_KEY = ["test-runs"] as const;
@@ -61,6 +63,7 @@ export interface TestSuitePayload {
   schedule_enabled?: boolean;
   cron_expression?: string;
   steps?: {
+    id?: string;
     request: string;
     enabled: boolean;
     continue_on_failure: boolean;
@@ -76,7 +79,7 @@ export function useCreateTestSuite() {
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: TEST_SUITES_KEY });
-      qc.invalidateQueries({ queryKey: ["analytics"] });
+      qc.invalidateQueries({ queryKey: ANALYTICS_KEY });
     },
   });
 }
@@ -102,7 +105,7 @@ export function useDeleteTestSuite() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: TEST_SUITES_KEY });
       qc.invalidateQueries({ queryKey: TEST_RUNS_KEY });
-      qc.invalidateQueries({ queryKey: ["analytics"] });
+      qc.invalidateQueries({ queryKey: ANALYTICS_KEY });
     },
   });
 }
@@ -129,8 +132,8 @@ export function useRunTestSuite() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: TEST_SUITES_KEY });
       qc.invalidateQueries({ queryKey: TEST_RUNS_KEY });
-      qc.invalidateQueries({ queryKey: ["request-history"] });
-      qc.invalidateQueries({ queryKey: ["analytics"] });
+      qc.invalidateQueries({ queryKey: HISTORY_KEY });
+      qc.invalidateQueries({ queryKey: ANALYTICS_KEY });
     },
   });
 }

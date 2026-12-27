@@ -50,13 +50,19 @@ export function HistoryPanel({ workspaceId }: HistoryPanelProps) {
   const totalCount = data?.count ?? 0;
 
   async function handleSelect(item: HistoryListItem) {
+    const originatingWorkspaceId = workspaceId;
     setLoadingId(item.id);
     setLoadError(null);
     try {
       const detail = await fetchHistoryDetail(item.id);
+      if (useRequestStore.getState().currentWorkspaceId !== originatingWorkspaceId) {
+        return;
+      }
       loadFromHistory(detail);
     } catch (err) {
-      setLoadError(extractApiError(err));
+      if (useRequestStore.getState().currentWorkspaceId === originatingWorkspaceId) {
+        setLoadError(extractApiError(err));
+      }
     } finally {
       setLoadingId(null);
     }

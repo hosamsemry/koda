@@ -43,7 +43,12 @@ export function VariableTableModal({
   environmentId,
   onClose,
 }: VariableTableModalProps) {
-  const { data: fetchedVars, isLoading } = useScopedVariables({
+  const {
+    data: fetchedVars,
+    isLoading,
+    isError,
+    error: fetchError,
+  } = useScopedVariables({
     workspaceId,
     scope,
     collectionId,
@@ -57,14 +62,16 @@ export function VariableTableModal({
   const [error, setError] = useState<string | null>(null);
   const hydratedSessionRef = useRef(false);
 
+  // Reset local editor rows whenever the modal closes or switches target scope/entity
   useEffect(() => {
-    if (!open) {
-      hydratedSessionRef.current = false;
-      setRevealValues(false);
-      setError(null);
-      return;
-    }
-    if (hydratedSessionRef.current) return;
+    hydratedSessionRef.current = false;
+    setRows([emptyVarRow()]);
+    setRevealValues(false);
+    setError(null);
+  }, [open, workspaceId, scope, collectionId, environmentId]);
+
+  useEffect(() => {
+    if (!open || hydratedSessionRef.current) return;
     if (fetchedVars) {
       hydratedSessionRef.current = true;
       const mapped: EditableVarRow[] = fetchedVars.map((v) => ({
@@ -78,6 +85,8 @@ export function VariableTableModal({
   }, [open, fetchedVars]);
 
   if (!open) return null;
+
+  const displayError = error ?? (isError ? extractApiError(fetchError) : null);
 
   function updateRow(localId: string, patch: Partial<EditableVarRow>) {
     setRows((prev) => {
@@ -99,7 +108,7 @@ export function VariableTableModal({
 
   async function handleSave(e: FormEvent) {
     e.preventDefault();
-    if (!workspaceId) return;
+    if (!workspaceId || isLoading || isError) return;
     setError(null);
 
     const payloadVars: ScopedVariable[] = rows
@@ -160,9 +169,9 @@ export function VariableTableModal({
         </div>
 
         <form onSubmit={handleSave} className="flex min-h-0 flex-1 flex-col">
-          {error && (
+          {displayError && (
             <div className="mx-5 mt-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-              {error}
+              {displayError}
             </div>
           )}
 
@@ -176,6 +185,10 @@ export function VariableTableModal({
           <div className="min-h-0 flex-1 overflow-y-auto px-5 py-3">
             {isLoading ? (
               <div className="py-8 text-center text-xs text-slate-500">Loading variables...</div>
+            ) : isError ? (
+              <div className="py-8 text-center text-xs text-rose-300">
+                Could not load existing variables. Close and reopen to retry before saving.
+              </div>
             ) : (
               <div className="overflow-hidden rounded-lg border border-slate-800">
                 <div className="grid grid-cols-[28px_1fr_1.4fr_76px_32px] items-center gap-2 border-b border-slate-800 bg-slate-950/80 px-3 py-2 text-[11px] font-medium text-slate-400">
@@ -285,7 +298,7 @@ export function VariableTableModal({
             </button>
             <button
               type="submit"
-              disabled={syncVars.isPending}
+              disabled={syncVars.isPending || isLoading || isError}
               className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
             >
               {syncVars.isPending ? "Saving..." : "Save Variables"}

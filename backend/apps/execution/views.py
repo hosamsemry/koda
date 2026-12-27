@@ -12,6 +12,7 @@ from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from apps.core.exceptions import DomainError
+from apps.execution.models import AuthType
 from apps.execution.serializers import (
     ClearHistorySerializer,
     ExecuteRequestSerializer,
@@ -24,14 +25,18 @@ from apps.execution.services.executor import (
     ExecutionRequest,
     KeyValueItem,
     RequestExecutionService,
+    assert_no_secret_in_url_authority,
+    scrub_domain_error,
 )
 from apps.execution.services.history import HistoryService
 from apps.execution.services.secret_hosts import (
+    KIND_COLLECTION_AUTH,
     KIND_REQUEST_AUTH,
     KIND_VARIABLE,
     GuardedSecret,
     SecretHostPolicy,
 )
+from apps.execution.services.url_guard import UrlSafetyService
 
 _execution_slots: threading.BoundedSemaphore | None = None
 _execution_slots_lock = threading.Lock()
@@ -167,29 +172,67 @@ class OAuth2TokenView(APIView):
                     field="auth_allowed_hosts",
                 )
             )
+        elif (
+            not used_stored_secret
+            and collection is not None
+            and collection.default_auth_type == AuthType.OAUTH2
+            and collection.default_auth_config_encrypted
+        ):
+            decrypted_cfg, used_collection_secret = resolve_execution_auth_config_tracked(
+                raw_cfg,
+                collection.default_auth_config_encrypted,
+            )
+            if used_collection_secret:
+                guarded.append(
+                    GuardedSecret(
+                        kind=KIND_COLLECTION_AUTH,
+                        name=collection.name,
+                        obj=collection,
+                        field="default_auth_allowed_hosts",
+                    )
+                )
+
+        all_secrets: list[str] = []
         if workspace is not None:
             var_ctx = VariableResolverService.build_context(
                 workspace_id=str(workspace.id),
                 collection_id=str(collection.id) if collection else None,
                 environment_id=str(environment.id) if environment else None,
             )
+            assert_no_secret_in_url_authority(
+                str(decrypted_cfg.get("token_url") or ""), var_ctx.secret_keys
+            )
             decrypted_cfg = VariableResolverService.resolve_dict(decrypted_cfg, var_ctx)
+            all_secrets.extend(var_ctx.secret_values)
             guarded.extend(
                 GuardedSecret(kind=KIND_VARIABLE, name=key, obj=var, field="allowed_hosts")
                 for key, var in var_ctx.used_secret_variables.items()
             )
 
+        resolved_client_secret = str(decrypted_cfg.get("client_secret") or "")
+        if resolved_client_secret:
+            all_secrets.append(resolved_client_secret)
+
         token_url = str(decrypted_cfg.get("token_url") or "")
-        SecretHostPolicy.enforce(guarded, token_url, d.get("allow_secret_hosts") or [])
+        try:
+            # Validate URL safety before recording any host approvals (MED-02)
+            safe_token_url = UrlSafetyService.validate_and_prepare(token_url)
+            SecretHostPolicy.enforce(guarded, safe_token_url, d.get("allow_secret_hosts") or [])
+        except DomainError as exc:
+            raise scrub_domain_error(exc, all_secrets) from exc
 
         with execution_slot():
-            token_data = AuthInjectorService.fetch_oauth2_client_credentials(
-                token_url=token_url,
-                client_id=str(decrypted_cfg.get("client_id") or ""),
-                client_secret=str(decrypted_cfg.get("client_secret") or ""),
-                scope=str(decrypted_cfg.get("scope") or ""),
-                audience=str(decrypted_cfg.get("audience") or ""),
-            )
+            try:
+                token_data = AuthInjectorService.fetch_oauth2_client_credentials(
+                    token_url=safe_token_url,
+                    client_id=str(decrypted_cfg.get("client_id") or ""),
+                    client_secret=resolved_client_secret,
+                    scope=str(decrypted_cfg.get("scope") or ""),
+                    audience=str(decrypted_cfg.get("audience") or ""),
+                    extra_secrets=all_secrets,
+                )
+            except DomainError as exc:
+                raise scrub_domain_error(exc, all_secrets) from exc
         return Response(token_data, status=status.HTTP_200_OK)
 
 

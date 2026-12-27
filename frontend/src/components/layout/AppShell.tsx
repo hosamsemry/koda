@@ -287,6 +287,7 @@ export function AppShell() {
             <DocsViewer collectionId={effectiveDocCollectionId} />
           ) : activeNavSection === "monitors" && selectedMonitor && activeWorkspace ? (
             <MonitorWorkspace
+              key={selectedMonitor.id}
               workspaceId={activeWorkspace.id}
               monitor={selectedMonitor}
               environments={environments}
@@ -297,6 +298,7 @@ export function AppShell() {
             />
           ) : activeNavSection === "tests" && selectedSuite && activeWorkspace ? (
             <TestSuiteWorkspace
+              key={selectedSuite.id}
               workspaceId={activeWorkspace.id}
               suite={selectedSuite}
               environments={environments}

@@ -207,8 +207,8 @@ export const useRequestStore = create<RequestBuilderState>((set, get) => ({
     if (state.currentWorkspaceId) {
       nextTabsByWs[state.currentWorkspaceId] = state.tabs;
       nextActiveByWs[state.currentWorkspaceId] = state.activeTabId;
-    } else {
-      // First workspace initialization adopts the initial tab cleanly
+    } else if (!nextTabsByWs[workspaceId] || nextTabsByWs[workspaceId].length === 0) {
+      // First workspace initialization adopts the initial tab only if target workspace has no saved tabs
       nextTabsByWs[workspaceId] = state.tabs;
       nextActiveByWs[workspaceId] = state.activeTabId;
     }
@@ -236,6 +236,16 @@ export const useRequestStore = create<RequestBuilderState>((set, get) => ({
       const nextActiveByWs = { ...state.activeTabByWorkspace };
       delete nextTabsByWs[workspaceId];
       delete nextActiveByWs[workspaceId];
+      if (state.currentWorkspaceId === workspaceId) {
+        const fresh = createDefaultTab();
+        return {
+          currentWorkspaceId: null,
+          tabsByWorkspace: nextTabsByWs,
+          activeTabByWorkspace: nextActiveByWs,
+          tabs: [fresh],
+          activeTabId: fresh.id,
+        };
+      }
       return {
         tabsByWorkspace: nextTabsByWs,
         activeTabByWorkspace: nextActiveByWs,

@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qsl, unquote, unquote_plus, urlencode, urlparse, urlsplit, urlunparse
 
 import httpx
-from django.conf import settings
 from rest_framework import status
 
 from apps.collections.models import ApiRequest, Collection
@@ -23,16 +24,23 @@ from apps.core.exceptions import DomainError
 from apps.core.services.crypto import (
     REDACTED_VALUE,
     is_sensitive_key,
-    redact_json_value,
+    redact_json_secrets,
     redact_mapping,
+    redact_secrets_in_structure,
     redact_secrets_in_text,
     redact_url_query,
+    scrub_urls_in_text,
 )
+from apps.core.services.settings_compat import get_compat_setting
 from apps.environments.models import Environment
-from apps.environments.services.resolver import VariableResolverService
+from apps.environments.services.resolver import VAR_PATTERN, VariableResolverService
 from apps.execution.models import AuthType, BodyType, HttpMethod, RequestHistory
 from apps.execution.services.auth import AuthInjectorService
-from apps.execution.services.net import Deadline, build_guarded_transport
+from apps.execution.services.net import (
+    Deadline,
+    build_guarded_transport,
+    read_bounded_response_body,
+)
 from apps.execution.services.secret_hosts import (
     KIND_COLLECTION_AUTH,
     KIND_REQUEST_AUTH,
@@ -48,6 +56,38 @@ logger = logging.getLogger(__name__)
 
 MAX_HISTORY_BODY_CHARS = 512 * 1024  # 512 KB stored preview in PostgreSQL
 MAX_REDIRECTS = 10
+
+
+def assert_no_secret_in_url_authority(raw_url: str, secret_keys: set[str]) -> None:
+    """Reject secret variable interpolation in URL scheme, userinfo, host, or port (CRIT-01)."""
+    if not raw_url or not secret_keys or "{{" not in raw_url:
+        return
+    trimmed = raw_url.strip()
+    if "://" in trimmed:
+        scheme_part, rest = trimmed.split("://", 1)
+        authority_part = re.split(r"[/?#]", rest, maxsplit=1)[0]
+        candidate_vars = set(VAR_PATTERN.findall(scheme_part)) | set(
+            VAR_PATTERN.findall(authority_part)
+        )
+    else:
+        head = re.split(r"[/?#]", trimmed, maxsplit=1)[0]
+        candidate_vars = set(VAR_PATTERN.findall(head))
+    if candidate_vars & secret_keys:
+        raise DomainError(
+            "Secret variables cannot be used in a URL scheme, hostname, port, or credentials.",
+            code="secret_in_url_authority",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+
+def scrub_domain_error(exc: DomainError, secrets: list[str]) -> DomainError:
+    """Scrub secret values and embedded URL credentials from a DomainError before surfacing."""
+    exc.message = scrub_urls_in_text(
+        redact_secrets_in_text(exc.message, secrets, case_insensitive=True)
+    )
+    if exc.details is not None:
+        exc.details = redact_secrets_in_structure(exc.details, secrets, case_insensitive=True)
+    return exc
 
 
 @dataclass
@@ -157,15 +197,23 @@ class RequestExecutionService:
             runtime_overrides=req.runtime_variables,
         )
 
+        # Block secret variable interpolation in URL scheme/authority before resolution
+        assert_no_secret_in_url_authority(req.url, var_ctx.secret_keys)
+
         resolved_url_input = VariableResolverService.resolve_text(req.url, var_ctx)
-        prepared_url = UrlSafetyService.validate_and_prepare(resolved_url_input)
+        try:
+            prepared_url = UrlSafetyService.validate_and_prepare(resolved_url_input)
+        except DomainError as exc:
+            raise scrub_domain_error(exc, list(var_ctx.secret_values)) from exc
 
         # Build headers from user-provided enabled items (case-insensitive dedupe, last wins)
         outgoing_headers: dict[str, str] = {}
         header_key_by_lower: dict[str, str] = {}
         for item in req.headers:
+            if not item.enabled or not item.key.strip():
+                continue
             clean_key = VariableResolverService.resolve_text(item.key.strip(), var_ctx)
-            if item.enabled and clean_key:
+            if clean_key:
                 clean_val = VariableResolverService.resolve_text(item.value, var_ctx)
                 lower = clean_key.lower()
                 if lower in header_key_by_lower:
@@ -205,7 +253,7 @@ class RequestExecutionService:
                         field="default_auth_allowed_hosts",
                     )
                 )
-        else:
+        elif effective_auth_type != AuthType.NONE:
             merged_auth_config, used_stored_auth = resolve_execution_auth_config_tracked(
                 req.auth_config,
                 req.api_request.auth_config_encrypted if req.api_request else "",
@@ -221,7 +269,14 @@ class RequestExecutionService:
                         field="auth_allowed_hosts",
                     )
                 )
-        resolved_auth_config = VariableResolverService.resolve_dict(merged_auth_config, var_ctx)
+        else:
+            merged_auth_config = {}
+
+        resolved_auth_config = (
+            VariableResolverService.resolve_dict(merged_auth_config, var_ctx)
+            if effective_auth_type != AuthType.NONE
+            else {}
+        )
 
         # Apply auth injection
         auth_result = AuthInjectorService.build_auth(effective_auth_type, resolved_auth_config)
@@ -233,17 +288,30 @@ class RequestExecutionService:
                 outgoing_headers[auth_key] = auth_val
         extra_params.extend(auth_result.query_params)
 
+        if "accept-encoding" not in {k.lower() for k in outgoing_headers}:
+            outgoing_headers["Accept-Encoding"] = "gzip, deflate"
+
         final_request_url = _merge_query_params(prepared_url, extra_params)
 
-        resolved_body_raw = VariableResolverService.resolve_text(req.body_raw, var_ctx)
-        resolved_body_form = [
-            KeyValueItem(
-                key=VariableResolverService.resolve_text(item.key, var_ctx),
-                value=VariableResolverService.resolve_text(item.value, var_ctx),
-                enabled=item.enabled,
-            )
-            for item in req.body_form
-        ]
+        # Only resolve templates inside the active body mode (LOW-01)
+        resolved_body_raw = (
+            VariableResolverService.resolve_text(req.body_raw, var_ctx)
+            if req.body_type in (BodyType.JSON, BodyType.RAW)
+            else ""
+        )
+        resolved_body_form = (
+            [
+                KeyValueItem(
+                    key=VariableResolverService.resolve_text(item.key, var_ctx),
+                    value=VariableResolverService.resolve_text(item.value, var_ctx),
+                    enabled=item.enabled,
+                )
+                for item in req.body_form
+                if item.enabled and item.key.strip()
+            ]
+            if req.body_type in (BodyType.URLENCODED, BodyType.FORM_DATA)
+            else []
+        )
 
         # Build body kwargs
         body_kwargs, body_snapshot = _build_request_body(
@@ -260,31 +328,67 @@ class RequestExecutionService:
             GuardedSecret(kind=KIND_VARIABLE, name=key, obj=var, field="allowed_hosts")
             for key, var in var_ctx.used_secret_variables.items()
         )
-        SecretHostPolicy.enforce(guarded_secrets, final_request_url, req.approved_secret_hosts)
+        try:
+            SecretHostPolicy.enforce(guarded_secrets, final_request_url, req.approved_secret_hosts)
+        except DomainError as exc:
+            raise scrub_domain_error(exc, all_secrets) from exc
         first_host = host_key(final_request_url)
+        first_scheme = urlsplit(final_request_url).scheme.lower()
 
-        # Resolve timeout bounds
-        default_timeout_ms = getattr(settings, "GETMAN_DEFAULT_REQUEST_TIMEOUT_MS", 30_000)
-        max_timeout_ms = getattr(settings, "GETMAN_MAX_REQUEST_TIMEOUT_MS", 120_000)
+        # Resolve timeout and response-size bounds (honoring KODA_* with GETMAN_* fallback)
+        default_timeout_ms = int(
+            get_compat_setting(
+                "KODA_DEFAULT_REQUEST_TIMEOUT_MS", "GETMAN_DEFAULT_REQUEST_TIMEOUT_MS", 30_000
+            )
+        )
+        max_timeout_ms = int(
+            get_compat_setting(
+                "KODA_MAX_REQUEST_TIMEOUT_MS", "GETMAN_MAX_REQUEST_TIMEOUT_MS", 120_000
+            )
+        )
         requested_timeout_ms = (
             req.timeout_ms or req.workspace.default_timeout_ms or default_timeout_ms
         )
         effective_timeout_ms = max(1_000, min(requested_timeout_ms, max_timeout_ms))
-        max_response_bytes = getattr(settings, "GETMAN_MAX_RESPONSE_SIZE_BYTES", 10 * 1024 * 1024)
+        max_response_bytes = int(
+            get_compat_setting(
+                "KODA_MAX_RESPONSE_SIZE_BYTES",
+                "GETMAN_MAX_RESPONSE_SIZE_BYTES",
+                10 * 1024 * 1024,
+            )
+        )
 
         def _validate_redirect_request(httpx_req: httpx.Request) -> None:
-            rewritten = UrlSafetyService.validate_and_prepare(str(httpx_req.url))
-            if rewritten != str(httpx_req.url):
-                httpx_req.url = httpx.URL(rewritten)
-            # A redirect must not carry stored secrets on to a host nobody approved.
-            if (
-                guarded_secrets
-                and host_key(str(httpx_req.url)) != first_host
-                and _request_carries_secret(httpx_req, all_secrets)
-            ):
-                SecretHostPolicy.enforce(
-                    guarded_secrets, str(httpx_req.url), req.approved_secret_hosts
-                )
+            try:
+                rewritten = UrlSafetyService.validate_and_prepare(str(httpx_req.url))
+                if rewritten != str(httpx_req.url):
+                    httpx_req.url = httpx.URL(rewritten)
+                redirect_url = str(httpx_req.url)
+                redirect_scheme = urlsplit(redirect_url).scheme.lower()
+                # Block HTTPS -> HTTP downgrade while carrying stored secrets (MED-02)
+                if (
+                    guarded_secrets
+                    and first_scheme == "https"
+                    and redirect_scheme == "http"
+                    and _request_carries_secret(httpx_req, all_secrets)
+                ):
+                    raise DomainError(
+                        "Refused to follow an HTTPS-to-HTTP redirect while carrying "
+                        "stored secrets.",
+                        code="insecure_secret_redirect",
+                        status_code=status.HTTP_409_CONFLICT,
+                    )
+                # A redirect must not carry stored secrets on to a host nobody approved.
+                if (
+                    guarded_secrets
+                    and host_key(redirect_url) != first_host
+                    and _request_carries_secret(httpx_req, all_secrets)
+                ):
+                    SecretHostPolicy.enforce(
+                        guarded_secrets, redirect_url, req.approved_secret_hosts
+                    )
+            except DomainError as exc:
+                raise scrub_domain_error(exc, all_secrets) from exc
 
         # One wall-clock budget for the whole exchange: connect, TLS, headers, body and
         # any redirects. httpx's own timeout only bounds each individual socket read.
@@ -294,6 +398,7 @@ class RequestExecutionService:
                 deadline,
                 verify_ssl=req.verify_ssl,
                 pin_public_ips=private_ip_guard_enabled(),
+                target_url=final_request_url,
             )
 
         started = time.perf_counter()
@@ -326,47 +431,37 @@ class RequestExecutionService:
                     **body_kwargs,
                 ) as resp:
                     status_code = resp.status_code
-                    status_text = resp.reason_phrase or ""
+                    status_text = (resp.reason_phrase or "").replace("\x00", "\ufffd")[:120]
                     final_url = str(resp.url)
                     redirect_count = len(resp.history)
                     response_headers = dict(resp.headers)
-                    content_type = resp.headers.get("content-type", "")
+                    content_type = (
+                        (resp.headers.get("content-type", "") or "").replace("\x00", "\ufffd")[:255]
+                    )
                     headers_size = sum(
                         len(k.encode("utf-8")) + len(v.encode("utf-8")) + 4
                         for k, v in resp.headers.items()
                     )
 
-                    chunks: list[bytes] = []
-                    total_bytes = 0
-                    for chunk in resp.iter_bytes():
-                        if deadline.expired():
-                            raise httpx.ReadTimeout("Total request deadline exceeded.")
-                        if not chunk:
-                            continue
-                        remaining = max_response_bytes - total_bytes
-                        if remaining <= 0:
-                            truncated = True
-                            break
-                        if len(chunk) > remaining:
-                            chunks.append(chunk[:remaining])
-                            total_bytes += remaining
-                            truncated = True
-                            break
-                        chunks.append(chunk)
-                        total_bytes += len(chunk)
-
-                    raw_bytes = b"".join(chunks)
-                    response_size = total_bytes
+                    raw_bytes, truncated = read_bounded_response_body(
+                        resp,
+                        max_bytes=max_response_bytes,
+                        deadline=deadline,
+                    )
+                    response_size = len(raw_bytes)
                     encoding = resp.encoding or "utf-8"
                     response_body = raw_bytes.decode(encoding, errors="replace").replace(
                         "\x00", "\ufffd"
                     )
 
-        except DomainError:
-            raise
+        except DomainError as exc:
+            raise scrub_domain_error(exc, all_secrets) from exc
         except httpx.InvalidURL as exc:
+            sanitized = scrub_urls_in_text(
+                redact_secrets_in_text(str(exc), all_secrets, case_insensitive=True)
+            )
             raise DomainError(
-                f"Invalid request URL: {exc}",
+                f"Invalid request URL: {sanitized}",
                 code="invalid_url",
                 status_code=status.HTTP_400_BAD_REQUEST,
             ) from exc
@@ -390,6 +485,7 @@ class RequestExecutionService:
         if req.save_history:
             history_entry = _persist_redacted_history(
                 req=req,
+                effective_auth_type=effective_auth_type,
                 resolved_url=final_request_url,
                 outgoing_headers=outgoing_headers,
                 body_snapshot=body_snapshot,
@@ -418,11 +514,14 @@ class RequestExecutionService:
             },
         )
 
+        scrubbed_error = scrub_urls_in_text(
+            redact_secrets_in_text(error_message, all_secrets, case_insensitive=True)
+        )
         return ExecutionResponse(
             history_id=history_id,
             method=method,
-            url=_redact_url_query(redact_secrets_in_text(final_request_url, all_secrets)),
-            final_url=_redact_url_query(redact_secrets_in_text(final_url, all_secrets)),
+            url=_redact_url_for_storage(final_request_url, all_secrets),
+            final_url=_redact_url_for_storage(final_url, all_secrets),
             status_code=status_code,
             status_text=status_text,
             response_headers=response_headers,
@@ -435,22 +534,51 @@ class RequestExecutionService:
             response_time_ms=elapsed_ms,
             redirect_count=redirect_count,
             is_error=is_error,
-            error_message=redact_url_query(redact_secrets_in_text(error_message, all_secrets)),
+            error_message=scrubbed_error,
             resolved_variables_count=var_ctx.resolved_count,
             unresolved_variables=sorted(var_ctx.unresolved),
         )
 
 
+def _iter_json_strings(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            if isinstance(k, str):
+                yield k
+            yield from _iter_json_strings(v)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _iter_json_strings(item)
+
+
 def _request_carries_secret(httpx_req: httpx.Request, secrets: list[str]) -> bool:
-    """Whether an outgoing (redirected) request still contains any known secret value."""
+    """Whether an outgoing (redirected) request still contains any known secret value.
+
+    Checks raw, URL-decoded (`unquote_plus`), and JSON-decoded forms so percent-encoded
+    or JSON-escaped secrets cannot slip past cross-host redirect protection (HIGH-03).
+    """
     values = [s for s in secrets if s]
     if not values:
         return False
-    haystacks = [str(httpx_req.url), *httpx_req.headers.values()]
+    raw_url = str(httpx_req.url)
+    haystacks = [raw_url, unquote_plus(raw_url), *httpx_req.headers.values()]
     try:
-        haystacks.append(httpx_req.content.decode("utf-8", errors="replace"))
+        body_text = httpx_req.content.decode("utf-8", errors="replace")
     except httpx.RequestNotRead:
         return True  # streamed body we cannot inspect: assume it does
+    if body_text:
+        haystacks.append(body_text)
+        haystacks.append(unquote_plus(body_text))
+        stripped = body_text.strip()
+        if stripped and stripped[0] in "{[":
+            try:
+                parsed = json.loads(stripped)
+            except ValueError:
+                parsed = None
+            if parsed is not None:
+                haystacks.extend(_iter_json_strings(parsed))
     return any(secret in text for secret in values for text in haystacks)
 
 
@@ -553,6 +681,7 @@ def _detect_json(content_type: str, body: str) -> bool:
 def _persist_redacted_history(
     *,
     req: ExecutionRequest,
+    effective_auth_type: str,
     resolved_url: str,
     outgoing_headers: dict[str, str],
     body_snapshot: str,
@@ -572,7 +701,7 @@ def _persist_redacted_history(
         k: v if v == REDACTED_VALUE else redact_secrets_in_text(str(v), secrets)
         for k, v in redact_mapping(outgoing_headers).items()
     }
-    redacted_url = _redact_url_query(redact_secrets_in_text(resolved_url, secrets))
+    redacted_url = _redact_url_for_storage(resolved_url, secrets)
     redacted_params = [
         {
             "key": item.key,
@@ -599,8 +728,8 @@ def _persist_redacted_history(
         k: v if v == REDACTED_VALUE else redact_secrets_in_text(str(v), secrets)
         for k, v in redact_mapping(response_headers).items()
     }
-    redacted_error_message = redact_url_query(
-        redact_secrets_in_text(error_message, secrets)
+    redacted_error_message = scrub_urls_in_text(
+        redact_secrets_in_text(error_message, secrets, case_insensitive=True)
     ).replace("\x00", "\ufffd")
 
     return RequestHistory.objects.create(
@@ -613,9 +742,9 @@ def _persist_redacted_history(
         request_headers=redacted_headers,
         body_type=req.body_type,
         request_body=redacted_body,
-        auth_type=req.auth_type,
+        auth_type=effective_auth_type,
         status_code=status_code,
-        status_text=status_text,
+        status_text=status_text[:120],
         response_headers=redacted_response_headers,
         response_body=stored_response_body,
         response_body_truncated=stored_truncated,
@@ -627,13 +756,48 @@ def _persist_redacted_history(
     )
 
 
-def _redact_url_query(url: str) -> str:
-    parsed = urlparse(url)
-    if not parsed.query:
+def _redact_url_for_storage(url: str, secrets: list[str]) -> str:
+    """Redact userinfo, sensitive query params, and percent-encoded secret values in URLs."""
+    if not url:
         return url
-    pairs = parse_qsl(parsed.query, keep_blank_values=True)
-    redacted = [(k, REDACTED_VALUE if is_sensitive_key(k) else v) for k, v in pairs]
-    return urlunparse(parsed._replace(query=urlencode(redacted, doseq=True)))
+    cleaned = redact_url_query(url)
+    parsed = urlparse(cleaned)
+
+    # Decode query values before secret matching so percent-encoded secrets are caught (HIGH-03)
+    new_query = parsed.query
+    if parsed.query:
+        pairs = parse_qsl(parsed.query, keep_blank_values=True)
+        redacted_pairs = [
+            (
+                k,
+                REDACTED_VALUE
+                if is_sensitive_key(k)
+                else redact_secrets_in_text(v, secrets),
+            )
+            for k, v in pairs
+        ]
+        new_query = urlencode(redacted_pairs, doseq=True)
+
+    # Also catch secrets placed in path or fragment (raw or percent-encoded)
+    new_path = parsed.path
+    if new_path and secrets:
+        decoded_path = unquote(new_path)
+        scrubbed_path = redact_secrets_in_text(decoded_path, secrets)
+        if scrubbed_path != decoded_path:
+            new_path = scrubbed_path
+    new_fragment = parsed.fragment
+    if new_fragment and secrets:
+        decoded_frag = unquote(new_fragment)
+        scrubbed_frag = redact_secrets_in_text(decoded_frag, secrets)
+        if scrubbed_frag != decoded_frag:
+            new_fragment = scrubbed_frag
+
+    rebuilt = urlunparse(parsed._replace(path=new_path, query=new_query, fragment=new_fragment))
+    return redact_secrets_in_text(rebuilt, secrets)
+
+
+def _redact_url_query(url: str) -> str:
+    return _redact_url_for_storage(url, [])
 
 
 def _redact_body_snapshot(*, body_type: str, body_snapshot: str, secrets: list[str]) -> str:
@@ -644,7 +808,7 @@ def _redact_body_snapshot(*, body_type: str, body_snapshot: str, secrets: list[s
         try:
             parsed = json.loads(body_snapshot)
             if isinstance(parsed, (dict, list)):
-                cleaned = json.dumps(redact_json_value(parsed), indent=2)
+                cleaned = json.dumps(redact_json_secrets(parsed, secrets), indent=2)
                 return redact_secrets_in_text(cleaned, secrets)
         except ValueError:
             pass

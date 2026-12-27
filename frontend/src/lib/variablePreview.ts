@@ -23,7 +23,7 @@ export function buildResolvedVariableMap(params: {
   environmentVars?: ScopedVariable[];
   environmentName?: string | null;
 }): Record<string, ResolvedVariableEntry> {
-  const map: Record<string, ResolvedVariableEntry> = {};
+  const map: Record<string, ResolvedVariableEntry> = Object.create(null);
 
   const apply = (
     list: ScopedVariable[] | undefined,

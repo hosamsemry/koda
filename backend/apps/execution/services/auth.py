@@ -10,8 +10,13 @@ import httpx
 from rest_framework import status
 
 from apps.core.exceptions import DomainError
+from apps.core.services.crypto import redact_secrets_in_text, scrub_urls_in_text
 from apps.execution.models import AuthType
-from apps.execution.services.net import Deadline, build_guarded_transport
+from apps.execution.services.net import (
+    Deadline,
+    build_guarded_transport,
+    read_bounded_response_body,
+)
 from apps.execution.services.url_guard import UrlSafetyService, private_ip_guard_enabled
 
 
@@ -88,8 +93,10 @@ class AuthInjectorService:
         audience: str = "",
         timeout_ms: int = 15_000,
         transport: httpx.BaseTransport | None = None,
+        extra_secrets: list[str] | None = None,
     ) -> dict[str, Any]:
         """Fetch an OAuth 2.0 access token using the client_credentials grant."""
+        scrub_secrets = [s for s in ([client_secret] + list(extra_secrets or [])) if s]
         safe_url = UrlSafetyService.validate_and_prepare(token_url)
         form_data: dict[str, str] = {
             "grant_type": "client_credentials",
@@ -106,7 +113,9 @@ class AuthInjectorService:
         deadline = Deadline(timeout_ms / 1000.0)
         if transport is None:
             transport = build_guarded_transport(
-                deadline, pin_public_ips=private_ip_guard_enabled()
+                deadline,
+                pin_public_ips=private_ip_guard_enabled(),
+                target_url=safe_url,
             )
         try:
             with httpx.Client(
@@ -116,24 +125,25 @@ class AuthInjectorService:
                     "POST",
                     safe_url,
                     data=form_data,
-                    headers={"Accept": "application/json"},
+                    headers={
+                        "Accept": "application/json",
+                        "Accept-Encoding": "gzip, deflate",
+                    },
                 ) as response:
                     status_code = response.status_code
-                    chunks: list[bytes] = []
-                    total = 0
-                    for chunk in response.iter_bytes():
-                        if deadline.expired():
-                            raise httpx.ReadTimeout("Total request deadline exceeded.")
-                        total += len(chunk)
-                        if total > max_token_bytes:
-                            raise DomainError(
-                                "OAuth 2.0 token endpoint response exceeded maximum allowed size.",
-                                code="oauth2_response_too_large",
-                                status_code=status.HTTP_502_BAD_GATEWAY,
-                            )
-                        chunks.append(chunk)
+                    raw_bytes, _ = read_bounded_response_body(
+                        response,
+                        max_bytes=max_token_bytes,
+                        deadline=deadline,
+                        raise_on_exceed=True,
+                        exceed_error_message=(
+                            "OAuth 2.0 token endpoint response exceeded maximum allowed size."
+                        ),
+                        exceed_error_code="oauth2_response_too_large",
+                        exceed_status_code=status.HTTP_502_BAD_GATEWAY,
+                    )
                     encoding = response.encoding or "utf-8"
-                    raw_body = b"".join(chunks).decode(encoding, errors="replace")
+                    raw_body = raw_bytes.decode(encoding, errors="replace")
         except DomainError:
             raise
         except httpx.TimeoutException as exc:
@@ -143,8 +153,11 @@ class AuthInjectorService:
                 status_code=status.HTTP_504_GATEWAY_TIMEOUT,
             ) from exc
         except httpx.HTTPError as exc:
+            sanitized_err = scrub_urls_in_text(
+                redact_secrets_in_text(str(exc), scrub_secrets, case_insensitive=True)
+            )
             raise DomainError(
-                f"OAuth 2.0 token request failed: {exc}",
+                f"OAuth 2.0 token request failed: {sanitized_err}",
                 code="oauth2_network_error",
                 status_code=status.HTTP_502_BAD_GATEWAY,
             ) from exc
@@ -169,8 +182,16 @@ class AuthInjectorService:
             )
 
         if status_code >= 400 or "access_token" not in payload:
-            err_msg = (
-                payload.get("error_description") or payload.get("error") or "Token fetch failed"
+            err_msg = scrub_urls_in_text(
+                redact_secrets_in_text(
+                    str(
+                        payload.get("error_description")
+                        or payload.get("error")
+                        or "Token fetch failed"
+                    ),
+                    scrub_secrets,
+                    case_insensitive=True,
+                )
             )
             raise DomainError(
                 f"OAuth 2.0 token endpoint error ({status_code}): {err_msg}",

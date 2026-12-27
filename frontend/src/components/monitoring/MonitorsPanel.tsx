@@ -170,10 +170,16 @@ export function MonitorsPanel({
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      updateMonitor.mutate({
-                        id: mon.id,
-                        payload: { is_active: !mon.is_active },
-                      });
+                      setPanelError(null);
+                      updateMonitor.mutate(
+                        {
+                          id: mon.id,
+                          payload: { is_active: !mon.is_active },
+                        },
+                        {
+                          onError: (err) => setPanelError(extractApiError(err)),
+                        }
+                      );
                     }}
                     title={mon.is_active ? "Pause monitor" : "Resume monitor"}
                     className="rounded p-1 text-slate-400 opacity-0 hover:bg-slate-700 hover:text-slate-200 group-hover:opacity-100"

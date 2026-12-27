@@ -7,17 +7,29 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
-from apps.core.services.crypto import REDACTED_VALUE, redact_mapping, redact_url_query
+from apps.core.services.crypto import REDACTED_VALUE, redact_mapping, scrub_urls_in_text
 
 _BEARER_PATTERN = re.compile(r"(Bearer\s+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE)
 _BASIC_PATTERN = re.compile(r"(Basic\s+)[A-Za-z0-9+/=]+", re.IGNORECASE)
-_URL_PATTERN = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
 
 
 def _scrub_log_text(text: str) -> str:
     sanitized = _BEARER_PATTERN.sub(rf"\1{REDACTED_VALUE}", text)
     sanitized = _BASIC_PATTERN.sub(rf"\1{REDACTED_VALUE}", sanitized)
-    return _URL_PATTERN.sub(lambda m: redact_url_query(m.group(0)), sanitized)
+    return scrub_urls_in_text(sanitized)
+
+
+def _scrub_log_value(value: Any) -> Any:
+    if isinstance(value, str):
+        return _scrub_log_text(value)
+    if isinstance(value, dict):
+        return {k: _scrub_log_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_scrub_log_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_scrub_log_value(item) for item in value)
+    return value
+
 
 _STANDARD_RECORD_ATTRS = frozenset(
     {
@@ -78,7 +90,7 @@ class JsonLogFormatter(logging.Formatter):
             if k not in _STANDARD_RECORD_ATTRS and not k.startswith("_")
         }
         if extras:
-            payload["context"] = redact_mapping(extras)
+            payload["context"] = _scrub_log_value(redact_mapping(extras))
 
         if record.exc_info:
             payload["exception"] = _scrub_log_text(self.formatException(record.exc_info))

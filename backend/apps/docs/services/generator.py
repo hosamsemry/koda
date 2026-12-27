@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import html
 import json
+import re
 import shlex
 from typing import Any
+from urllib.parse import parse_qsl, urlencode
 
 from apps.collections.models import ApiRequest, Collection, Folder, RequestExample
+from apps.collections.services.collections import MAX_FOLDER_DEPTH
 from apps.core.services.crypto import (
     MASKED_PLACEHOLDER,
     REDACTED_VALUE,
@@ -15,13 +18,67 @@ from apps.core.services.crypto import (
     redact_json_body,
     redact_mapping,
     redact_url_query,
+    scrub_urls_in_text,
 )
 from apps.environments.models import Variable, VariableScope
 from apps.execution.models import AuthType, BodyType
 
+_BACKTICK_RUN_RE = re.compile(r"`+")
+_BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE)
+_BASIC_RE = re.compile(r"(Basic\s+)[A-Za-z0-9+/=]+", re.IGNORECASE)
+_DANGEROUS_HTML_RE = re.compile(
+    r"<(/?(?:script|iframe|object|embed|svg|math|style|link|meta|base|form|input|"
+    r"button|textarea|select|img|video|audio|source|details|body|html|head|a|div|"
+    r"span|frameset|applet)\b[^>]*)>|<(!--[\s\S]*?--)>",
+    re.IGNORECASE,
+)
 
-def _escape_md_cell(value: Any) -> str:
-    return str(value).replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+
+def _escape_md_prose(value: Any) -> str:
+    """Escape raw HTML/script tags in untrusted Markdown prose/headings."""
+    return _DANGEROUS_HTML_RE.sub(
+        lambda m: m.group(0).replace("<", "&lt;").replace(">", "&gt;"),
+        str(value),
+    )
+
+
+def _escape_md_inline_code(value: Any) -> str:
+    """Wrap value in a Markdown inline code span that cannot be broken by backticks."""
+    text = str(value).replace("\r", " ").replace("\n", " ").replace("|", "\\|")
+    runs = [len(m.group(0)) for m in _BACKTICK_RUN_RE.finditer(text)]
+    delim = "`" * (max(runs, default=0) + 1)
+    if text.startswith("`") or text.endswith("`"):
+        return f"{delim} {text} {delim}"
+    return f"{delim}{text}{delim}"
+
+
+def _md_code_fence(text: str, lang: str = "") -> list[str]:
+    """Emit a fenced Markdown code block whose delimiter exceeds any embedded backtick run."""
+    runs = [len(m.group(0)) for m in _BACKTICK_RUN_RE.finditer(text or "")]
+    fence = "`" * max(3, max(runs, default=0) + 1)
+    return [f"{fence}{lang}", text, fence]
+
+
+def _redact_text_body(raw_body: str) -> str:
+    """Redact JSON keys, urlencoded sensitive pairs, auth tokens, and URLs in raw text bodies."""
+    if not raw_body or not raw_body.strip():
+        return raw_body
+    # 1. JSON body redaction
+    redacted_json = redact_json_body(raw_body)
+    if redacted_json != raw_body:
+        return redacted_json
+    # 2. Form-urlencoded key=value body redaction
+    if "=" in raw_body and "\n" not in raw_body.strip():
+        pairs = parse_qsl(raw_body, keep_blank_values=True)
+        if pairs and any(is_sensitive_key(k) for k, _ in pairs):
+            redacted_pairs = [
+                (k, REDACTED_VALUE if is_sensitive_key(k) and v else v) for k, v in pairs
+            ]
+            return urlencode(redacted_pairs, doseq=True)
+    # 3. Free-form raw text: scrub Bearer/Basic tokens and URLs with credentials/tokens
+    sanitized = _BEARER_RE.sub(rf"\1{REDACTED_VALUE}", raw_body)
+    sanitized = _BASIC_RE.sub(rf"\1{REDACTED_VALUE}", sanitized)
+    return scrub_urls_in_text(sanitized)
 
 
 def _redact_kv_rows(rows: Any) -> list[dict[str, Any]]:
@@ -45,20 +102,30 @@ def _redact_kv_rows(rows: Any) -> list[dict[str, Any]]:
     return out
 
 
-def _build_safe_curl(req: ApiRequest) -> str:
+def _effective_auth_type(req: ApiRequest, collection: Collection | None = None) -> str:
+    if req.auth_type != AuthType.NONE:
+        return req.auth_type
+    col = collection or getattr(req, "collection", None)
+    if col is not None and col.default_auth_type != AuthType.NONE:
+        return col.default_auth_type
+    return AuthType.NONE
+
+
+def _build_safe_curl(req: ApiRequest, *, effective_auth_type: str | None = None) -> str:
     """Build a shareable cURL snippet with auth placeholders instead of literal secrets."""
+    auth_type = effective_auth_type or _effective_auth_type(req)
     parts = ["curl", "-X", req.method]
     for h in _redact_kv_rows(req.headers):
         if h["enabled"]:
             parts.extend(["-H", shlex.quote(f"{h['key']}: {h['value']}")])
 
-    if req.auth_type == AuthType.BEARER:
+    if auth_type == AuthType.BEARER:
         parts.extend(["-H", shlex.quote("Authorization: Bearer <TOKEN>")])
-    elif req.auth_type == AuthType.OAUTH2:
+    elif auth_type == AuthType.OAUTH2:
         parts.extend(["-H", shlex.quote("Authorization: Bearer <ACCESS_TOKEN>")])
-    elif req.auth_type == AuthType.BASIC:
+    elif auth_type == AuthType.BASIC:
         parts.extend(["-u", shlex.quote("<USERNAME>:<PASSWORD>")])
-    elif req.auth_type == AuthType.API_KEY:
+    elif auth_type == AuthType.API_KEY:
         parts.extend(["-H", shlex.quote("X-API-Key: <API_KEY>")])
 
     if req.body_type == BodyType.JSON and req.body_raw.strip():
@@ -68,7 +135,7 @@ def _build_safe_curl(req: ApiRequest) -> str:
         parts.extend(
             ["-H", shlex.quote(f"Content-Type: {req.body_raw_content_type or 'text/plain'}")]
         )
-        parts.extend(["--data-raw", shlex.quote(req.body_raw)])
+        parts.extend(["--data-raw", shlex.quote(_redact_text_body(req.body_raw))])
     elif req.body_type == BodyType.URLENCODED:
         for row in _redact_kv_rows(req.body_form):
             if row["enabled"]:
@@ -81,7 +148,7 @@ def _build_safe_curl(req: ApiRequest) -> str:
     safe_url = redact_url_query(req.url or "http://localhost:8000")
     enabled_params = [p for p in _redact_kv_rows(req.query_params) if p["enabled"]]
     if enabled_params:
-        from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+        from urllib.parse import urlsplit, urlunsplit
 
         sp = urlsplit(safe_url)
         existing_pairs = parse_qsl(sp.query, keep_blank_values=True)
@@ -118,20 +185,33 @@ class DocsGeneratorService:
         reqs_by_folder: dict[str | None, list[dict[str, Any]]] = {}
         for req in requests:
             fkey = str(req.folder_id) if req.folder_id else None
-            reqs_by_folder.setdefault(fkey, []).append(cls._serialize_request_doc(req))
+            reqs_by_folder.setdefault(fkey, []).append(
+                cls._serialize_request_doc(req, collection=collection)
+            )
 
         folders_by_parent: dict[str | None, list[Folder]] = {}
         for fld in folders:
             pkey = str(fld.parent_id) if fld.parent_id else None
             folders_by_parent.setdefault(pkey, []).append(fld)
 
-        def build_folder(fld: Folder) -> dict[str, Any]:
+        visited_folders: set[str] = set()
+
+        def build_folder(fld: Folder, depth: int = 1) -> dict[str, Any]:
             fid = str(fld.id)
+            if depth > MAX_FOLDER_DEPTH or fid in visited_folders:
+                return {
+                    "id": fid,
+                    "name": fld.name,
+                    "description": fld.description,
+                    "folders": [],
+                    "requests": reqs_by_folder.get(fid, []),
+                }
+            visited_folders.add(fid)
             return {
                 "id": fid,
                 "name": fld.name,
                 "description": fld.description,
-                "folders": [build_folder(sub) for sub in folders_by_parent.get(fid, [])],
+                "folders": [build_folder(sub, depth + 1) for sub in folders_by_parent.get(fid, [])],
                 "requests": reqs_by_folder.get(fid, []),
             }
 
@@ -149,30 +229,35 @@ class DocsGeneratorService:
                 }
                 for v in variables
             ],
-            "folders": [build_folder(f) for f in folders_by_parent.get(None, [])],
+            "folders": [build_folder(f, 1) for f in folders_by_parent.get(None, [])],
             "requests": reqs_by_folder.get(None, []),
             "total_requests": len(requests),
         }
 
     @staticmethod
-    def _serialize_request_doc(req: ApiRequest) -> dict[str, Any]:
+    def _serialize_request_doc(
+        req: ApiRequest, *, collection: Collection | None = None
+    ) -> dict[str, Any]:
+        effective_auth = _effective_auth_type(req, collection)
         examples = [
             {
                 "id": str(ex.id),
                 "name": ex.name,
                 "request_method": ex.request_method,
-                "request_url": ex.request_url,
-                "request_headers": ex.request_headers,
-                "request_body": ex.request_body,
+                "request_url": redact_url_query(ex.request_url),
+                "request_headers": redact_mapping(ex.request_headers or {}),
+                "request_body": _redact_text_body(ex.request_body or ""),
                 "response_status": ex.response_status,
-                "response_headers": ex.response_headers,
-                "response_body": ex.response_body,
+                "response_headers": redact_mapping(ex.response_headers or {}),
+                "response_body": _redact_text_body(ex.response_body or ""),
                 "created_at": ex.created_at.isoformat(),
             }
             for ex in req.examples.all()
         ]
         safe_body_raw = (
-            redact_json_body(req.body_raw) if req.body_type == BodyType.JSON else req.body_raw
+            redact_json_body(req.body_raw)
+            if req.body_type == BodyType.JSON
+            else _redact_text_body(req.body_raw)
         )
         return {
             "id": str(req.id),
@@ -180,71 +265,73 @@ class DocsGeneratorService:
             "description": req.description,
             "method": req.method,
             "url": redact_url_query(req.url),
-            "auth_type": req.auth_type,
+            "auth_type": effective_auth,
             "query_params": _redact_kv_rows(req.query_params),
             "headers": _redact_kv_rows(req.headers),
             "body_type": req.body_type,
             "body_raw": safe_body_raw,
             "body_form": _redact_kv_rows(req.body_form),
             "body_raw_content_type": req.body_raw_content_type,
-            "curl": _build_safe_curl(req),
+            "curl": _build_safe_curl(req, effective_auth_type=effective_auth),
             "examples": examples,
         }
 
     @classmethod
     def render_markdown(cls, collection: Collection) -> str:
         doc = cls.build_collection_doc(collection)
-        lines: list[str] = [f"# {doc['name']}", ""]
+        lines: list[str] = [f"# {_escape_md_prose(doc['name'])}", ""]
         if doc["description"]:
-            lines.extend([doc["description"], ""])
+            lines.extend([_escape_md_prose(doc["description"]), ""])
 
         if doc["variables"]:
             lines.extend(
                 ["## Collection Variables", "", "| Key | Value | Secret |", "|---|---|---|"]
             )
             for v in doc["variables"]:
-                k = _escape_md_cell(v["key"])
-                val = _escape_md_cell(v["value"])
-                lines.append(f"| `{k}` | `{val}` | {'Yes' if v['is_secret'] else 'No'} |")
+                k = _escape_md_inline_code(v["key"])
+                val = _escape_md_inline_code(v["value"])
+                lines.append(f"| {k} | {val} | {'Yes' if v['is_secret'] else 'No'} |")
             lines.append("")
 
         def render_request(req: dict[str, Any], heading_level: int) -> None:
             hashes = "#" * min(6, heading_level)
-            lines.append(f"{hashes} `{req['method']}` {req['name']}")
+            lines.append(
+                f"{hashes} {_escape_md_inline_code(req['method'])} {_escape_md_prose(req['name'])}"
+            )
             lines.append("")
-            lines.append(f"**URL:** `{req['url'] or '(unset)'}`")
+            lines.append(f"**URL:** {_escape_md_inline_code(req['url'] or '(unset)')}")
             if req["auth_type"] != AuthType.NONE:
-                lines.append(f"  \n**Authorization:** `{req['auth_type']}`")
+                lines.append(f"  \n**Authorization:** {_escape_md_inline_code(req['auth_type'])}")
             lines.append("")
             if req["description"]:
-                lines.extend([req["description"], ""])
+                lines.extend([_escape_md_prose(req["description"]), ""])
 
             if req["query_params"]:
                 lines.extend(
                     ["**Query Parameters**", "", "| Parameter | Value | Enabled |", "|---|---|---|"]
                 )
                 for p in req["query_params"]:
-                    pk = _escape_md_cell(p["key"])
-                    pv = _escape_md_cell(p["value"])
-                    lines.append(f"| `{pk}` | `{pv}` | {'Yes' if p['enabled'] else 'No'} |")
+                    pk = _escape_md_inline_code(p["key"])
+                    pv = _escape_md_inline_code(p["value"])
+                    lines.append(f"| {pk} | {pv} | {'Yes' if p['enabled'] else 'No'} |")
                 lines.append("")
 
             if req["headers"]:
                 lines.extend(["**Headers**", "", "| Header | Value |", "|---|---|"])
                 for h in req["headers"]:
                     if h["enabled"]:
-                        hk = _escape_md_cell(h["key"])
-                        hv = _escape_md_cell(h["value"])
-                        lines.append(f"| `{hk}` | `{hv}` |")
+                        hk = _escape_md_inline_code(h["key"])
+                        hv = _escape_md_inline_code(h["value"])
+                        lines.append(f"| {hk} | {hv} |")
                 lines.append("")
 
             if req["body_type"] in {BodyType.JSON, BodyType.RAW} and req["body_raw"]:
                 lang = "json" if req["body_type"] == BodyType.JSON else ""
-                lines.extend(["**Request Body**", "", f"```{lang}", req["body_raw"], "```", ""])
+                lines.extend(["**Request Body**", "", *_md_code_fence(req["body_raw"], lang), ""])
             elif req["body_type"] in {BodyType.FORM_DATA, BodyType.URLENCODED} and req["body_form"]:
                 lines.extend(
                     [
-                        f"**Request Body (`{req['body_type']}`)**",
+                        f"**Request Body ({_escape_md_inline_code(req['body_type'])})**",
                         "",
                         "| Field | Value |",
                         "|---|---|",
@@ -252,26 +339,29 @@ class DocsGeneratorService:
                 )
                 for f in req["body_form"]:
                     if f["enabled"]:
-                        fk = _escape_md_cell(f["key"])
-                        fv = _escape_md_cell(f["value"])
-                        lines.append(f"| `{fk}` | `{fv}` |")
+                        fk = _escape_md_inline_code(f["key"])
+                        fv = _escape_md_inline_code(f["value"])
+                        lines.append(f"| {fk} | {fv} |")
                 lines.append("")
 
-            lines.extend(["**cURL Example**", "", "```bash", req["curl"], "```", ""])
+            lines.extend(["**cURL Example**", "", *_md_code_fence(req["curl"], "bash"), ""])
 
             for ex in req["examples"]:
-                lines.append(f"**Example: {ex['name']}** (`HTTP {ex['response_status']}`)")
+                lines.append(
+                    f"**Example: {_escape_md_prose(ex['name'])}** "
+                    f"(`HTTP {int(ex['response_status'])}`)"
+                )
                 lines.append("")
                 if ex["response_body"]:
                     body_text = _pretty_if_json(ex["response_body"])
-                    lines.extend(["```json", body_text, "```", ""])
+                    lines.extend([*_md_code_fence(body_text, "json"), ""])
 
         def render_folder(folder: dict[str, Any], level: int) -> None:
             hashes = "#" * min(5, level)
-            lines.append(f"{hashes} {folder['name']}")
+            lines.append(f"{hashes} {_escape_md_prose(folder['name'])}")
             lines.append("")
             if folder["description"]:
-                lines.extend([folder["description"], ""])
+                lines.extend([_escape_md_prose(folder["description"]), ""])
             for req in folder["requests"]:
                 render_request(req, level + 1)
             for sub in folder["folders"]:
@@ -476,9 +566,9 @@ def create_redacted_example(
     response_headers: dict[str, Any],
     response_body: str,
 ) -> RequestExample:
-    """Persist a RequestExample with sensitive headers, query params, and JSON body scrubbed."""
-    safe_req_body = redact_json_body(request_body or "")
-    safe_resp_body = redact_json_body(response_body or "")
+    """Persist a RequestExample with sensitive headers, query params, and body scrubbed."""
+    safe_req_body = _redact_text_body(request_body or "")
+    safe_resp_body = _redact_text_body(response_body or "")
     return RequestExample.objects.create(
         request=request_obj,
         name=name.strip()[:160],

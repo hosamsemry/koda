@@ -10,10 +10,16 @@ from urllib.parse import urlparse
 import yaml
 from django.db import transaction
 
-from apps.collections.models import ApiRequest, Collection, Folder, RequestExample
+from apps.collections.models import ApiRequest, Collection, Folder
 from apps.collections.services.collections import CollectionService
 from apps.core.exceptions import DomainError
-from apps.core.services.crypto import REDACTED_VALUE, is_sensitive_key, redact_json_value
+from apps.core.services.crypto import (
+    REDACTED_VALUE,
+    is_sensitive_key,
+    redact_json_value,
+    scrub_urls_in_text,
+)
+from apps.docs.services.generator import create_redacted_example
 from apps.environments.models import Variable, VariableScope
 from apps.execution.models import AuthType, BodyType
 from apps.workspaces.models import Workspace
@@ -22,9 +28,32 @@ OPENAPI_HTTP_METHODS = ("get", "post", "put", "patch", "delete", "head", "option
 _VAR_PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}")
 _PATH_PARAM_RE = re.compile(r"\{([A-Za-z0-9_.-]+)\}")
 
+MAX_OPENAPI_BYTES = 5 * 1024 * 1024
+MAX_OPENAPI_OPERATIONS = 1000
+MAX_SCHEMA_DEPTH = 20
+
+
+class _NoAliasSafeLoader(yaml.SafeLoader):
+    """YAML SafeLoader that refuses anchor/alias expansion to prevent Billion Laughs DoS."""
+
+    def compose_node(self, parent: Any, index: Any) -> Any:
+        if self.check_event(yaml.AliasEvent):
+            raise yaml.YAMLError("YAML aliases are not supported for security reasons.")
+        return super().compose_node(parent, index)
+
+
+def _safe_load_openapi_text(raw_spec: str) -> Any:
+    if len(raw_spec.encode("utf-8")) > MAX_OPENAPI_BYTES:
+        max_mb = MAX_OPENAPI_BYTES // (1024 * 1024)
+        raise DomainError(
+            f"OpenAPI specification exceeds maximum size ({max_mb} MB).",
+            code="openapi_too_large",
+        )
+    return yaml.load(raw_spec, Loader=_NoAliasSafeLoader)  # noqa: S506
+
 
 class OpenApiService:
-    """Converts between Getman Collections and OpenAPI 3.0 specifications."""
+    """Converts between Koda Collections and OpenAPI 3.0 specifications."""
 
     @staticmethod
     def export_openapi_30(collection: Collection) -> dict[str, Any]:
@@ -104,8 +133,14 @@ class OpenApiService:
             if parameters:
                 operation["parameters"] = parameters
 
-            # Security scheme (metadata only — never secrets)
-            sec_name = _register_security_scheme(req.auth_type, security_schemes)
+            # Security scheme (metadata only — never secrets; inherit collection default auth)
+            effective_auth_type = (
+                collection.default_auth_type
+                if req.auth_type == AuthType.NONE
+                and collection.default_auth_type != AuthType.NONE
+                else req.auth_type
+            )
+            sec_name = _register_security_scheme(effective_auth_type, security_schemes)
             if sec_name:
                 operation["security"] = [{sec_name: []}]
 
@@ -114,32 +149,19 @@ class OpenApiService:
             if req_body is not None:
                 operation["requestBody"] = req_body
 
-            # Responses from saved RequestExamples (fallback to 200 OK)
+            # Responses from saved RequestExamples (preserve multiple same-status examples)
             examples = list(req.examples.all())
             if examples:
                 for ex in examples:
-                    code_str = str(ex.response_status)
-                    content_obj: dict[str, Any] = {}
-                    if ex.response_body:
-                        try:
-                            parsed = json.loads(ex.response_body)
-                            content_obj["application/json"] = {
-                                "schema": _infer_json_schema(parsed),
-                                "example": parsed,
-                            }
-                        except ValueError:
-                            content_obj["text/plain"] = {
-                                "schema": {"type": "string"},
-                                "example": ex.response_body[:2000],
-                            }
-                    resp_entry: dict[str, Any] = {"description": ex.name}
-                    if content_obj:
-                        resp_entry["content"] = content_obj
-                    operation["responses"][code_str] = resp_entry
+                    _attach_response_example(operation["responses"], ex)
             else:
                 operation["responses"]["200"] = {"description": "Successful response"}
 
-            paths.setdefault(path_key, {})[method_lower] = operation
+            path_item = paths.setdefault(path_key, {})
+            if method_lower not in path_item:
+                path_item[method_lower] = operation
+            else:
+                _merge_duplicate_operation(path_item[method_lower], operation)
 
         spec: dict[str, Any] = {
             "openapi": "3.0.3",
@@ -164,20 +186,27 @@ class OpenApiService:
     def import_openapi(cls, workspace: Workspace, raw_spec: dict[str, Any] | str) -> Collection:
         if isinstance(raw_spec, str):
             try:
-                spec = yaml.safe_load(raw_spec)
+                spec = _safe_load_openapi_text(raw_spec)
             except yaml.YAMLError as exc:
                 raise DomainError(
                     f"Failed to parse OpenAPI JSON/YAML: {exc}",
                     code="invalid_openapi_spec",
                 ) from exc
         else:
+            if len(json.dumps(raw_spec, default=str).encode("utf-8")) > MAX_OPENAPI_BYTES:
+                raise DomainError(
+                    "OpenAPI specification exceeds maximum size "
+                    f"({MAX_OPENAPI_BYTES // (1024 * 1024)} MB).",
+                    code="openapi_too_large",
+                )
             spec = raw_spec
 
         if not isinstance(spec, dict) or not (
-            str(spec.get("openapi", "")).startswith("3.") or "paths" in spec
+            str(spec.get("openapi", "")).startswith("3.") and isinstance(spec.get("paths"), dict)
         ):
             raise DomainError(
-                "Invalid OpenAPI 3.x document. Expected an object with 'openapi' and 'paths'.",
+                "Invalid OpenAPI 3.x document. Expected an object with 'openapi' (3.x) "
+                "and 'paths'.",
                 code="invalid_openapi_spec",
             )
 
@@ -221,8 +250,9 @@ class OpenApiService:
 
         folders_by_tag: dict[str, Folder] = {}
         req_positions: dict[str | None, int] = {}
+        op_count = 0
 
-        paths = spec.get("paths") if isinstance(spec.get("paths"), dict) else {}
+        paths = spec["paths"]
         for path_str, path_item in paths.items():
             if not isinstance(path_item, dict):
                 continue
@@ -234,6 +264,13 @@ class OpenApiService:
                 operation = path_item.get(method_lower)
                 if not isinstance(operation, dict):
                     continue
+                op_count += 1
+                if op_count > MAX_OPENAPI_OPERATIONS:
+                    raise DomainError(
+                        "OpenAPI specification exceeds maximum operations "
+                        f"({MAX_OPENAPI_OPERATIONS}).",
+                        code="openapi_limit_exceeded",
+                    )
 
                 # Determine folder from first tag
                 folder: Folder | None = None
@@ -277,7 +314,7 @@ class OpenApiService:
                     else default_auth_type
                 )
 
-                # Convert OpenAPI {id} path params into Getman {{id}} templates
+                # Convert OpenAPI {id} path params into Koda {{id}} templates
                 normalized_path = str(path_str)
                 if not normalized_path.startswith("/"):
                     normalized_path = f"/{normalized_path}"
@@ -309,7 +346,7 @@ class OpenApiService:
                     position=pos,
                 )
 
-                # Import response examples when present
+                # Import response examples through redacted creator (HIGH-06, MED-12)
                 responses = operation.get("responses")
                 if isinstance(responses, dict):
                     for status_str, raw_resp_obj in responses.items():
@@ -321,18 +358,107 @@ class OpenApiService:
                         resp_obj = _resolve_ref(raw_resp_obj, components)
                         if not isinstance(resp_obj, dict):
                             continue
-                        resp_example = _extract_response_example(resp_obj, components)
-                        if resp_example is not None:
-                            RequestExample.objects.create(
-                                request=api_req,
-                                name=str(resp_obj.get("description") or f"HTTP {status_str}")[:160],
+                        default_name = str(
+                            resp_obj.get("description") or f"HTTP {status_str}"
+                        ).strip()
+                        for ex_label, ex_body in _extract_response_examples(resp_obj, components):
+                            ex_name = (
+                                f"{default_name} — {ex_label}" if ex_label else default_name
+                            )[:160]
+                            create_redacted_example(
+                                request_obj=api_req,
+                                name=ex_name,
                                 request_method=api_req.method,
                                 request_url=full_url,
+                                request_headers={},
+                                request_body="",
                                 response_status=status_int,
-                                response_body=resp_example,
+                                response_headers={},
+                                response_body=ex_body,
                             )
 
         return collection
+
+
+def _attach_response_example(responses: dict[str, Any], ex: Any) -> None:
+    """Attach a RequestExample under responses[status], preserving multiple same-status examples."""
+    code_str = str(ex.response_status)
+    media_type: str | None = None
+    schema: dict[str, Any] | None = None
+    example_val: Any = None
+
+    if ex.response_body:
+        try:
+            parsed = redact_json_value(json.loads(ex.response_body))
+            media_type = "application/json"
+            schema = _infer_json_schema(parsed)
+            example_val = parsed
+        except ValueError:
+            media_type = "text/plain"
+            schema = {"type": "string"}
+            example_val = scrub_urls_in_text(ex.response_body)[:2000]
+
+    existing = responses.get(code_str)
+    if existing is None:
+        resp_entry: dict[str, Any] = {"description": ex.name}
+        if media_type is not None:
+            resp_entry["content"] = {
+                media_type: {
+                    "schema": schema,
+                    "example": example_val,
+                }
+            }
+        responses[code_str] = resp_entry
+        return
+
+    if media_type is None:
+        return
+
+    content = existing.setdefault("content", {})
+    media = content.get(media_type)
+    if media is None:
+        content[media_type] = {"schema": schema, "example": example_val}
+        return
+
+    # Upgrade single `example` to OpenAPI `examples` map so multiple same-status examples survive
+    if "examples" not in media:
+        first_ex = media.pop("example", None)
+        first_key = _example_key(existing.get("description") or "example_1", set())
+        media["examples"] = {}
+        if first_ex is not None:
+            media["examples"][first_key] = {
+                "summary": existing.get("description") or first_key,
+                "value": first_ex,
+            }
+    new_key = _example_key(ex.name or "example", set(media["examples"].keys()))
+    media["examples"][new_key] = {"summary": ex.name, "value": example_val}
+
+
+def _example_key(name: str, used: set[str]) -> str:
+    base = re.sub(r"[^a-zA-Z0-9_.-]+", "_", name.strip()).strip("_") or "example"
+    candidate = base
+    idx = 2
+    while candidate in used:
+        candidate = f"{base}_{idx}"
+        idx += 1
+    return candidate
+
+
+def _merge_duplicate_operation(existing: dict[str, Any], incoming: dict[str, Any]) -> None:
+    """Merge duplicate (path, method) request metadata instead of silently overwriting."""
+    existing_params = existing.setdefault("parameters", [])
+    seen_params = {(p.get("name"), p.get("in")) for p in existing_params if isinstance(p, dict)}
+    for param in incoming.get("parameters", []):
+        key = (param.get("name"), param.get("in"))
+        if key not in seen_params:
+            existing_params.append(param)
+            seen_params.add(key)
+    for code, resp in incoming.get("responses", {}).items():
+        if code not in existing.get("responses", {}):
+            existing.setdefault("responses", {})[code] = resp
+    variants = existing.setdefault("x-koda-variants", [existing.get("summary", "")])
+    if incoming.get("summary") and incoming["summary"] not in variants:
+        variants.append(incoming["summary"])
 
 
 def _split_server_and_path(raw_url: str) -> tuple[str, str]:
@@ -347,7 +473,15 @@ def _split_server_and_path(raw_url: str) -> tuple[str, str]:
         return "", _VAR_PLACEHOLDER_RE.sub(r"{\1}", path) or "/"
 
     parsed = urlparse(url)
-    server = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else ""
+    # Never include userinfo (username:password@) in exported OpenAPI server URLs (HIGH-06)
+    server = ""
+    if parsed.scheme and parsed.hostname:
+        host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+        try:
+            port = parsed.port
+        except ValueError:
+            port = None
+        server = f"{parsed.scheme}://{host}:{port}" if port else f"{parsed.scheme}://{host}"
     path = parsed.path or "/"
     path = _VAR_PLACEHOLDER_RE.sub(r"{\1}", path)
     return server, path if path.startswith("/") else f"/{path}"
@@ -418,11 +552,14 @@ def _build_openapi_request_body(req: ApiRequest) -> dict[str, Any] | None:
         }
     if req.body_type == BodyType.RAW and req.body_raw:
         ct = req.body_raw_content_type or "text/plain"
-        return {"content": {ct: {"schema": {"type": "string"}, "example": req.body_raw[:1000]}}}
+        safe_raw = scrub_urls_in_text(req.body_raw)[:1000]
+        return {"content": {ct: {"schema": {"type": "string"}, "example": safe_raw}}}
     return None
 
 
-def _infer_json_schema(value: Any) -> dict[str, Any]:
+def _infer_json_schema(value: Any, depth: int = 0) -> dict[str, Any]:
+    if depth > MAX_SCHEMA_DEPTH:
+        return {"type": "object"}
     if isinstance(value, bool):
         return {"type": "boolean"}
     if isinstance(value, int):
@@ -432,12 +569,12 @@ def _infer_json_schema(value: Any) -> dict[str, Any]:
     if isinstance(value, str):
         return {"type": "string"}
     if isinstance(value, list):
-        item_schema = _infer_json_schema(value[0]) if value else {"type": "string"}
+        item_schema = _infer_json_schema(value[0], depth + 1) if value else {"type": "string"}
         return {"type": "array", "items": item_schema}
     if isinstance(value, dict):
         return {
             "type": "object",
-            "properties": {str(k): _infer_json_schema(v) for k, v in value.items()},
+            "properties": {str(k): _infer_json_schema(v, depth + 1) for k, v in value.items()},
         }
     return {"type": "string", "nullable": True}
 
@@ -538,18 +675,35 @@ def _parse_openapi_request_body(
     return BodyType.NONE, "", []
 
 
-def _extract_response_example(resp_obj: dict[str, Any], components: dict[str, Any]) -> str | None:
+def _extract_response_examples(
+    resp_obj: dict[str, Any], components: dict[str, Any]
+) -> list[tuple[str | None, str]]:
     content = resp_obj.get("content")
     if not isinstance(content, dict):
-        return None
-    if "application/json" in content and isinstance(content["application/json"], dict):
-        media = content["application/json"]
-        if "example" in media:
-            return json.dumps(media["example"], indent=2, default=str)
-        if "schema" in media:
-            sample = _sample_from_schema(media["schema"], components)
-            return json.dumps(sample, indent=2, default=str)
-    return None
+        return []
+    media = content.get("application/json")
+    if not isinstance(media, dict):
+        return []
+
+    raw_examples = media.get("examples")
+    if isinstance(raw_examples, dict) and raw_examples:
+        extracted: list[tuple[str | None, str]] = []
+        for ex_key, raw_ex in raw_examples.items():
+            resolved_ex = _resolve_ref(raw_ex, components)
+            if not isinstance(resolved_ex, dict) or "value" not in resolved_ex:
+                continue
+            label = str(resolved_ex.get("summary") or ex_key).strip() or None
+            body = json.dumps(resolved_ex["value"], indent=2, default=str)
+            extracted.append((label, body))
+        if extracted:
+            return extracted
+
+    if "example" in media:
+        return [(None, json.dumps(media["example"], indent=2, default=str))]
+    if "schema" in media:
+        sample = _sample_from_schema(media["schema"], components)
+        return [(None, json.dumps(sample, indent=2, default=str))]
+    return []
 
 
 def _infer_auth_type(security: Any, schemes: dict[str, Any]) -> str:

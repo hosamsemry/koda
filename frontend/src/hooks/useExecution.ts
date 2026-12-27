@@ -13,6 +13,7 @@ import type {
   HttpMethod,
   PaginatedResponse,
 } from "../types/execution";
+import { ANALYTICS_KEY } from "./useMonitoring";
 
 export const HISTORY_KEY = ["request-history"] as const;
 
@@ -57,7 +58,7 @@ export function useExecuteRequest() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: HISTORY_KEY });
-      queryClient.invalidateQueries({ queryKey: ["analytics"] });
+      queryClient.invalidateQueries({ queryKey: ANALYTICS_KEY });
     },
   });
 }
@@ -122,7 +123,7 @@ export function useDeleteHistoryItem() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: HISTORY_KEY });
-      queryClient.invalidateQueries({ queryKey: ["analytics"] });
+      queryClient.invalidateQueries({ queryKey: ANALYTICS_KEY });
     },
   });
 }
@@ -139,7 +140,7 @@ export function useClearHistory() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: HISTORY_KEY });
-      queryClient.invalidateQueries({ queryKey: ["analytics"] });
+      queryClient.invalidateQueries({ queryKey: ANALYTICS_KEY });
     },
   });
 }

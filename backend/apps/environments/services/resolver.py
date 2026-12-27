@@ -16,6 +16,7 @@ VAR_PATTERN = re.compile(r"\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}")
 class VariableContext:
     values: dict[str, str] = field(default_factory=dict)
     secret_values: list[str] = field(default_factory=list)
+    secret_keys: set[str] = field(default_factory=set)
     unresolved: set[str] = field(default_factory=set)
     resolved_count: int = 0
     # Stored secret variables by key (the winning scope), and the subset that has
@@ -102,6 +103,7 @@ class VariableResolverService:
                 else:
                     secret_keys.discard(key)
 
+        ctx.secret_keys = set(secret_keys)
         ctx.secret_values = [ctx.values[k] for k in secret_keys if ctx.values.get(k)]
         return ctx
 

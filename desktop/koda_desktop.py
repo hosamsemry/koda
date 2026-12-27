@@ -96,11 +96,20 @@ def _read_or_create_secret(path: Path, generator) -> str:
         if val:
             return val
     val = generator()
-    path.write_text(val + "\n", encoding="utf-8")
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+    if os.name == "posix":
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.chmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(val + "\n")
+        except Exception:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+    else:
+        path.write_text(val + "\n", encoding="utf-8")
     return val
 
 
@@ -236,12 +245,20 @@ def _run_browser_until_window_closes(cmd: list[str]) -> bool:
     import fcntl
     import signal
 
+    to_browser_r: int | None = None
+    to_browser_w: int | None = None
+    from_browser_r: int | None = None
+    from_browser_w: int | None = None
+    child_in: int | None = None
+    child_out: int | None = None
+    dup_cmd = getattr(fcntl, "F_DUPFD_CLOEXEC", fcntl.F_DUPFD)
+
     try:
         to_browser_r, to_browser_w = os.pipe()
         from_browser_r, from_browser_w = os.pipe()
         # Move the two ends the browser needs clear of 3 and 4 before mapping them there.
-        child_in = fcntl.fcntl(to_browser_r, fcntl.F_DUPFD, 10)
-        child_out = fcntl.fcntl(from_browser_w, fcntl.F_DUPFD, 10)
+        child_in = fcntl.fcntl(to_browser_r, dup_cmd, 10)
+        child_out = fcntl.fcntl(from_browser_w, dup_cmd, 10)
         pid = os.posix_spawn(
             cmd[0],
             [*cmd, "--remote-debugging-pipe"],
@@ -249,14 +266,21 @@ def _run_browser_until_window_closes(cmd: list[str]) -> bool:
             file_actions=[
                 (os.POSIX_SPAWN_DUP2, child_in, 3),
                 (os.POSIX_SPAWN_DUP2, child_out, 4),
+                (os.POSIX_SPAWN_CLOSE, child_in),
+                (os.POSIX_SPAWN_CLOSE, child_out),
             ],
         )
     except (OSError, AttributeError) as exc:
         logging.warning("Could not start browser with window tracking: %s", exc)
+        for fd in (to_browser_w, from_browser_r):
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
         return False
     finally:
-        for name in ("to_browser_r", "from_browser_w", "child_in", "child_out"):
-            fd = locals().get(name)
+        for fd in (to_browser_r, from_browser_w, child_in, child_out):
             if fd is not None:
                 try:
                     os.close(fd)

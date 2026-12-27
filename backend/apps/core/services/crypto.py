@@ -5,6 +5,7 @@ import base64
 import hashlib
 import json
 import logging
+import re
 from collections.abc import Iterable
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -113,6 +114,18 @@ class EncryptionService:
         return MASKED_PLACEHOLDER if value else ""
 
 
+_PURE_TEMPLATE_RE = re.compile(r"^\{\{\s*[A-Za-z0-9_.-]+\s*\}\}$")
+_URL_IN_TEXT_RE = re.compile(
+    r"(?:https?|postgres(?:ql)?|redis|mysql|mariadb|mssql|sqlserver)://[^\s'\"<>]+",
+    re.IGNORECASE,
+)
+
+
+def is_pure_template(value: str) -> bool:
+    """True only when the entire string is a single {{variable}} placeholder."""
+    return bool(_PURE_TEMPLATE_RE.match(value.strip()))
+
+
 def is_sensitive_key(key: str) -> bool:
     normalized = key.strip().lower()
     return any(token in normalized for token in SENSITIVE_KEY_TOKENS)
@@ -127,52 +140,122 @@ def redact_mapping(data: dict[str, Any]) -> dict[str, Any]:
         elif isinstance(value, dict):
             redacted[key] = redact_mapping(value)
         elif isinstance(value, list):
-            redacted[key] = [
-                redact_mapping(item) if isinstance(item, dict) else item for item in value
-            ]
+            redacted[key] = [redact_json_value(item) for item in value]
+        elif isinstance(value, tuple):
+            redacted[key] = tuple(redact_json_value(item) for item in value)
         else:
             redacted[key] = value
     return redacted
 
 
-def redact_secrets_in_text(text: str, secrets: Iterable[str]) -> str:
+def redact_secrets_in_text(
+    text: str,
+    secrets: Iterable[str],
+    *,
+    case_insensitive: bool = False,
+) -> str:
     """Replace any known secret values inside a string with [REDACTED]."""
     if not text:
         return text
     result = text
     # Sort longest first so shorter substrings do not partially corrupt longer secrets.
-    for secret in sorted({s for s in secrets if s}, key=len, reverse=True):
+    ordered = sorted({s for s in secrets if s}, key=len, reverse=True)
+    if case_insensitive:
+        for secret in ordered:
+            result = re.sub(
+                re.escape(secret), lambda _: REDACTED_VALUE, result, flags=re.IGNORECASE
+            )
+        return result
+    for secret in ordered:
         result = result.replace(secret, REDACTED_VALUE)
     return result
 
 
 def redact_url_query(url: str) -> str:
-    """Redact sensitive query parameter values in a URL while preserving {{templates}}."""
-    if not url or "?" not in url:
+    """Redact URL userinfo and sensitive query parameters while preserving {{templates}}."""
+    if not url:
         return url
-    parts = urlsplit(url)
-    if not parts.query:
+    try:
+        parts = urlsplit(url)
+    except ValueError:
         return url
-    pairs = parse_qsl(parts.query, keep_blank_values=True)
-    changed = False
-    redacted_pairs: list[tuple[str, str]] = []
-    for k, v in pairs:
-        if is_sensitive_key(k) and v and not (v.startswith("{{") and v.endswith("}}")):
-            redacted_pairs.append((k, REDACTED_VALUE))
-            changed = True
-        else:
-            redacted_pairs.append((k, v))
-    if not changed:
+
+    netloc = parts.netloc
+    netloc_changed = False
+    if "@" in netloc:
+        userinfo, hostport = netloc.rsplit("@", 1)
+        if (
+            userinfo
+            and userinfo not in {REDACTED_VALUE, "REDACTED"}
+            and not is_pure_template(userinfo)
+        ):
+            # RFC 3986 forbids unencoded '['/']' in userinfo; Python's urlsplit raises
+            # ValueError if brackets appear in netloc outside an IPv6 literal.
+            netloc = f"REDACTED@{hostport}"
+            netloc_changed = True
+
+    query = parts.query
+    query_changed = False
+    if query:
+        pairs = parse_qsl(query, keep_blank_values=True)
+        redacted_pairs: list[tuple[str, str]] = []
+        for k, v in pairs:
+            if is_sensitive_key(k) and v and not is_pure_template(v):
+                redacted_pairs.append((k, REDACTED_VALUE))
+                query_changed = True
+            else:
+                redacted_pairs.append((k, v))
+        if query_changed:
+            query = urlencode(redacted_pairs, doseq=True, safe="{}")
+
+    if not netloc_changed and not query_changed:
         return url
-    return urlunsplit(
-        (
-            parts.scheme,
-            parts.netloc,
-            parts.path,
-            urlencode(redacted_pairs, doseq=True),
-            parts.fragment,
+    return urlunsplit((parts.scheme, netloc, parts.path, query, parts.fragment))
+
+
+def scrub_urls_in_text(text: str) -> str:
+    """Find embedded URLs in text/errors and redact userinfo + sensitive query params."""
+    if not text or "://" not in text:
+        return text
+
+    def _replace(match: re.Match[str]) -> str:
+        raw = match.group(0)
+        suffix = ""
+        while raw and raw[-1] in ".,;:)":
+            suffix = raw[-1] + suffix
+            raw = raw[:-1]
+        return redact_url_query(raw) + suffix
+
+    return _URL_IN_TEXT_RE.sub(_replace, text)
+
+
+def redact_secrets_in_structure(
+    value: Any,
+    secrets: Iterable[str],
+    *,
+    case_insensitive: bool = False,
+) -> Any:
+    """Recursively scrub secrets and embedded URL credentials from structured payloads."""
+    secret_list = [s for s in secrets if s]
+    if isinstance(value, str):
+        scrubbed = redact_secrets_in_text(value, secret_list, case_insensitive=case_insensitive)
+        return scrub_urls_in_text(scrubbed)
+    if isinstance(value, dict):
+        return {
+            k: redact_secrets_in_structure(v, secret_list, case_insensitive=case_insensitive)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [
+            redact_secrets_in_structure(item, secret_list, case_insensitive=case_insensitive)
+            for item in value
+        ]
+    if isinstance(value, tuple):
+        return tuple(
+            redact_secrets_in_structure(item, secret_list, case_insensitive=case_insensitive)
+            for item in value
         )
-    )
+    return value
 
 
 def redact_json_value(value: Any) -> Any:
@@ -181,6 +264,26 @@ def redact_json_value(value: Any) -> Any:
         return redact_mapping(value)
     if isinstance(value, list):
         return [redact_json_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(redact_json_value(item) for item in value)
+    return value
+
+
+def redact_json_secrets(value: Any, secrets: Iterable[str]) -> Any:
+    """Redact sensitive keys AND known secret strings in parsed JSON before serialization."""
+    secret_list = [s for s in secrets if s]
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            if is_sensitive_key(str(k)):
+                out[k] = REDACTED_VALUE
+            else:
+                out[k] = redact_json_secrets(v, secret_list)
+        return out
+    if isinstance(value, list):
+        return [redact_json_secrets(item, secret_list) for item in value]
+    if isinstance(value, str):
+        return redact_secrets_in_text(value, secret_list)
     return value
 
 

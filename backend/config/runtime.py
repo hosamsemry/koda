@@ -41,14 +41,20 @@ def _ensure_mysql_driver() -> bool:
 
 
 def _sqlite_config(base_dir: Path, path_override: str | None = None) -> dict[str, Any]:
-    raw_path = path_override or os.getenv("SQLITE_PATH", "").strip()
-    db_path = Path(raw_path) if raw_path else (base_dir / "koda.sqlite3")
-    if not db_path.is_absolute():
-        db_path = base_dir / db_path
-    db_path.parent.mkdir(parents=True, exist_ok=True)
+    raw_path = (
+        path_override if path_override is not None else os.getenv("SQLITE_PATH", "")
+    ).strip()
+    if raw_path == ":memory:" or raw_path.startswith("file::memory:"):
+        db_name = raw_path
+    else:
+        db_path = Path(raw_path) if raw_path else (base_dir / "koda.sqlite3")
+        if not db_path.is_absolute():
+            db_path = base_dir / db_path
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        db_name = str(db_path)
     return {
         "ENGINE": "django.db.backends.sqlite3",
-        "NAME": str(db_path),
+        "NAME": db_name,
         "OPTIONS": {
             "timeout": 20,
             # Take the write lock when a transaction begins. With the default (DEFERRED)
@@ -147,9 +153,12 @@ def _parse_database_url(url: str, base_dir: Path) -> tuple[str, dict[str, Any]]:
             },
         }
     if scheme in ("sqlite", "sqlite3"):
-        path = unquote(parsed.path)
-        if path.startswith("/") and len(path) > 2 and path[2] == ":":
-            path = path[1:]  # Windows drive path e.g. /C:/...
+        if parsed.netloc:
+            path = unquote(parsed.netloc + parsed.path)
+        else:
+            path = unquote(parsed.path)
+            if path.startswith("/"):
+                path = path[1:]
         return "sqlite", _sqlite_config(base_dir, path or None)
     raise ValueError(f"Unsupported DATABASE_URL scheme: {scheme!r}")
 

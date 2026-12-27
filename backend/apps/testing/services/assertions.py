@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from apps.core.services.safe_regex import (
@@ -43,15 +44,34 @@ def _json_type_name(value: Any) -> str:
     return type(value).__name__
 
 
-def _to_number(value: Any) -> float | None:
+def _to_number(value: Any) -> Decimal | None:
     if isinstance(value, bool) or value is None:
         return None
-    if isinstance(value, (int, float)):
-        return float(value)
     try:
-        return float(str(value).strip())
-    except (TypeError, ValueError):
+        if isinstance(value, int):
+            num = Decimal(value)
+        elif isinstance(value, float):
+            num = Decimal(str(value))
+        else:
+            num = Decimal(str(value).strip())
+    except (InvalidOperation, TypeError, ValueError):
         return None
+    if not num.is_finite():
+        return None
+    return num
+
+
+def _to_match_text(value: Any) -> str:
+    """Serialize non-string JSON values as JSON (not Python repr) for text/regex matching."""
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, separators=(",", ":"))
+    return str(value)
 
 
 def _stringify_actual(value: Any, found: bool) -> str:
@@ -59,6 +79,8 @@ def _stringify_actual(value: Any, found: bool) -> str:
         return "<missing>"
     if value is None:
         return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
     if isinstance(value, (dict, list)):
         text = json.dumps(value, separators=(",", ":"))
         return text if len(text) <= 200 else f"{text[:197]}..."
@@ -239,21 +261,21 @@ class AssertionEvaluatorService:
             if isinstance(actual, list):
                 ok = any(_loose_equals(item, expected) for item in actual)
             else:
-                ok = expected in str(actual)
+                ok = expected in _to_match_text(actual)
             return ok, "Matched." if ok else f"Expected value to contain '{expected}'."
 
         if operator == AssertionOperator.NOT_CONTAINS:
             if isinstance(actual, list):
                 ok = not any(_loose_equals(item, expected) for item in actual)
             else:
-                ok = expected not in str(actual)
+                ok = expected not in _to_match_text(actual)
             return ok, "Matched." if ok else f"Expected value not to contain '{expected}'."
 
         if operator == AssertionOperator.REGEX:
             if len(expected) > MAX_PATTERN_LENGTH:
                 return False, "Regex pattern exceeds maximum allowed length (500 chars)."
             try:
-                ok = safe_search(expected, str(actual)) is not None
+                ok = safe_search(expected, _to_match_text(actual)) is not None
             except RegexError as exc:
                 return False, f"Invalid regex pattern: {exc}"
             except RegexTimeoutError as exc:
@@ -277,7 +299,8 @@ def _loose_equals(actual: Any, expected: str) -> bool:
     if actual is None:
         return expected.strip().lower() in {"null", "none", ""}
     if isinstance(actual, (int, float)):
+        a_num = _to_number(actual)
         e_num = _to_number(expected)
-        if e_num is not None:
-            return float(actual) == e_num
+        if a_num is not None and e_num is not None:
+            return a_num == e_num
     return str(actual) == expected

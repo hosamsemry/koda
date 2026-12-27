@@ -91,9 +91,17 @@ if [[ ! -d "$FRONTEND_DIR/node_modules" ]] || [[ ! -f "$LOCK_STAMP" ]] || [[ "$(
 fi
 
 PIDS=()
+kill_tree() {
+  local pid="$1"
+  local child
+  for child in $(pgrep -P "$pid" 2>/dev/null || true); do
+    kill_tree "$child"
+  done
+  kill "$pid" 2>/dev/null || true
+}
 cleanup() {
   for pid in "${PIDS[@]:-}"; do
-    kill "$pid" 2>/dev/null || true
+    [[ -n "$pid" ]] && kill_tree "$pid"
   done
   wait 2>/dev/null || true
 }

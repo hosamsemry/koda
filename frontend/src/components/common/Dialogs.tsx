@@ -192,6 +192,10 @@ export function ConfirmModal({
     if (!open) return;
     setBusy(false);
     setError(null);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape" && !busy) onClose();
     }

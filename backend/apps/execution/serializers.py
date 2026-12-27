@@ -1,6 +1,8 @@
 from rest_framework import serializers
 
 from apps.collections.models import ApiRequest, Collection
+from apps.collections.services.auth_crypto import normalize_auth_config_dict
+from apps.core.services.settings_compat import get_compat_setting
 from apps.environments.models import Environment
 from apps.execution.models import AuthType, BodyType, HttpMethod, RequestHistory
 from apps.workspaces.models import Workspace
@@ -72,9 +74,7 @@ class ExecuteRequestSerializer(serializers.Serializer):
     )
     auth_type = serializers.ChoiceField(choices=AuthType.choices, default=AuthType.NONE)
     auth_config = serializers.DictField(required=False, default=dict)
-    timeout_ms = serializers.IntegerField(
-        min_value=1_000, max_value=120_000, required=False, allow_null=True
-    )
+    timeout_ms = serializers.IntegerField(min_value=1_000, required=False, allow_null=True)
     follow_redirects = serializers.BooleanField(required=False, default=True)
     verify_ssl = serializers.BooleanField(required=False, default=True)
     save_history = serializers.BooleanField(required=False, default=True)
@@ -86,6 +86,26 @@ class ExecuteRequestSerializer(serializers.Serializer):
         default=list,
         max_length=20,
     )
+
+    def validate_auth_config(self, value: dict) -> dict[str, str]:
+        try:
+            return normalize_auth_config_dict(value)
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
+
+    def validate_timeout_ms(self, value: int | None) -> int | None:
+        if value is None:
+            return None
+        max_timeout = int(
+            get_compat_setting(
+                "KODA_MAX_REQUEST_TIMEOUT_MS", "GETMAN_MAX_REQUEST_TIMEOUT_MS", 120_000
+            )
+        )
+        if value > max_timeout:
+            raise serializers.ValidationError(
+                f"Ensure this value is less than or equal to {max_timeout}."
+            )
+        return value
 
 
 class OAuth2TokenRequestSerializer(serializers.Serializer):

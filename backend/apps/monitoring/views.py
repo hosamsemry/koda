@@ -115,8 +115,22 @@ class MonitorAlertViewSet(
         return qs
 
     def list(self, request: Request, *args: Any, **kwargs: Any) -> Response:
-        alerts = list(self.get_queryset()[:100])
-        return Response(self.get_serializer(alerts, many=True).data)
+        try:
+            limit = max(1, min(500, int(request.query_params.get("limit", "100"))))
+        except ValueError:
+            limit = 100
+        try:
+            offset = max(0, int(request.query_params.get("offset", "0")))
+        except ValueError:
+            offset = 0
+
+        qs = self.get_queryset()
+        total = qs.count()
+        alerts = list(qs[offset : offset + limit])
+        return Response(
+            self.get_serializer(alerts, many=True).data,
+            headers={"X-Total-Count": str(total)},
+        )
 
     @action(detail=True, methods=["post"], url_path="acknowledge")
     def acknowledge(self, request: Request, pk: str | None = None) -> Response:

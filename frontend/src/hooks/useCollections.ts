@@ -7,6 +7,8 @@ import type {
   SavedKeyValue,
 } from "../types/collections";
 import type { AuthConfig, AuthType, BodyType, HttpMethod } from "../types/execution";
+import { VARIABLES_KEY } from "./useEnvironments";
+import { ANALYTICS_KEY, MONITOR_ALERTS_KEY, MONITOR_CHECKS_KEY, MONITORS_KEY } from "./useMonitoring";
 
 export const COLLECTIONS_TREE_KEY = ["collections-tree"] as const;
 const COLLECTION_DOCS_KEY = ["collection-docs"] as const;
@@ -19,11 +21,11 @@ function invalidateCollectionGraph(
   qc.invalidateQueries({ queryKey: COLLECTION_DOCS_KEY });
   if (opts?.cascades) {
     qc.invalidateQueries({ queryKey: ["test-suites"] });
-    qc.invalidateQueries({ queryKey: ["monitors"] });
-    qc.invalidateQueries({ queryKey: ["monitor-alerts"] });
-    qc.invalidateQueries({ queryKey: ["monitor-checks"] });
-    qc.invalidateQueries({ queryKey: ["variables"] });
-    qc.invalidateQueries({ queryKey: ["analytics"] });
+    qc.invalidateQueries({ queryKey: MONITORS_KEY });
+    qc.invalidateQueries({ queryKey: MONITOR_ALERTS_KEY });
+    qc.invalidateQueries({ queryKey: MONITOR_CHECKS_KEY });
+    qc.invalidateQueries({ queryKey: VARIABLES_KEY });
+    qc.invalidateQueries({ queryKey: ANALYTICS_KEY });
   }
 }
 
