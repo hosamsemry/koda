@@ -1,5 +1,5 @@
 import { Clock, FlaskConical, Play, Plus, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   useCreateTestSuite,
@@ -40,6 +40,8 @@ export function TestSuitesPanel({
   const [confirmDelete, setConfirmDelete] = useState<TestSuite | null>(null);
   const [runningSuiteId, setRunningSuiteId] = useState<string | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
+  const activeWorkspaceIdRef = useRef(workspaceId);
+  activeWorkspaceIdRef.current = workspaceId;
 
   useEffect(() => {
     setRunError(null);
@@ -47,13 +49,18 @@ export function TestSuitesPanel({
 
   async function handleQuickRun(suite: TestSuite) {
     if (runningSuiteId !== null) return;
+    const originatingWorkspaceId = workspaceId;
     setRunningSuiteId(suite.id);
     setRunError(null);
     try {
       const result = await runSuite.mutateAsync({ suiteId: suite.id });
-      onQuickRunComplete(suite.id, result);
+      if (activeWorkspaceIdRef.current === originatingWorkspaceId) {
+        onQuickRunComplete(suite.id, result);
+      }
     } catch (err) {
-      setRunError(extractApiError(err));
+      if (activeWorkspaceIdRef.current === originatingWorkspaceId) {
+        setRunError(extractApiError(err));
+      }
     } finally {
       setRunningSuiteId(null);
     }

@@ -5,9 +5,10 @@ import {
   Clock,
   FlaskConical,
   RefreshCw,
+  X,
   Zap,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Area,
   AreaChart,
@@ -24,6 +25,7 @@ import {
 } from "recharts";
 
 import { useAnalyticsDashboard, useRefreshAnalyticsDashboard } from "../../hooks/useMonitoring";
+import { extractApiError } from "../../lib/api";
 import { formatDuration, methodTextClass, statusBadgeClass } from "../../lib/format";
 import type { AnalyticsRange } from "../../types/monitoring";
 
@@ -50,9 +52,14 @@ const METHOD_COLORS: Record<string, string> = {
 
 export function AnalyticsDashboard({ workspaceId }: AnalyticsDashboardProps) {
   const [range, setRange] = useState<AnalyticsRange>("7d");
+  const [refreshError, setRefreshError] = useState<string | null>(null);
 
   const { data, isLoading, isError, isFetching } = useAnalyticsDashboard(workspaceId, range);
   const refreshMutation = useRefreshAnalyticsDashboard();
+
+  useEffect(() => {
+    setRefreshError(null);
+  }, [workspaceId, range]);
 
   const series = useMemo(() => {
     return (data?.time_series ?? []).map((pt) => ({
@@ -114,7 +121,14 @@ export function AnalyticsDashboard({ workspaceId }: AnalyticsDashboardProps) {
           <button
             type="button"
             onClick={() => {
-              if (workspaceId) refreshMutation.mutate({ workspaceId, range });
+              if (!workspaceId) return;
+              setRefreshError(null);
+              refreshMutation.mutate(
+                { workspaceId, range },
+                {
+                  onError: (err) => setRefreshError(extractApiError(err)),
+                }
+              );
             }}
             disabled={isFetching || refreshMutation.isPending || !workspaceId}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-50"
@@ -128,6 +142,23 @@ export function AnalyticsDashboard({ workspaceId }: AnalyticsDashboardProps) {
           </button>
         </div>
       </div>
+
+      {refreshError && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 border-b border-rose-500/30 bg-rose-500/10 px-5 py-2 text-xs text-rose-200"
+        >
+          <span>Failed to refresh analytics: {refreshError}</span>
+          <button
+            type="button"
+            onClick={() => setRefreshError(null)}
+            aria-label="Dismiss refresh error"
+            className="rounded p-0.5 text-rose-300 hover:bg-rose-500/20"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Scrollable Body */}
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5">

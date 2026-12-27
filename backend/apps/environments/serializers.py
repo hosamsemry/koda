@@ -9,7 +9,9 @@ from apps.workspaces.models import Workspace
 class VariableInputSerializer(serializers.Serializer):
     id = serializers.UUIDField(required=False, allow_null=True)
     key = serializers.CharField(max_length=160, allow_blank=True, default="")
-    value = serializers.CharField(allow_blank=True, required=False, default="")
+    value = serializers.CharField(
+        allow_blank=True, required=False, default="", trim_whitespace=False
+    )
     is_secret = serializers.BooleanField(required=False, default=False)
     enabled = serializers.BooleanField(required=False, default=True)
 

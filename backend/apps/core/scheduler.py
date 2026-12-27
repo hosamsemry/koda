@@ -29,14 +29,47 @@ _SCHEDULER_STARTED = False
 _SCHEDULER_LOCK_FILE: Any = None
 
 
+def _resolve_scheduler_lock_dir() -> Path:
+    """Prefer a private/runtime directory over shared /tmp for the scheduler lock file."""
+    for candidate in (
+        os.environ.get("KODA_SCHEDULER_LOCK_DIR", "").strip(),
+        os.environ.get("XDG_RUNTIME_DIR", "").strip(),
+        str(getattr(settings, "BASE_DIR", "") or "").strip(),
+    ):
+        if not candidate:
+            continue
+        path = Path(candidate)
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+            if os.access(path, os.W_OK):
+                return path
+        except OSError:
+            continue
+    return Path(tempfile.gettempdir())
+
+
 def _acquire_process_scheduler_lock() -> bool:
     """Acquire a non-blocking process-wide lock so multi-worker servers run only one scheduler."""
     global _SCHEDULER_LOCK_FILE
-    db_name = str(getattr(settings, "DATABASES", {}).get("default", {}).get("NAME", "default"))
-    digest = hashlib.sha256(db_name.encode("utf-8")).hexdigest()[:16]
-    lock_path = Path(tempfile.gettempdir()) / f"koda-scheduler-{digest}.lock"
+    db_cfg = getattr(settings, "DATABASES", {}).get("default", {})
+    db_identity = "|".join(
+        str(db_cfg.get(field, "")) for field in ("ENGINE", "HOST", "PORT", "NAME")
+    )
+    digest = hashlib.sha256(db_identity.encode("utf-8")).hexdigest()[:16]
+    lock_path = _resolve_scheduler_lock_dir() / f"koda-scheduler-{digest}.lock"
     try:
-        fh = lock_path.open("a+b")
+        if os.name != "nt":
+            flags = os.O_CREAT | os.O_RDWR
+            if hasattr(os, "O_NOFOLLOW"):
+                flags |= os.O_NOFOLLOW
+            fd = os.open(lock_path, flags, 0o600)
+            try:
+                fh = os.fdopen(fd, "a+b")
+            except Exception:
+                os.close(fd)
+                raise
+        else:
+            fh = lock_path.open("a+b")
     except OSError as exc:
         logger.warning("Could not open scheduler lock file %s: %s", lock_path, exc)
         return True

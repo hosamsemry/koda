@@ -50,7 +50,10 @@ class UrlSafetyService:
         if not url:
             raise UrlSafetyError("Request URL cannot be empty.", code="invalid_url")
 
-        parsed = urlparse(url)
+        try:
+            parsed = urlparse(url)
+        except ValueError as exc:
+            raise UrlSafetyError("Malformed request URL.", code="invalid_url") from exc
         scheme = (parsed.scheme or "").lower()
         if scheme not in ALLOWED_SCHEMES:
             raise UrlSafetyError(
@@ -101,9 +104,9 @@ class UrlSafetyService:
             netloc = "host.docker.internal"
             if port:
                 netloc = f"{netloc}:{port}"
-            if parsed.username:
-                auth = parsed.username
-                if parsed.password:
+            if parsed.username is not None or parsed.password is not None:
+                auth = parsed.username or ""
+                if parsed.password is not None:
                     auth = f"{auth}:{parsed.password}"
                 netloc = f"{auth}@{netloc}"
             return urlunparse(parsed._replace(netloc=netloc))

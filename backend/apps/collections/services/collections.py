@@ -100,29 +100,45 @@ class CollectionService:
                 root_requests_by_col[str(req.collection_id)].append(summary)
 
         def build_folder_nodes(col_folders: list[Folder]) -> list[dict[str, Any]]:
-            nodes: dict[str, dict[str, Any]] = {}
+            folders_by_id = {str(f.id): f for f in col_folders}
+            children_by_parent: dict[str | None, list[Folder]] = {}
             for f in col_folders:
+                pid = str(f.parent_id) if f.parent_id else None
+                if pid not in folders_by_id or pid == str(f.id):
+                    pid = None
+                children_by_parent.setdefault(pid, []).append(f)
+
+            visited: set[str] = set()
+
+            def _build_node(f: Folder, depth: int) -> dict[str, Any]:
                 fid = str(f.id)
-                nodes[fid] = {
+                visited.add(fid)
+                subfolders: list[dict[str, Any]] = []
+                if depth < MAX_FOLDER_DEPTH:
+                    for child in children_by_parent.get(fid, []):
+                        cid = str(child.id)
+                        if cid not in visited:
+                            subfolders.append(_build_node(child, depth + 1))
+                return {
                     "id": fid,
                     "collection": str(f.collection_id),
                     "parent": str(f.parent_id) if f.parent_id else None,
                     "name": f.name,
                     "description": f.description,
                     "position": f.position,
-                    "subfolders": [],
+                    "subfolders": subfolders,
                     "requests": requests_by_folder.get(fid, []),
                 }
 
-            roots: list[dict[str, Any]] = []
+            roots = [
+                _build_node(f, 1)
+                for f in children_by_parent.get(None, [])
+                if str(f.id) not in visited
+            ]
+            # Surface any folders trapped in an isolated cycle without introducing circular refs
             for f in col_folders:
-                fid = str(f.id)
-                node = nodes[fid]
-                parent_id = str(f.parent_id) if f.parent_id else None
-                if parent_id and parent_id in nodes:
-                    nodes[parent_id]["subfolders"].append(node)
-                else:
-                    roots.append(node)
+                if str(f.id) not in visited:
+                    roots.append(_build_node(f, 1))
             return roots
 
         tree: list[dict[str, Any]] = []
@@ -188,7 +204,16 @@ class CollectionService:
     @transaction.atomic
     def create_folder(validated_data: dict[str, Any]) -> Folder:
         collection: Collection = validated_data["collection"]
+        Collection.objects.select_for_update().filter(pk=collection.pk).first()
         parent: Folder | None = validated_data.get("parent")
+        if parent is not None:
+            parent = Folder.objects.filter(pk=parent.pk).first()
+            if parent is None:
+                raise DomainError(
+                    "Parent folder not found.",
+                    code="invalid_folder_parent",
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
         if parent is not None and parent.collection_id != collection.id:
             raise DomainError(
                 "Parent folder must belong to the same collection.",
@@ -216,9 +241,26 @@ class CollectionService:
     @staticmethod
     @transaction.atomic
     def update_folder(folder: Folder, validated_data: dict[str, Any]) -> Folder:
+        Collection.objects.select_for_update().filter(pk=folder.collection_id).first()
+        try:
+            folder.refresh_from_db()
+        except Folder.DoesNotExist as exc:
+            raise DomainError(
+                "Folder not found.",
+                code="not_found",
+                status_code=status.HTTP_404_NOT_FOUND,
+            ) from exc
+
         if "parent" in validated_data:
             new_parent: Folder | None = validated_data["parent"]
             if new_parent is not None:
+                try:
+                    new_parent.refresh_from_db()
+                except Folder.DoesNotExist as exc:
+                    raise DomainError(
+                        "Parent folder not found.",
+                        code="invalid_folder_parent",
+                    ) from exc
                 if new_parent.collection_id != folder.collection_id:
                     raise DomainError(
                         "Parent folder must belong to the same collection.",
@@ -226,12 +268,20 @@ class CollectionService:
                     )
                 # Guard against moving a folder into itself or one of its descendants
                 cursor: Folder | None = new_parent
+                seen: set[str] = set()
                 while cursor is not None:
+                    cid = str(cursor.id)
                     if cursor.id == folder.id:
                         raise DomainError(
                             "Cannot move a folder inside itself or its descendant.",
                             code="circular_folder_parent",
                         )
+                    if cid in seen:
+                        raise DomainError(
+                            "Circular folder nesting detected.",
+                            code="circular_folder_parent",
+                        )
+                    seen.add(cid)
                     cursor = cursor.parent
                 if _folder_depth(new_parent) + _subtree_height(folder) > MAX_FOLDER_DEPTH:
                     raise DomainError(
@@ -424,6 +474,7 @@ class CollectionService:
         requests: list[dict[str, Any]],
     ) -> None:
         """Atomically reorder or move folders and requests within a collection."""
+        Collection.objects.select_for_update().filter(pk=collection.pk).first()
         valid_folders = {str(f.id): f for f in Folder.objects.filter(collection=collection)}
         valid_requests = {str(r.id): r for r in ApiRequest.objects.filter(collection=collection)}
 

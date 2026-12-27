@@ -90,19 +90,21 @@ function normalizeParts(tab: RequestTab): NormalizedRequestParts {
         password: safeSecret(tab.authConfig.password, "<PASSWORD>"),
       };
     }
-  } else if (tab.authType === "api_key" && tab.authConfig.key && tab.authConfig.value) {
-    const val = safeSecret(tab.authConfig.value, "<API_KEY>");
-    const key = tab.authConfig.key.trim();
-    if ((tab.authConfig.add_to || "header") === "header") {
-      if (!seenLower.has(key.toLowerCase())) {
-        headers[key] = val;
-        seenLower.set(key.toLowerCase(), key);
+  } else if (tab.authType === "api_key") {
+    const apiKeyName = tab.authConfig.key?.trim();
+    if (apiKeyName && tab.authConfig.value) {
+      const val = safeSecret(tab.authConfig.value, "<API_KEY>");
+      if ((tab.authConfig.add_to || "header") === "header") {
+        if (!seenLower.has(apiKeyName.toLowerCase())) {
+          headers[apiKeyName] = val;
+          seenLower.set(apiKeyName.toLowerCase(), apiKeyName);
+        }
+      } else {
+        targetUrl = appendQueryToUrl(
+          targetUrl,
+          `${encodeURIComponent(apiKeyName)}=${encodeURIComponent(val)}`
+        );
       }
-    } else {
-      targetUrl = appendQueryToUrl(
-        targetUrl,
-        `${encodeURIComponent(key)}=${encodeURIComponent(val)}`
-      );
     }
   }
 

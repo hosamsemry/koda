@@ -1,5 +1,5 @@
 import { ShieldAlert } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 
 import { useSecretHostPrompt, type SecretHostRequest } from "../../lib/secretHosts";
 
@@ -14,6 +14,8 @@ export function SecretHostConfirmDialog() {
   const pending = useSecretHostPrompt((s) => s.pending);
   const queueLength = useSecretHostPrompt((s) => s.queue.length);
   const answer = useSecretHostPrompt((s) => s.answer);
+  const declineBtnRef = useRef<HTMLButtonElement>(null);
+  const pendingId = pending?.id;
 
   useEffect(() => {
     if (!pending) return;
@@ -25,12 +27,19 @@ export function SecretHostConfirmDialog() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [pending, answer]);
 
+  useEffect(() => {
+    if (pendingId !== undefined) {
+      declineBtnRef.current?.focus();
+    }
+  }, [pendingId]);
+
   if (!pending) return null;
 
   const currentId = pending.id;
 
   return (
     <div
+      key={pending.id}
       className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
       role="alertdialog"
       aria-modal="true"
@@ -76,6 +85,7 @@ export function SecretHostConfirmDialog() {
 
         <div className="flex justify-end gap-2 border-t border-slate-800 px-5 py-3">
           <button
+            ref={declineBtnRef}
             type="button"
             autoFocus
             onClick={() => answer(false, currentId)}

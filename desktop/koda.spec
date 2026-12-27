@@ -1,5 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller spec to build standalone single-file Koda.exe (Windows) or Koda binary."""
+import importlib.util
 from pathlib import Path
 import sys
 
@@ -58,6 +59,19 @@ for pkg in (
     "kombu",
 ):
     hiddenimports += collect_submodules(pkg)
+
+for pkg in (
+    "django.db.backends.postgresql",
+    "psycopg",
+    "psycopg_binary",
+    "django_redis",
+    "redis",
+):
+    try:
+        if importlib.util.find_spec(pkg) is not None:
+            hiddenimports += collect_submodules(pkg)
+    except Exception:
+        pass
 
 datas = [
     (str(FRONTEND_DIST), "frontend_dist"),

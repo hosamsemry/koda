@@ -12,6 +12,7 @@ from django.db import transaction
 from django.db.models import Avg, Count, Q
 from django.utils import timezone
 from django_celery_beat.models import IntervalSchedule, PeriodicTask
+from rest_framework import status
 
 from apps.collections.models import ApiRequest
 from apps.collections.services.auth_crypto import decrypt_auth_config
@@ -30,7 +31,7 @@ from apps.monitoring.models import (
     MonitorCheck,
     MonitorStatus,
 )
-from apps.testing.services.assertions import AssertionEvaluatorService, AssertionSpec
+from apps.testing.services.assertions import AssertionEvaluatorService
 from apps.workspaces.models import Workspace
 
 logger = logging.getLogger(__name__)
@@ -72,6 +73,16 @@ class MonitorService:
     @classmethod
     @transaction.atomic
     def update_monitor(cls, monitor: Monitor, validated_data: dict[str, Any]) -> Monitor:
+        locked = Monitor.objects.select_for_update().filter(pk=monitor.pk).first()
+        if locked is None:
+            raise DomainError(
+                "Monitor not found.",
+                code="not_found",
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
+        monitor.refresh_from_db()
+
+        update_fields: list[str] = []
         if "request" in validated_data:
             req_obj: ApiRequest = validated_data["request"]
             if req_obj.collection.workspace_id != monitor.workspace_id:
@@ -80,6 +91,7 @@ class MonitorService:
                     code="cross_workspace_access",
                 )
             monitor.request = req_obj
+            update_fields.append("request")
 
         if "environment" in validated_data:
             env: Environment | None = validated_data["environment"]
@@ -89,19 +101,27 @@ class MonitorService:
                     code="cross_workspace_access",
                 )
             monitor.environment = env
+            update_fields.append("environment")
 
         if "name" in validated_data:
             monitor.name = validated_data["name"].strip()
+            update_fields.append("name")
         if "interval_seconds" in validated_data:
             monitor.interval_seconds = validated_data["interval_seconds"]
+            update_fields.append("interval_seconds")
         if "is_active" in validated_data:
             monitor.is_active = bool(validated_data["is_active"])
+            update_fields.append("is_active")
         if "failure_threshold" in validated_data:
             monitor.failure_threshold = validated_data["failure_threshold"]
+            update_fields.append("failure_threshold")
         if "latency_threshold_ms" in validated_data:
             monitor.latency_threshold_ms = validated_data["latency_threshold_ms"]
+            update_fields.append("latency_threshold_ms")
 
-        monitor.save()
+        if update_fields:
+            update_fields.append("updated_at")
+            monitor.save(update_fields=update_fields)
         cls._sync_periodic_task(monitor)
         return monitor
 
@@ -124,9 +144,15 @@ class MonitorService:
                 periodic.delete()
             return
 
-        interval, _ = IntervalSchedule.objects.get_or_create(
-            every=monitor.interval_seconds,
-            period=IntervalSchedule.SECONDS,
+        interval = (
+            IntervalSchedule.objects.filter(
+                every=monitor.interval_seconds,
+                period=IntervalSchedule.SECONDS,
+            ).first()
+            or IntervalSchedule.objects.create(
+                every=monitor.interval_seconds,
+                period=IntervalSchedule.SECONDS,
+            )
         )
 
         if monitor.periodic_task is not None:
@@ -223,7 +249,10 @@ class MonitorRunnerService:
         transport: httpx.BaseTransport | None = None,
     ) -> MonitorCheck:
         from apps.core.services.crypto import redact_secrets_in_text, scrub_urls_in_text
-        from apps.testing.services.runner import _collect_effective_auth_secrets
+        from apps.testing.services.runner import (
+            _collect_effective_auth_secrets,
+            _resolve_assertion_specs,
+        )
 
         req_obj = monitor.request
         auth_config = decrypt_auth_config(req_obj.auth_config_encrypted)
@@ -299,18 +328,11 @@ class MonitorRunnerService:
 
             saved_assertions = list(req_obj.assertions.filter(enabled=True))
             if saved_assertions:
-                specs = [
-                    AssertionSpec(
-                        target=a.target,
-                        operator=a.operator,
-                        property=a.property,
-                        expected_value=VariableResolverService.resolve_text(
-                            a.expected_value, var_ctx
-                        ),
-                        enabled=True,
-                    )
-                    for a in saved_assertions
-                ]
+                specs = _resolve_assertion_specs(
+                    saved_assertions,
+                    var_ctx,
+                    resp.url or req_obj.url,
+                )
                 results = AssertionEvaluatorService.evaluate_all(
                     specs,
                     status_code=resp.status_code,
@@ -319,6 +341,7 @@ class MonitorRunnerService:
                     response_time_ms=resp.response_time_ms,
                     is_error=resp.is_error,
                     error_message=resp.error_message,
+                    secrets=secret_values,
                 )
                 assertions_passed = all(r["passed"] for r in results)
                 failed_msgs = [r["message"] for r in results if not r["passed"]]

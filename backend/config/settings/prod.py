@@ -3,8 +3,14 @@ from cryptography.fernet import Fernet
 from django.core.exceptions import ImproperlyConfigured
 
 from config.settings.base import *  # noqa: F403, F405
+from config.settings.base import env_bool, env_list
 
 DEBUG = False
+
+# Production must not inherit local dev origins and should block private IPs by default.
+CORS_ALLOWED_ORIGINS = env_list("CORS_ALLOWED_ORIGINS", [])
+KODA_BLOCK_PRIVATE_IPS = env_bool("BLOCK_PRIVATE_IPS", True)
+GETMAN_BLOCK_PRIVATE_IPS = KODA_BLOCK_PRIVATE_IPS
 
 _raw_keys = [
     k.strip()

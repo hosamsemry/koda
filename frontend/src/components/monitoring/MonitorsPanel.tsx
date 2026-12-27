@@ -1,5 +1,5 @@
 import { Activity, Bell, Pause, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   useDeleteMonitor,
@@ -50,6 +50,8 @@ export function MonitorsPanel({
   const [confirmDelete, setConfirmDelete] = useState<Monitor | null>(null);
   const [checkingId, setCheckingId] = useState<string | null>(null);
   const [panelError, setPanelError] = useState<string | null>(null);
+  const activeWorkspaceIdRef = useRef(workspaceId);
+  activeWorkspaceIdRef.current = workspaceId;
 
   useEffect(() => {
     setPanelError(null);
@@ -57,13 +59,18 @@ export function MonitorsPanel({
 
   async function handleCheckNow(mon: Monitor) {
     if (checkingId !== null) return;
+    const originatingWorkspaceId = workspaceId;
     setCheckingId(mon.id);
     setPanelError(null);
     try {
       await runCheck.mutateAsync(mon.id);
-      onSelectMonitor(mon.id);
+      if (activeWorkspaceIdRef.current === originatingWorkspaceId) {
+        onSelectMonitor(mon.id);
+      }
     } catch (err) {
-      setPanelError(extractApiError(err));
+      if (activeWorkspaceIdRef.current === originatingWorkspaceId) {
+        setPanelError(extractApiError(err));
+      }
     } finally {
       setCheckingId(null);
     }

@@ -15,7 +15,6 @@ from apps.core.services.crypto import (
     MASKED_PLACEHOLDER,
     REDACTED_VALUE,
     is_sensitive_key,
-    redact_json_body,
     redact_mapping,
     redact_url_query,
     scrub_urls_in_text,
@@ -26,20 +25,37 @@ from apps.execution.models import AuthType, BodyType
 _BACKTICK_RUN_RE = re.compile(r"`+")
 _BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE)
 _BASIC_RE = re.compile(r"(Basic\s+)[A-Za-z0-9+/=]+", re.IGNORECASE)
-_DANGEROUS_HTML_RE = re.compile(
-    r"<(/?(?:script|iframe|object|embed|svg|math|style|link|meta|base|form|input|"
-    r"button|textarea|select|img|video|audio|source|details|body|html|head|a|div|"
-    r"span|frameset|applet)\b[^>]*)>|<(!--[\s\S]*?--)>",
-    re.IGNORECASE,
-)
+_MD_LINK_TARGET_RE = re.compile(r"\]\(([^)]*)\)")
+_MD_REF_DEF_RE = re.compile(r"^(\s*\[[^\]]+\]:\s*)(.+)$", re.MULTILINE)
+_DANGEROUS_URI_SCHEMES = ("javascript:", "vbscript:", "data:")
+
+
+def _is_dangerous_uri(raw_target: str) -> bool:
+    cleaned = raw_target.strip()
+    if cleaned.startswith("&lt;"):
+        cleaned = cleaned[4:]
+    normalized = re.sub(r"[\x00-\x20]+", "", cleaned).lower()
+    return normalized.startswith(_DANGEROUS_URI_SCHEMES)
 
 
 def _escape_md_prose(value: Any) -> str:
-    """Escape raw HTML/script tags in untrusted Markdown prose/headings."""
-    return _DANGEROUS_HTML_RE.sub(
-        lambda m: m.group(0).replace("<", "&lt;").replace(">", "&gt;"),
-        str(value),
+    """Escape all raw HTML and neutralize dangerous URI schemes in Markdown prose."""
+    escaped = html.escape(str(value), quote=False)
+    escaped = _MD_LINK_TARGET_RE.sub(
+        lambda m: "](#blocked-uri)" if _is_dangerous_uri(m.group(1)) else m.group(0),
+        escaped,
     )
+    escaped = _MD_REF_DEF_RE.sub(
+        lambda m: f"{m.group(1)}#blocked-uri" if _is_dangerous_uri(m.group(2)) else m.group(0),
+        escaped,
+    )
+    return escaped
+
+
+def _escape_md_heading(value: Any) -> str:
+    """Escape Markdown heading text and collapse newlines so headings remain single-line."""
+    collapsed = str(value).replace("\r", " ").replace("\n", " ")
+    return _escape_md_prose(collapsed)
 
 
 def _escape_md_inline_code(value: Any) -> str:
@@ -59,26 +75,61 @@ def _md_code_fence(text: str, lang: str = "") -> list[str]:
     return [f"{fence}{lang}", text, fence]
 
 
+def _scrub_text_tokens_and_urls(text: str) -> str:
+    """Scrub Bearer/Basic tokens and embedded URL credentials/tokens in free-form text."""
+    if not text:
+        return text
+    sanitized = _BEARER_RE.sub(rf"\1{REDACTED_VALUE}", text)
+    sanitized = _BASIC_RE.sub(rf"\1{REDACTED_VALUE}", sanitized)
+    return scrub_urls_in_text(sanitized)
+
+
+def _redact_json_structure(value: Any, depth: int = 0) -> Any:
+    """Recursively redact sensitive keys and scrub tokens/URLs in parsed JSON string leaves."""
+    if depth > 40:
+        return value
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            if is_sensitive_key(str(k)):
+                out[k] = REDACTED_VALUE
+            else:
+                out[k] = _redact_json_structure(v, depth + 1)
+        return out
+    if isinstance(value, list):
+        return [_redact_json_structure(item, depth + 1) for item in value]
+    if isinstance(value, str):
+        return _scrub_text_tokens_and_urls(value)
+    return value
+
+
 def _redact_text_body(raw_body: str) -> str:
     """Redact JSON keys, urlencoded sensitive pairs, auth tokens, and URLs in raw text bodies."""
     if not raw_body or not raw_body.strip():
         return raw_body
-    # 1. JSON body redaction
-    redacted_json = redact_json_body(raw_body)
-    if redacted_json != raw_body:
-        return redacted_json
+    # 1. JSON body redaction (sensitive keys + embedded Bearer/Basic tokens & URLs in leaves)
+    try:
+        parsed = json.loads(raw_body)
+    except ValueError:
+        parsed = None
+    if isinstance(parsed, (dict, list)):
+        return json.dumps(_redact_json_structure(parsed), indent=2)
     # 2. Form-urlencoded key=value body redaction
     if "=" in raw_body and "\n" not in raw_body.strip():
         pairs = parse_qsl(raw_body, keep_blank_values=True)
         if pairs and any(is_sensitive_key(k) for k, _ in pairs):
             redacted_pairs = [
-                (k, REDACTED_VALUE if is_sensitive_key(k) and v else v) for k, v in pairs
+                (
+                    k,
+                    REDACTED_VALUE
+                    if is_sensitive_key(k) and v
+                    else _scrub_text_tokens_and_urls(v),
+                )
+                for k, v in pairs
             ]
             return urlencode(redacted_pairs, doseq=True)
     # 3. Free-form raw text: scrub Bearer/Basic tokens and URLs with credentials/tokens
-    sanitized = _BEARER_RE.sub(rf"\1{REDACTED_VALUE}", raw_body)
-    sanitized = _BASIC_RE.sub(rf"\1{REDACTED_VALUE}", sanitized)
-    return scrub_urls_in_text(sanitized)
+    return _scrub_text_tokens_and_urls(raw_body)
 
 
 def _redact_kv_rows(rows: Any) -> list[dict[str, Any]]:
@@ -130,7 +181,7 @@ def _build_safe_curl(req: ApiRequest, *, effective_auth_type: str | None = None)
 
     if req.body_type == BodyType.JSON and req.body_raw.strip():
         parts.extend(["-H", shlex.quote("Content-Type: application/json")])
-        parts.extend(["--data-raw", shlex.quote(redact_json_body(req.body_raw))])
+        parts.extend(["--data-raw", shlex.quote(_redact_text_body(req.body_raw))])
     elif req.body_type == BodyType.RAW and req.body_raw:
         parts.extend(
             ["-H", shlex.quote(f"Content-Type: {req.body_raw_content_type or 'text/plain'}")]
@@ -150,15 +201,19 @@ def _build_safe_curl(req: ApiRequest, *, effective_auth_type: str | None = None)
     if enabled_params:
         from urllib.parse import urlsplit, urlunsplit
 
-        sp = urlsplit(safe_url)
-        existing_pairs = parse_qsl(sp.query, keep_blank_values=True)
-        existing_keys = {k for k, _ in existing_pairs}
-        for p in enabled_params:
-            if p["key"] not in existing_keys:
-                existing_pairs.append((p["key"], p["value"]))
-        safe_url = urlunsplit(
-            (sp.scheme, sp.netloc, sp.path, urlencode(existing_pairs, doseq=True), sp.fragment)
-        )
+        try:
+            sp = urlsplit(safe_url)
+        except ValueError:
+            sp = None
+        if sp is not None:
+            existing_pairs = parse_qsl(sp.query, keep_blank_values=True)
+            existing_keys = {k for k, _ in existing_pairs}
+            for p in enabled_params:
+                if p["key"] not in existing_keys:
+                    existing_pairs.append((p["key"], p["value"]))
+            safe_url = urlunsplit(
+                (sp.scheme, sp.netloc, sp.path, urlencode(existing_pairs, doseq=True), sp.fragment)
+            )
     parts.append(shlex.quote(safe_url))
     return " ".join(parts)
 
@@ -254,11 +309,7 @@ class DocsGeneratorService:
             }
             for ex in req.examples.all()
         ]
-        safe_body_raw = (
-            redact_json_body(req.body_raw)
-            if req.body_type == BodyType.JSON
-            else _redact_text_body(req.body_raw)
-        )
+        safe_body_raw = _redact_text_body(req.body_raw)
         return {
             "id": str(req.id),
             "name": req.name,
@@ -279,7 +330,7 @@ class DocsGeneratorService:
     @classmethod
     def render_markdown(cls, collection: Collection) -> str:
         doc = cls.build_collection_doc(collection)
-        lines: list[str] = [f"# {_escape_md_prose(doc['name'])}", ""]
+        lines: list[str] = [f"# {_escape_md_heading(doc['name'])}", ""]
         if doc["description"]:
             lines.extend([_escape_md_prose(doc["description"]), ""])
 
@@ -296,7 +347,8 @@ class DocsGeneratorService:
         def render_request(req: dict[str, Any], heading_level: int) -> None:
             hashes = "#" * min(6, heading_level)
             lines.append(
-                f"{hashes} {_escape_md_inline_code(req['method'])} {_escape_md_prose(req['name'])}"
+                f"{hashes} {_escape_md_inline_code(req['method'])} "
+                f"{_escape_md_heading(req['name'])}"
             )
             lines.append("")
             lines.append(f"**URL:** {_escape_md_inline_code(req['url'] or '(unset)')}")
@@ -348,7 +400,7 @@ class DocsGeneratorService:
 
             for ex in req["examples"]:
                 lines.append(
-                    f"**Example: {_escape_md_prose(ex['name'])}** "
+                    f"**Example: {_escape_md_heading(ex['name'])}** "
                     f"(`HTTP {int(ex['response_status'])}`)"
                 )
                 lines.append("")
@@ -358,7 +410,7 @@ class DocsGeneratorService:
 
         def render_folder(folder: dict[str, Any], level: int) -> None:
             hashes = "#" * min(5, level)
-            lines.append(f"{hashes} {_escape_md_prose(folder['name'])}")
+            lines.append(f"{hashes} {_escape_md_heading(folder['name'])}")
             lines.append("")
             if folder["description"]:
                 lines.extend([_escape_md_prose(folder["description"]), ""])

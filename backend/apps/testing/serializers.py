@@ -1,3 +1,4 @@
+from django.db.models.functions import Coalesce
 from rest_framework import serializers
 
 from apps.collections.models import ApiRequest
@@ -89,7 +90,7 @@ class TestSuiteStepReadSerializer(serializers.ModelSerializer):
         return sum(1 for a in obj.request.assertions.all() if a.enabled)
 
     def get_extractor_count(self, obj: TestSuiteStep) -> int:
-        return sum(1 for e in obj.request.extractors.all() if e.enabled)
+        return sum(1 for a in obj.request.extractors.all() if a.enabled)
 
 
 class TestRunSummarySerializer(serializers.ModelSerializer):
@@ -180,7 +181,7 @@ class TestSuiteSerializer(serializers.ModelSerializer):
         else:
             latest = (
                 obj.runs.select_related("test_suite", "environment")
-                .order_by("-started_at", "-created_at")
+                .order_by(Coalesce("started_at", "created_at").desc(), "-created_at")
                 .first()
             )
         return TestRunSummarySerializer(latest).data if latest else None

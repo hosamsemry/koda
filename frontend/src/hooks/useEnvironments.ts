@@ -153,7 +153,17 @@ export function useSyncScopedVariables() {
       const { data } = await apiClient.put<ScopedVariable[]>("/environments/variables/", payload);
       return data;
     },
-    onSuccess: () => {
+    onSuccess: (data, vars) => {
+      qc.setQueryData(
+        [
+          ...VARIABLES_KEY,
+          vars.workspace_id,
+          vars.scope,
+          vars.collection_id ?? null,
+          vars.environment_id ?? null,
+        ],
+        data
+      );
       qc.invalidateQueries({ queryKey: VARIABLES_KEY });
       qc.invalidateQueries({ queryKey: ENVIRONMENTS_KEY });
       qc.invalidateQueries({ queryKey: ["collection-docs"] });

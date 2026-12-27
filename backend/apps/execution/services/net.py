@@ -150,28 +150,119 @@ def environment_proxies_configured() -> bool:
     return any(scheme in proxies for scheme in ("http", "https", "all"))
 
 
+def resolve_proxy_for_url(url: str) -> str | None:
+    """Return the active env/OS proxy URL for `url`, or None when direct/bypassed."""
+    try:
+        raw_proxies = urllib.request.getproxies()
+    except Exception:
+        return None
+
+    # `urllib.request.getproxies()` places NO_PROXY under key "no", which is not a proxy.
+    proxies = {k.lower(): v for k, v in raw_proxies.items() if k.lower() != "no" and v}
+    if not any(scheme in proxies for scheme in ("http", "https", "all")):
+        return None
+
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return None
+
+    scheme = (parsed.scheme or "").lower()
+    hostname = parsed.hostname or ""
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+
+    if hostname:
+        if port:
+            host_port = f"[{hostname}]:{port}" if ":" in hostname else f"{hostname}:{port}"
+        else:
+            host_port = hostname
+        try:
+            if urllib.request.proxy_bypass(hostname) or urllib.request.proxy_bypass(host_port):
+                return None
+        except Exception:
+            pass
+
+    proxy_url = proxies.get(scheme) or proxies.get("all")
+    if not proxy_url:
+        return None
+    proxy_url = proxy_url.strip()
+    if "://" not in proxy_url:
+        proxy_url = f"http://{proxy_url}"
+    return proxy_url
+
+
 def proxy_applies_to_url(url: str | None = None) -> bool:
     """True when httpx would route `url` through an active env/OS proxy."""
     if not environment_proxies_configured():
         return False
     if url is None:
         return True
-    try:
-        raw_proxies = urllib.request.getproxies()
-    except Exception:
-        return False
-    proxies = {k.lower(): v for k, v in raw_proxies.items() if k.lower() != "no" and v}
-    parsed = urlsplit(url)
-    scheme = (parsed.scheme or "").lower()
-    hostname = parsed.hostname or ""
-    if hostname:
-        host_port = f"{hostname}:{parsed.port}" if parsed.port else hostname
-        try:
-            if urllib.request.proxy_bypass(hostname) or urllib.request.proxy_bypass(host_port):
-                return False
-        except Exception:
-            pass
-    return bool(proxies.get(scheme) or proxies.get("all"))
+    return resolve_proxy_for_url(url) is not None
+
+
+def _create_guarded_transport(
+    deadline: Deadline,
+    *,
+    verify_ssl: bool = True,
+    pin_public_ips: bool = False,
+) -> httpx.HTTPTransport:
+    transport = httpx.HTTPTransport(verify=verify_ssl, retries=0)
+    limits = httpx.Limits(max_connections=10, max_keepalive_connections=0)
+    # httpx exposes no public hook for the network backend; swapping the pool is the
+    # established way to supply one.
+    transport._pool = httpcore.ConnectionPool(  # noqa: SLF001
+        ssl_context=httpx.create_ssl_context(verify=verify_ssl),
+        max_connections=limits.max_connections,
+        max_keepalive_connections=limits.max_keepalive_connections,
+        http1=True,
+        http2=False,
+        retries=0,
+        network_backend=GuardedNetworkBackend(deadline, pin_public_ips=pin_public_ips),
+    )
+    return transport
+
+
+class ProxyAwareGuardedTransport(httpx.BaseTransport):
+    """Per-hop transport that routes proxied hops via proxy transports and direct hops via GuardedNetworkBackend.
+
+    Prevents redirects from a proxied hop to a non-proxied scheme or NO_PROXY host from
+    dropping the shared wall-clock deadline and IP-pinning guard.
+    """
+
+    def __init__(
+        self,
+        guarded_transport: httpx.BaseTransport,
+        *,
+        verify_ssl: bool = True,
+    ) -> None:
+        self._guarded = guarded_transport
+        self._verify_ssl = verify_ssl
+        self._proxy_transports: dict[str, httpx.HTTPTransport] = {}
+
+    def _get_proxy_transport(self, proxy_url: str) -> httpx.HTTPTransport:
+        transport = self._proxy_transports.get(proxy_url)
+        if transport is None:
+            transport = httpx.HTTPTransport(
+                proxy=proxy_url,
+                verify=self._verify_ssl,
+                retries=0,
+            )
+            self._proxy_transports[proxy_url] = transport
+        return transport
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        proxy_url = resolve_proxy_for_url(str(request.url))
+        if proxy_url:
+            return self._get_proxy_transport(proxy_url).handle_request(request)
+        return self._guarded.handle_request(request)
+
+    def close(self) -> None:
+        self._guarded.close()
+        for transport in self._proxy_transports.values():
+            transport.close()
 
 
 def build_guarded_transport(
@@ -190,21 +281,28 @@ def build_guarded_transport(
     """
     if proxy_applies_to_url(target_url):
         return None
-
-    transport = httpx.HTTPTransport(verify=verify_ssl, retries=0)
-    limits = httpx.Limits(max_connections=10, max_keepalive_connections=0)
-    # httpx exposes no public hook for the network backend; swapping the pool is the
-    # established way to supply one.
-    transport._pool = httpcore.ConnectionPool(  # noqa: SLF001
-        ssl_context=httpx.create_ssl_context(verify=verify_ssl),
-        max_connections=limits.max_connections,
-        max_keepalive_connections=limits.max_keepalive_connections,
-        http1=True,
-        http2=False,
-        retries=0,
-        network_backend=GuardedNetworkBackend(deadline, pin_public_ips=pin_public_ips),
+    return _create_guarded_transport(
+        deadline,
+        verify_ssl=verify_ssl,
+        pin_public_ips=pin_public_ips,
     )
-    return transport
+
+
+def build_client_transport(
+    deadline: Deadline,
+    *,
+    verify_ssl: bool = True,
+    pin_public_ips: bool = False,
+) -> httpx.BaseTransport:
+    """Return a transport that always enforces GuardedNetworkBackend on direct/NO_PROXY hops."""
+    guarded = _create_guarded_transport(
+        deadline,
+        verify_ssl=verify_ssl,
+        pin_public_ips=pin_public_ips,
+    )
+    if not environment_proxies_configured():
+        return guarded
+    return ProxyAwareGuardedTransport(guarded, verify_ssl=verify_ssl)
 
 
 def read_bounded_response_body(
@@ -250,12 +348,14 @@ def read_bounded_response_body(
     ]
 
     decompressor: zlib._Decompress | None = None
+    is_gzip = False
     is_deflate = False
     first_chunk_seen = False
     if len(encodings) == 1:
         enc = encodings[0]
         if enc in {"gzip", "x-gzip"}:
             decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            is_gzip = True
         elif enc == "deflate":
             decompressor = zlib.decompressobj(zlib.MAX_WBITS)
             is_deflate = True
@@ -302,19 +402,19 @@ def read_bounded_response_body(
 
         pending = raw_chunk
         while pending:
+            if deadline.expired():
+                raise httpx.ReadTimeout("Total request deadline exceeded.")
             remaining = max_bytes - total_out
-            if remaining <= 0:
-                truncated = _handle_exceed()
-                break
+            max_len = remaining + 1 if remaining > 0 else 1
             try:
-                out = decompressor.decompress(pending, remaining + 1)
+                out = decompressor.decompress(pending, max_len)
             except zlib.error as exc:
                 if is_deflate and not first_chunk_seen:
                     # RFC 1951 raw deflate fallback when server omits zlib header
                     decompressor = zlib.decompressobj(-zlib.MAX_WBITS)
                     is_deflate = False
                     try:
-                        out = decompressor.decompress(pending, remaining + 1)
+                        out = decompressor.decompress(pending, max_len)
                     except zlib.error as inner_exc:
                         raise httpx.DecodingError(
                             f"Failed to decode deflate response: {inner_exc}"
@@ -324,24 +424,26 @@ def read_bounded_response_body(
                         f"Failed to decode compressed response: {exc}"
                     ) from exc
             first_chunk_seen = True
-            if _append_bounded(out):
+            if out and _append_bounded(out):
                 truncated = True
                 break
-            pending = decompressor.unconsumed_tail
-            if pending and (max_bytes - total_out) <= 0:
-                truncated = _handle_exceed()
-                break
+            if decompressor.unconsumed_tail:
+                pending = decompressor.unconsumed_tail
+            elif is_gzip and decompressor.eof and decompressor.unused_data:
+                unused = decompressor.unused_data
+                decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                pending = unused
+            else:
+                pending = b""
         if truncated:
             break
 
     if not truncated and decompressor is not None:
-        remaining = max_bytes - total_out
-        if remaining >= 0:
-            try:
-                tail = decompressor.flush(remaining + 1)
-            except zlib.error as exc:
-                raise httpx.DecodingError(f"Failed to finalize compressed response: {exc}") from exc
-            if _append_bounded(tail):
-                truncated = True
+        try:
+            tail = decompressor.flush()
+        except zlib.error as exc:
+            raise httpx.DecodingError(f"Failed to finalize compressed response: {exc}") from exc
+        if tail and _append_bounded(tail):
+            truncated = True
 
     return b"".join(chunks), truncated

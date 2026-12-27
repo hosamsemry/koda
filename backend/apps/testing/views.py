@@ -1,5 +1,7 @@
 from typing import Any
 
+from django.db.models import OuterRef, Subquery
+from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
@@ -85,18 +87,19 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
         return qs
 
     def list(self, request: Request, *args: Any, **kwargs: Any) -> Response:
-        suites = list(self.get_queryset())
-        suite_ids = [s.id for s in suites]
+        latest_run_id_sq = Subquery(
+            TestRun.objects.filter(test_suite_id=OuterRef("pk"))
+            .order_by(Coalesce("started_at", "created_at").desc(), "-created_at")
+            .values("id")[:1]
+        )
+        suites = list(self.get_queryset().annotate(_latest_run_id=latest_run_id_sq))
+        latest_ids = [s._latest_run_id for s in suites if s._latest_run_id is not None]
         latest_runs_map: dict[str, TestRun] = {}
-        if suite_ids:
-            for run in (
-                TestRun.objects.filter(test_suite_id__in=suite_ids)
-                .select_related("test_suite", "environment")
-                .order_by("-started_at", "-created_at")
+        if latest_ids:
+            for run in TestRun.objects.filter(id__in=latest_ids).select_related(
+                "test_suite", "environment"
             ):
-                sid = str(run.test_suite_id)
-                if sid not in latest_runs_map:
-                    latest_runs_map[sid] = run
+                latest_runs_map[str(run.test_suite_id)] = run
         serializer = self.get_serializer(
             suites,
             many=True,
@@ -165,7 +168,11 @@ class TestRunViewSet(
     """Read and inspect historical TestRun execution reports."""
 
     def get_queryset(self):
-        qs = TestRun.objects.select_related("test_suite", "environment").all()
+        qs = (
+            TestRun.objects.select_related("test_suite", "environment")
+            .order_by(Coalesce("started_at", "created_at").desc(), "-created_at")
+            .all()
+        )
         if self.action == "retrieve":
             qs = qs.prefetch_related("step_results")
         workspace_id = self.request.query_params.get("workspace")

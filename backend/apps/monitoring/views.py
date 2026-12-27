@@ -7,6 +7,7 @@ from rest_framework.decorators import action
 from rest_framework.request import Request
 from rest_framework.response import Response
 
+from apps.core.exceptions import DomainError
 from apps.monitoring.models import Monitor, MonitorAlert, MonitorCheck
 from apps.monitoring.serializers import (
     AcknowledgeAllAlertsSerializer,
@@ -64,7 +65,14 @@ class MonitorViewSet(viewsets.ModelViewSet):
     def check_now(self, request: Request, pk: str | None = None) -> Response:
         monitor: Monitor = self.get_object()
         check = MonitorRunnerService.execute_check(monitor)
-        monitor.refresh_from_db()
+        try:
+            monitor.refresh_from_db()
+        except Monitor.DoesNotExist as exc:
+            raise DomainError(
+                "Monitor was deleted during check.",
+                code="not_found",
+                status_code=status.HTTP_404_NOT_FOUND,
+            ) from exc
         return Response(
             {
                 "monitor": self.get_serializer(monitor).data,

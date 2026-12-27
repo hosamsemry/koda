@@ -11,6 +11,7 @@ COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 
 COPY --chown=getman:getman . /app
+RUN chown getman:getman /app
 
 USER getman
 

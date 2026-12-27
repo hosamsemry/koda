@@ -136,9 +136,14 @@ class OAuth2TokenView(APIView):
         d = serializer.validated_data
 
         api_req = d.get("api_request")
-        workspace = d.get("workspace") or (api_req.collection.workspace if api_req else None)
         collection = d.get("collection") or (api_req.collection if api_req else None)
         environment = d.get("environment")
+        workspace = (
+            d.get("workspace")
+            or (api_req.collection.workspace if api_req else None)
+            or (collection.workspace if collection else None)
+            or (environment.workspace if environment else None)
+        )
         if workspace is not None:
             for linked, label in (
                 (api_req.collection if api_req else None, "Saved request"),
@@ -174,6 +179,7 @@ class OAuth2TokenView(APIView):
             )
         elif (
             not used_stored_secret
+            and (api_req is None or api_req.auth_type == AuthType.NONE)
             and collection is not None
             and collection.default_auth_type == AuthType.OAUTH2
             and collection.default_auth_config_encrypted
@@ -200,7 +206,9 @@ class OAuth2TokenView(APIView):
                 environment_id=str(environment.id) if environment else None,
             )
             assert_no_secret_in_url_authority(
-                str(decrypted_cfg.get("token_url") or ""), var_ctx.secret_keys
+                str(decrypted_cfg.get("token_url") or ""),
+                var_ctx.secret_keys,
+                var_ctx=var_ctx,
             )
             decrypted_cfg = VariableResolverService.resolve_dict(decrypted_cfg, var_ctx)
             all_secrets.extend(var_ctx.secret_values)
@@ -251,6 +259,13 @@ class RequestHistoryViewSet(
         if self.action == "retrieve":
             return RequestHistoryDetailSerializer
         return RequestHistoryListSerializer
+
+    def perform_destroy(self, instance) -> None:
+        workspace_id = str(instance.workspace_id)
+        instance.delete()
+        from apps.analytics.services import AnalyticsService
+
+        AnalyticsService.invalidate_workspace_cache(workspace_id)
 
     @action(detail=False, methods=["post"], url_path="clear")
     def clear(self, request: Request) -> Response:

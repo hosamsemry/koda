@@ -64,7 +64,8 @@ class TestDocsAndOpenApiAPI:
         )
         assert md_resp.status_code == 200
         md_text = md_resp.content.decode()
-        assert "# Billing <API>" in md_text
+        assert "# Billing &lt;API&gt;" in md_text
+        assert "<API>" not in md_text
         assert "Create Invoice" in md_text
         assert "inv_123" in md_text
 

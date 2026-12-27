@@ -8,10 +8,12 @@ import logging
 import re
 from collections.abc import Iterable
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, unquote_plus, urlencode, urlsplit, urlunsplit
 
 from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 from django.conf import settings
+
+from apps.core.services.settings_compat import get_compat_setting
 
 logger = logging.getLogger(__name__)
 
@@ -44,10 +46,7 @@ def _build_fernet(raw_keys: str | None = None) -> MultiFernet:
     key_source = (
         raw_keys
         if raw_keys is not None
-        else (
-            getattr(settings, "KODA_ENCRYPTION_KEY", "")
-            or getattr(settings, "GETMAN_ENCRYPTION_KEY", "")
-        )
+        else str(get_compat_setting("KODA_ENCRYPTION_KEY", "GETMAN_ENCRYPTION_KEY", "") or "")
     )
     keys = [k.strip() for k in key_source.split(",") if k.strip()]
 
@@ -116,9 +115,10 @@ class EncryptionService:
 
 _PURE_TEMPLATE_RE = re.compile(r"^\{\{\s*[A-Za-z0-9_.-]+\s*\}\}$")
 _URL_IN_TEXT_RE = re.compile(
-    r"(?:https?|postgres(?:ql)?|redis|mysql|mariadb|mssql|sqlserver)://[^\s'\"<>]+",
+    r"(?:https?|postgres(?:ql)?|rediss?|mysql|mariadb|mssql|sqlserver)://[^\s'\"<>]+",
     re.IGNORECASE,
 )
+_MALFORMED_USERINFO_RE = re.compile(r"(://)([^/\s?#]+)@")
 
 
 def is_pure_template(value: str) -> bool:
@@ -171,6 +171,46 @@ def redact_secrets_in_text(
     return result
 
 
+def _redact_malformed_url(url: str) -> str:
+    """Fallback regex redaction when urlsplit raises ValueError on malformed URLs."""
+
+    def _replace_userinfo(match: re.Match[str]) -> str:
+        userinfo = match.group(2)
+        if userinfo in {REDACTED_VALUE, "REDACTED"} or is_pure_template(userinfo):
+            return match.group(0)
+        return f"{match.group(1)}{REDACTED_VALUE}@"
+
+    redacted = _MALFORMED_USERINFO_RE.sub(_replace_userinfo, url, count=1)
+    if "?" not in redacted:
+        return redacted
+    base, query_and_frag = redacted.split("?", 1)
+    if "#" in query_and_frag:
+        query_part, frag_part = query_and_frag.split("#", 1)
+        frag_suffix = f"#{frag_part}"
+    else:
+        query_part = query_and_frag
+        frag_suffix = ""
+    if not query_part:
+        return redacted
+
+    redacted_segments: list[str] = []
+    for segment in query_part.split("&"):
+        if "=" in segment:
+            k, v = segment.split("=", 1)
+            decoded_k = unquote_plus(k)
+            if (
+                (is_sensitive_key(k) or is_sensitive_key(decoded_k))
+                and v
+                and not is_pure_template(v)
+            ):
+                redacted_segments.append(f"{k}={REDACTED_VALUE}")
+            else:
+                redacted_segments.append(segment)
+        else:
+            redacted_segments.append(segment)
+    return f"{base}?{'&'.join(redacted_segments)}{frag_suffix}"
+
+
 def redact_url_query(url: str) -> str:
     """Redact URL userinfo and sensitive query parameters while preserving {{templates}}."""
     if not url:
@@ -178,7 +218,7 @@ def redact_url_query(url: str) -> str:
     try:
         parts = urlsplit(url)
     except ValueError:
-        return url
+        return _redact_malformed_url(url)
 
     netloc = parts.netloc
     netloc_changed = False
@@ -221,9 +261,17 @@ def scrub_urls_in_text(text: str) -> str:
     def _replace(match: re.Match[str]) -> str:
         raw = match.group(0)
         suffix = ""
-        while raw and raw[-1] in ".,;:)":
-            suffix = raw[-1] + suffix
-            raw = raw[:-1]
+        while raw:
+            last = raw[-1]
+            if (
+                last in ".,;:)`"
+                or (last == "]" and raw.count("]") > raw.count("["))
+                or (last == "}" and raw.count("}") > raw.count("{"))
+            ):
+                suffix = last + suffix
+                raw = raw[:-1]
+            else:
+                break
         return redact_url_query(raw) + suffix
 
     return _URL_IN_TEXT_RE.sub(_replace, text)
@@ -242,7 +290,13 @@ def redact_secrets_in_structure(
         return scrub_urls_in_text(scrubbed)
     if isinstance(value, dict):
         return {
-            k: redact_secrets_in_structure(v, secret_list, case_insensitive=case_insensitive)
+            (
+                scrub_urls_in_text(
+                    redact_secrets_in_text(k, secret_list, case_insensitive=case_insensitive)
+                )
+                if isinstance(k, str)
+                else k
+            ): redact_secrets_in_structure(v, secret_list, case_insensitive=case_insensitive)
             for k, v in value.items()
         }
     if isinstance(value, list):
@@ -275,10 +329,11 @@ def redact_json_secrets(value: Any, secrets: Iterable[str]) -> Any:
     if isinstance(value, dict):
         out: dict[str, Any] = {}
         for k, v in value.items():
+            redacted_key = redact_secrets_in_text(k, secret_list) if isinstance(k, str) else k
             if is_sensitive_key(str(k)):
-                out[k] = REDACTED_VALUE
+                out[redacted_key] = REDACTED_VALUE
             else:
-                out[k] = redact_json_secrets(v, secret_list)
+                out[redacted_key] = redact_json_secrets(v, secret_list)
         return out
     if isinstance(value, list):
         return [redact_json_secrets(item, secret_list) for item in value]

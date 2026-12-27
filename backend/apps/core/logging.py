@@ -28,7 +28,9 @@ def _scrub_log_value(value: Any) -> Any:
         return [_scrub_log_value(item) for item in value]
     if isinstance(value, tuple):
         return tuple(_scrub_log_value(item) for item in value)
-    return value
+    if isinstance(value, (bool, int, float, type(None))):
+        return value
+    return _scrub_log_text(str(value))
 
 
 _STANDARD_RECORD_ATTRS = frozenset(

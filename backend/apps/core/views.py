@@ -30,13 +30,20 @@ def serve_spa_asset(request: HttpRequest, asset_path: str = "") -> HttpResponse:
     if not dist_raw:
         raise Http404("Frontend bundle not configured.")
 
-    dist_root = Path(dist_raw).resolve()
-    index_file = (dist_root / "index.html").resolve()
+    if "\x00" in asset_path:
+        raise Http404("Invalid asset path.")
+
+    try:
+        dist_root = Path(dist_raw).resolve()
+        index_file = (dist_root / "index.html").resolve()
+    except (ValueError, OSError) as exc:
+        raise Http404("Invalid frontend bundle path.") from exc
+
     if asset_path:
-        candidate = (dist_root / asset_path).resolve()
         try:
+            candidate = (dist_root / asset_path).resolve()
             candidate.relative_to(dist_root)
-        except ValueError as exc:
+        except (ValueError, OSError) as exc:
             raise Http404("Invalid asset path.") from exc
         if candidate == index_file:
             if not index_file.is_file():

@@ -253,13 +253,23 @@ class TestSuiteService:
             return
 
         minute, hour, dom, month, dow = parse_cron_expression(suite.cron_expression)
-        crontab, _ = CrontabSchedule.objects.get_or_create(
-            minute=minute,
-            hour=hour,
-            day_of_month=dom,
-            month_of_year=month,
-            day_of_week=dow,
-            timezone="UTC",
+        crontab = (
+            CrontabSchedule.objects.filter(
+                minute=minute,
+                hour=hour,
+                day_of_month=dom,
+                month_of_year=month,
+                day_of_week=dow,
+                timezone="UTC",
+            ).first()
+            or CrontabSchedule.objects.create(
+                minute=minute,
+                hour=hour,
+                day_of_month=dom,
+                month_of_year=month,
+                day_of_week=dow,
+                timezone="UTC",
+            )
         )
 
         if suite.periodic_task is not None:
@@ -308,6 +318,58 @@ def _collect_effective_auth_secrets(
         return list(AuthInjectorService.build_auth(effective_auth_type, resolved_auth).secrets)
     except DomainError:
         return []
+
+
+def _resolve_assertion_specs(
+    assertions: Any,
+    var_ctx: Any,
+    target_url: str,
+) -> list[AssertionSpec]:
+    """Resolve assertion expected_values and enforce host approval for stored secret variables."""
+    from apps.environments.services.resolver import VAR_PATTERN, VariableContext
+    from apps.execution.services.secret_hosts import (
+        KIND_VARIABLE,
+        GuardedSecret,
+        SecretHostPolicy,
+    )
+
+    specs: list[AssertionSpec] = []
+    guarded_by_key: dict[str, GuardedSecret] = {}
+
+    for a in assertions:
+        if not a.enabled:
+            continue
+        raw_expected = a.expected_value or ""
+        assertion_ctx = VariableContext(
+            values=var_ctx.values,
+            secret_values=var_ctx.secret_values,
+            secret_keys=var_ctx.secret_keys,
+            secret_sources=var_ctx.secret_sources,
+        )
+        resolved_expected = VariableResolverService.resolve_text(raw_expected, assertion_ctx)
+        for key, var_obj in assertion_ctx.used_secret_variables.items():
+            guarded_by_key.setdefault(
+                key,
+                GuardedSecret(KIND_VARIABLE, key, var_obj, "allowed_hosts"),
+            )
+        uses_secret = bool(assertion_ctx.used_secret_variables) or any(
+            m.group(1) in var_ctx.secret_keys for m in VAR_PATTERN.finditer(raw_expected)
+        )
+        specs.append(
+            AssertionSpec(
+                target=a.target,
+                operator=a.operator,
+                property=a.property,
+                expected_value=resolved_expected,
+                enabled=True,
+                is_secret_expected=uses_secret,
+            )
+        )
+
+    if guarded_by_key:
+        SecretHostPolicy.enforce(guarded_by_key.values(), target_url, ())
+
+    return specs
 
 
 class TestSuiteRunnerService:
@@ -436,6 +498,11 @@ class TestSuiteRunnerService:
 
                 try:
                     exec_resp = RequestExecutionService.execute(exec_req, transport=transport)
+                    assertion_specs = _resolve_assertion_specs(
+                        req_obj.assertions.all(),
+                        var_ctx,
+                        exec_resp.url or req_obj.url,
+                    )
                 except DomainError as exc:
                     had_error = True
                     failed_count += 1
@@ -458,28 +525,6 @@ class TestSuiteRunnerService:
 
                 total_duration_ms += exec_resp.response_time_ms
 
-                assertion_specs = [
-                    AssertionSpec(
-                        target=a.target,
-                        operator=a.operator,
-                        property=a.property,
-                        expected_value=VariableResolverService.resolve_text(
-                            a.expected_value, var_ctx
-                        ),
-                        enabled=a.enabled,
-                    )
-                    for a in req_obj.assertions.all()
-                ]
-                assertion_results = AssertionEvaluatorService.evaluate_all(
-                    assertion_specs,
-                    status_code=exec_resp.status_code,
-                    response_headers=exec_resp.response_headers,
-                    response_body=exec_resp.response_body,
-                    response_time_ms=exec_resp.response_time_ms,
-                    is_error=exec_resp.is_error,
-                    error_message=exec_resp.error_message,
-                )
-
                 extracted_names: list[str] = []
                 if not exec_resp.is_error:
                     extractor_specs = [
@@ -500,22 +545,39 @@ class TestSuiteRunnerService:
                     )
                     runtime_vars.update(outcome.runtime_variables)
                     extracted_names = outcome.extracted_names
-                    # Include newly extracted secret values before redacting (HIGH-05)
+                    # Include newly extracted secrets before redacting/truncating (HIGH-05, M-1)
                     for extracted_val, is_sec in outcome.runtime_variables.values():
                         if is_sec and extracted_val:
                             step_secrets.append(extracted_val)
+
+                assertion_results = AssertionEvaluatorService.evaluate_all(
+                    assertion_specs,
+                    status_code=exec_resp.status_code,
+                    response_headers=exec_resp.response_headers,
+                    response_body=exec_resp.response_body,
+                    response_time_ms=exec_resp.response_time_ms,
+                    is_error=exec_resp.is_error,
+                    error_message=exec_resp.error_message,
+                    secrets=step_secrets,
+                )
 
                 safe_assertion_results = [
                     {
                         **r,
                         "expected": scrub_urls_in_text(
-                            redact_secrets_in_text(str(r.get("expected", "")), step_secrets)
+                            redact_secrets_in_text(
+                                str(r.get("expected", "")), step_secrets, case_insensitive=True
+                            )
                         ),
                         "actual": scrub_urls_in_text(
-                            redact_secrets_in_text(str(r.get("actual", "")), step_secrets)
+                            redact_secrets_in_text(
+                                str(r.get("actual", "")), step_secrets, case_insensitive=True
+                            )
                         ),
                         "message": scrub_urls_in_text(
-                            redact_secrets_in_text(str(r.get("message", "")), step_secrets)
+                            redact_secrets_in_text(
+                                str(r.get("message", "")), step_secrets, case_insensitive=True
+                            )
                         ),
                     }
                     for r in assertion_results

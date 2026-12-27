@@ -56,9 +56,62 @@ function Quote-PsSingle {
     return "'" + ($Value -replace "'", "''") + "'"
 }
 
-if (-not (Test-Path -LiteralPath (Join-Path $RepoRoot ".env"))) {
+function Get-DotEnvValue([string]$Key, [string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    $result = $null
+    foreach ($rawLine in (Get-Content -LiteralPath $Path)) {
+        $line = $rawLine.Trim()
+        if (-not $line -or $line.StartsWith("#")) { continue }
+        if ($line -match '^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$') {
+            if ($Matches[1] -ne $Key) { continue }
+            $val = $Matches[2].Trim()
+            if (($val.Length -ge 2) -and (
+                ($val.StartsWith('"') -and $val.EndsWith('"')) -or
+                ($val.StartsWith("'") -and $val.EndsWith("'"))
+            )) {
+                $val = $val.Substring(1, $val.Length - 2)
+            } else {
+                $val = ($val -replace '\s+#.*$', '').Trim()
+            }
+            $result = $val
+        }
+    }
+    return $result
+}
+
+function Get-EffectiveEnvValue([string]$Key, [string]$DefaultValue = "") {
+    $shellVal = [Environment]::GetEnvironmentVariable($Key)
+    if (-not [string]::IsNullOrWhiteSpace($shellVal)) {
+        return $shellVal.Trim()
+    }
+    $dotenvVal = Get-DotEnvValue $Key $EnvFile
+    if (-not [string]::IsNullOrWhiteSpace($dotenvVal)) {
+        return $dotenvVal
+    }
+    return $DefaultValue
+}
+
+function Test-TcpPort([string]$HostName, [int]$Port) {
+    try {
+        $client = New-Object System.Net.Sockets.TcpClient
+        $async = $client.BeginConnect($HostName, $Port, $null, $null)
+        $connected = $async.AsyncWaitHandle.WaitOne(250, $false)
+        if ($connected -and $client.Connected) {
+            $client.EndConnect($async)
+            $client.Close()
+            return $true
+        }
+        $client.Close()
+        return $false
+    } catch {
+        return $false
+    }
+}
+
+$EnvFile = Join-Path $RepoRoot ".env"
+if (-not (Test-Path -LiteralPath $EnvFile)) {
     Write-Host "Creating .env from .env.example..." -ForegroundColor Cyan
-    Copy-Item -LiteralPath (Join-Path $RepoRoot ".env.example") -Destination (Join-Path $RepoRoot ".env")
+    Copy-Item -LiteralPath (Join-Path $RepoRoot ".env.example") -Destination $EnvFile
 }
 
 if (-not $SkipDockerInfra) {
@@ -82,7 +135,8 @@ if (-not (Test-Path -LiteralPath $VenvPython)) {
 
 $ReqHashFile = Join-Path $VenvDir ".deps.sha256"
 $CurrentReqHash = Get-CombinedHash @((Join-Path $BackendDir "requirements.txt"), (Join-Path $BackendDir "requirements-dev.txt"))
-$StoredReqHash = if (Test-Path -LiteralPath $ReqHashFile) { (Get-Content -LiteralPath $ReqHashFile -Raw).Trim() } else { "" }
+$RawReqHash = if (Test-Path -LiteralPath $ReqHashFile) { Get-Content -LiteralPath $ReqHashFile -Raw } else { $null }
+$StoredReqHash = if ($null -ne $RawReqHash) { $RawReqHash.Trim() } else { "" }
 
 if ($CurrentReqHash -ne $StoredReqHash) {
     Write-Host "Installing/updating Python dependencies..." -ForegroundColor Cyan
@@ -101,7 +155,8 @@ try {
 $NodeModulesDir = Join-Path $FrontendDir "node_modules"
 $LockHashFile = Join-Path $NodeModulesDir ".lock.sha256"
 $CurrentLockHash = Get-CombinedHash @((Join-Path $FrontendDir "package-lock.json"))
-$StoredLockHash = if (Test-Path -LiteralPath $LockHashFile) { (Get-Content -LiteralPath $LockHashFile -Raw).Trim() } else { "" }
+$RawLockHash = if (Test-Path -LiteralPath $LockHashFile) { Get-Content -LiteralPath $LockHashFile -Raw } else { $null }
+$StoredLockHash = if ($null -ne $RawLockHash) { $RawLockHash.Trim() } else { "" }
 
 if ((-not (Test-Path -LiteralPath $NodeModulesDir)) -or ($CurrentLockHash -ne $StoredLockHash)) {
     Write-Host "Installing/updating frontend dependencies..." -ForegroundColor Cyan
@@ -116,11 +171,19 @@ if ((-not (Test-Path -LiteralPath $NodeModulesDir)) -or ($CurrentLockHash -ne $S
 
 $qPython = Quote-PsSingle $VenvPython
 $qCelery = Quote-PsSingle $VenvCelery
+$EffectiveUseRedis = Get-EffectiveEnvValue "USE_REDIS" "auto"
+$RedisPortStr = Get-EffectiveEnvValue "REDIS_PORT" "6379"
+$RedisPort = 6379
+[void][int]::TryParse($RedisPortStr, [ref]$RedisPort)
 
 Write-Host "Launching Koda services in separate terminals..." -ForegroundColor Green
 Start-Process powershell -WorkingDirectory $BackendDir -ArgumentList "-NoExit", "-Command", "& $qPython manage.py runserver 127.0.0.1:8000"
-Start-Process powershell -WorkingDirectory $BackendDir -ArgumentList "-NoExit", "-Command", "& $qCelery -A config worker --pool=threads --concurrency=4 --loglevel=info"
-Start-Process powershell -WorkingDirectory $BackendDir -ArgumentList "-NoExit", "-Command", "& $qCelery -A config beat --loglevel=info"
+if (($EffectiveUseRedis -ne "false") -and (Test-TcpPort "127.0.0.1" $RedisPort) -and (Test-Path -LiteralPath $VenvCelery)) {
+    Start-Process powershell -WorkingDirectory $BackendDir -ArgumentList "-NoExit", "-Command", "& $qCelery -A config worker --pool=threads --concurrency=4 --loglevel=info"
+    Start-Process powershell -WorkingDirectory $BackendDir -ArgumentList "-NoExit", "-Command", "& $qCelery -A config beat --loglevel=info"
+} else {
+    Write-Host "[Koda] Redis not enabled or not reachable on 127.0.0.1:$RedisPort — running with built-in in-process scheduler & local cache." -ForegroundColor Yellow
+}
 Start-Process powershell -WorkingDirectory $FrontendDir -ArgumentList "-NoExit", "-Command", "npm run dev"
 
 Write-Host ""

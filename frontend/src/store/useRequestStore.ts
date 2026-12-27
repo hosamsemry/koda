@@ -179,7 +179,11 @@ interface RequestBuilderState {
   setTabResponse: (tabId: string, response: ExecutionResponse | null) => void;
   loadFromHistory: (item: HistoryDetailItem) => void;
   openSavedRequest: (req: SavedApiRequest) => void;
-  markTabSaved: (tabId: string, saved: SavedApiRequest) => void;
+  markTabSaved: (
+    tabId: string,
+    saved: SavedApiRequest,
+    options?: { keepDirty?: boolean }
+  ) => void;
   syncRenamedRequest: (savedRequestId: string, name: string) => void;
   syncMovedRequest: (savedRequestId: string, folderId: string | null) => void;
   unlinkDeletedRequest: (savedRequestId: string) => void;
@@ -436,7 +440,7 @@ export const useRequestStore = create<RequestBuilderState>((set, get) => ({
     }));
   },
 
-  markTabSaved: (tabId, saved) =>
+  markTabSaved: (tabId, saved, options) =>
     set((state) =>
       mapTabsEverywhere(state, (tab) => {
         if (tab.id !== tabId) return tab;
@@ -455,7 +459,7 @@ export const useRequestStore = create<RequestBuilderState>((set, get) => ({
           title: saved.name,
           description: saved.description,
           hasCustomTitle: true,
-          isDirty: false,
+          isDirty: options?.keepDirty ? true : false,
           authConfig: mergedAuth,
         };
       })

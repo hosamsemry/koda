@@ -184,6 +184,10 @@ CORS_ALLOW_HEADERS = (
     "x-koda-token",
 )
 
+# Restrict CORS headers strictly to API endpoints so non-API routes (e.g. SPA index.html
+# carrying the session token meta tag) never receive Access-Control-Allow-Origin.
+CORS_URLS_REGEX = r"^/api/.*$"
+
 # Optional shared secret required in the X-Koda-Token header on every API call. The
 # desktop launcher generates a fresh one per launch.
 KODA_API_TOKEN = os.getenv("KODA_API_TOKEN", "").strip()

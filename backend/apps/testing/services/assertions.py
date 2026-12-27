@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from apps.core.services.crypto import redact_secrets_in_text
 from apps.core.services.safe_regex import (
     MAX_PATTERN_LENGTH,
     RegexError,
@@ -16,6 +18,16 @@ from apps.core.services.safe_regex import (
 from apps.testing.models import AssertionOperator, AssertionTarget
 from apps.testing.services.json_path import resolve_json_path
 
+_SECRET_DISALLOWED_OPERATORS = frozenset(
+    {
+        AssertionOperator.REGEX,
+        AssertionOperator.GT,
+        AssertionOperator.LT,
+        AssertionOperator.GTE,
+        AssertionOperator.LTE,
+    }
+)
+
 
 @dataclass
 class AssertionSpec:
@@ -24,6 +36,7 @@ class AssertionSpec:
     property: str = ""
     expected_value: str = ""
     enabled: bool = True
+    is_secret_expected: bool = False
 
 
 def _json_type_name(value: Any) -> str:
@@ -74,7 +87,23 @@ def _to_match_text(value: Any) -> str:
     return str(value)
 
 
-def _stringify_actual(value: Any, found: bool) -> str:
+def _truncate_text(
+    text: Any,
+    secrets: Iterable[str] | None = None,
+    max_len: int = 200,
+) -> str:
+    """Redact known secrets before truncating so secrets straddling the boundary cannot leak."""
+    value = str(text)
+    if secrets:
+        value = redact_secrets_in_text(value, secrets, case_insensitive=True)
+    return value if len(value) <= max_len else f"{value[: max_len - 3]}..."
+
+
+def _stringify_actual(
+    value: Any,
+    found: bool,
+    secrets: Iterable[str] | None = None,
+) -> str:
     if not found:
         return "<missing>"
     if value is None:
@@ -83,9 +112,9 @@ def _stringify_actual(value: Any, found: bool) -> str:
         return "true" if value else "false"
     if isinstance(value, (dict, list)):
         text = json.dumps(value, separators=(",", ":"))
-        return text if len(text) <= 200 else f"{text[:197]}..."
-    text = str(value)
-    return text if len(text) <= 200 else f"{text[:197]}..."
+    else:
+        text = str(value)
+    return _truncate_text(text, secrets, max_len=200)
 
 
 class AssertionEvaluatorService:
@@ -102,11 +131,13 @@ class AssertionEvaluatorService:
         response_time_ms: int,
         is_error: bool = False,
         error_message: str = "",
+        secrets: Iterable[str] | None = None,
     ) -> list[dict[str, Any]]:
         enabled_specs = [a for a in assertions if a.enabled]
         if not enabled_specs:
             return []
 
+        secret_list = [s for s in (secrets or ()) if s]
         headers_lower = {k.lower(): v for k, v in (response_headers or {}).items()}
         parsed_json: Any = None
         json_parsed_ok = False
@@ -130,6 +161,7 @@ class AssertionEvaluatorService:
                     json_parsed_ok=json_parsed_ok,
                     is_error=is_error,
                     error_message=error_message,
+                    secrets=secret_list,
                 )
             )
         return results
@@ -147,13 +179,19 @@ class AssertionEvaluatorService:
         json_parsed_ok: bool,
         is_error: bool,
         error_message: str,
+        secrets: list[str] | None = None,
     ) -> dict[str, Any]:
+        safe_expected_field = (
+            redact_secrets_in_text(spec.expected_value, secrets, case_insensitive=True)
+            if secrets
+            else spec.expected_value
+        )
         if is_error:
             return {
                 "target": spec.target,
                 "property": spec.property,
                 "operator": spec.operator,
-                "expected": spec.expected_value,
+                "expected": safe_expected_field,
                 "actual": "<network error>",
                 "passed": False,
                 "message": f"Request failed: {error_message or 'connection error'}",
@@ -186,7 +224,7 @@ class AssertionEvaluatorService:
                     "target": spec.target,
                     "property": spec.property,
                     "operator": spec.operator,
-                    "expected": spec.expected_value,
+                    "expected": safe_expected_field,
                     "actual": "<non-JSON response>",
                     "passed": False,
                     "message": "Response body is not valid JSON.",
@@ -196,25 +234,46 @@ class AssertionEvaluatorService:
                 "target": spec.target,
                 "property": spec.property,
                 "operator": spec.operator,
-                "expected": spec.expected_value,
+                "expected": safe_expected_field,
                 "actual": "<unsupported target>",
                 "passed": False,
                 "message": f"Unsupported assertion target '{spec.target}'.",
             }
 
-        passed, message = cls._compare(found, actual, spec.operator, spec.expected_value)
+        passed, message = cls._compare(
+            found,
+            actual,
+            spec.operator,
+            spec.expected_value,
+            is_secret_expected=spec.is_secret_expected,
+            secrets=secrets,
+        )
         return {
             "target": spec.target,
             "property": spec.property,
             "operator": spec.operator,
-            "expected": spec.expected_value,
-            "actual": _stringify_actual(actual, found),
+            "expected": safe_expected_field,
+            "actual": _stringify_actual(actual, found, secrets),
             "passed": passed,
             "message": message,
         }
 
     @staticmethod
-    def _compare(found: bool, actual: Any, operator: str, expected: str) -> tuple[bool, str]:
+    def _compare(
+        found: bool,
+        actual: Any,
+        operator: str,
+        expected: str,
+        *,
+        is_secret_expected: bool = False,
+        secrets: Iterable[str] | None = None,
+    ) -> tuple[bool, str]:
+        if is_secret_expected and operator in _SECRET_DISALLOWED_OPERATORS:
+            return (
+                False,
+                "Secret variables cannot be used in regex or numeric comparison assertions.",
+            )
+
         if operator == AssertionOperator.EXISTS:
             ok = found and actual is not None
             return ok, "Value exists." if ok else "Expected value to exist, but it was missing."
@@ -226,13 +285,16 @@ class AssertionEvaluatorService:
         if not found:
             return False, "Target value was not found in response."
 
+        safe_expected = _truncate_text(expected, secrets)
+        safe_actual = _stringify_actual(actual, found, secrets)
+
         if operator == AssertionOperator.EQ:
             ok = _loose_equals(actual, expected)
-            return ok, "Matched." if ok else f"Expected '{expected}', got '{actual}'."
+            return ok, "Matched." if ok else f"Expected '{safe_expected}', got '{safe_actual}'."
 
         if operator == AssertionOperator.NEQ:
             ok = not _loose_equals(actual, expected)
-            return ok, "Matched." if ok else f"Expected value not equal to '{expected}'."
+            return ok, "Matched." if ok else f"Expected value not equal to '{safe_expected}'."
 
         if operator in {
             AssertionOperator.GT,
@@ -246,7 +308,7 @@ class AssertionEvaluatorService:
                 return (
                     False,
                     "Numeric comparison requires numbers "
-                    f"(actual={actual!r}, expected={expected!r}).",
+                    f"(actual={safe_actual!r}, expected={safe_expected!r}).",
                 )
             ops = {
                 AssertionOperator.GT: a_num > e_num,
@@ -262,14 +324,14 @@ class AssertionEvaluatorService:
                 ok = any(_loose_equals(item, expected) for item in actual)
             else:
                 ok = expected in _to_match_text(actual)
-            return ok, "Matched." if ok else f"Expected value to contain '{expected}'."
+            return ok, "Matched." if ok else f"Expected value to contain '{safe_expected}'."
 
         if operator == AssertionOperator.NOT_CONTAINS:
             if isinstance(actual, list):
                 ok = not any(_loose_equals(item, expected) for item in actual)
             else:
                 ok = expected not in _to_match_text(actual)
-            return ok, "Matched." if ok else f"Expected value not to contain '{expected}'."
+            return ok, "Matched." if ok else f"Expected value not to contain '{safe_expected}'."
 
         if operator == AssertionOperator.REGEX:
             if len(expected) > MAX_PATTERN_LENGTH:
@@ -277,23 +339,26 @@ class AssertionEvaluatorService:
             try:
                 ok = safe_search(expected, _to_match_text(actual)) is not None
             except RegexError as exc:
-                return False, f"Invalid regex pattern: {exc}"
+                if is_secret_expected:
+                    return False, "Invalid regex pattern."
+                return False, f"Invalid regex pattern: {_truncate_text(exc, secrets)}"
             except RegexTimeoutError as exc:
                 return False, str(exc)
-            return ok, "Matched." if ok else f"Value did not match regex '{expected}'."
+            return ok, "Matched." if ok else f"Value did not match regex '{safe_expected}'."
 
         if operator == AssertionOperator.TYPE_IS:
             actual_type = _json_type_name(actual)
             wanted = expected.strip().lower()
             # Treat "number" as matching both int and float
             ok = actual_type == wanted or (wanted == "number" and actual_type == "integer")
-            return ok, "Matched." if ok else f"Expected type '{wanted}', got '{actual_type}'."
+            safe_wanted = _truncate_text(wanted, secrets)
+            return ok, "Matched." if ok else f"Expected type '{safe_wanted}', got '{actual_type}'."
 
         return False, f"Unsupported operator '{operator}'."
 
 
 def _loose_equals(actual: Any, expected: str) -> bool:
-    """Compare JSON scalar or string cleanly against a string expected_value."""
+    """Compare JSON scalar, structure, or string cleanly against a string expected_value."""
     if isinstance(actual, bool):
         return str(actual).lower() == expected.strip().lower()
     if actual is None:
@@ -303,4 +368,10 @@ def _loose_equals(actual: Any, expected: str) -> bool:
         e_num = _to_number(expected)
         if a_num is not None and e_num is not None:
             return a_num == e_num
+    if isinstance(actual, (dict, list)):
+        try:
+            parsed_expected = json.loads(expected)
+        except ValueError:
+            return _to_match_text(actual) == expected.strip()
+        return actual == parsed_expected
     return str(actual) == expected

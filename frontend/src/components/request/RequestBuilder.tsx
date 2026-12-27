@@ -29,6 +29,7 @@ import {
   methodBadgeClass,
   methodTextClass,
   normalizeRequestUrl,
+  sanitizeAuthConfig,
   tryFormatJson,
 } from "../../lib/format";
 import { detectResponseTokens } from "../../lib/tokenDetector";
@@ -260,7 +261,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
           })),
           body_raw_content_type: activeTab.bodyRawContentType,
           auth_type: activeTab.authType,
-          auth_config: activeTab.authConfig,
+          auth_config: sanitizeAuthConfig(activeTab.authType, activeTab.authConfig),
           timeout_ms: activeTab.timeoutMs,
           follow_redirects: activeTab.followRedirects,
           verify_ssl: activeTab.verifySsl,
@@ -316,7 +317,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
       body_form: cleanRows(activeTab.bodyForm),
       body_raw_content_type: activeTab.bodyRawContentType,
       auth_type: activeTab.authType,
-      auth_config: activeTab.authConfig,
+      auth_config: sanitizeAuthConfig(activeTab.authType, activeTab.authConfig),
       timeout_ms: activeTab.timeoutMs,
       follow_redirects: activeTab.followRedirects,
       verify_ssl: activeTab.verifySsl,
@@ -338,7 +339,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
             folderId: activeTab.folderId ?? null,
           }),
         });
-        markTabSaved(targetTabId, saved);
+        markTabSaved(targetTabId, saved, { keepDirty: true });
         await syncRequestRules.mutateAsync({
           requestId: saved.id,
           assertions: (activeTab.assertions || []).map(
@@ -360,6 +361,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
               enabled,
             })),
         });
+        updateTab(targetTabId, { isDirty: false });
         setJustSaved(true);
         scheduleTimeout(() => setJustSaved(false), 1400);
       } catch (err) {
@@ -387,7 +389,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
         })
       : await createSavedRequest.mutateAsync(payload);
     // Mark saved immediately so any rule-sync retry updates instead of duplicating the request
-    markTabSaved(targetTabId, saved);
+    markTabSaved(targetTabId, saved, { keepDirty: true });
     if ((activeTab.assertions?.length ?? 0) > 0 || (activeTab.extractors?.length ?? 0) > 0) {
       await syncRequestRules.mutateAsync({
         requestId: saved.id,
@@ -411,6 +413,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
           })),
       });
     }
+    updateTab(targetTabId, { isDirty: false });
     setJustSaved(true);
     scheduleTimeout(() => setJustSaved(false), 1400);
   }
@@ -676,7 +679,12 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
                 activeEnvironmentId={activeEnvironmentId}
                 authType={activeTab.authType}
                 authConfig={activeTab.authConfig}
-                onChangeType={(authType) => updateActiveTab({ authType })}
+                onChangeType={(authType) =>
+                  updateActiveTab({
+                    authType,
+                    authConfig: sanitizeAuthConfig(authType, activeTab.authConfig),
+                  })
+                }
                 onChangeConfig={(authConfig) => updateActiveTab({ authConfig })}
                 onPatchTabAuthConfig={(targetTabId, patch) => {
                   const target = useRequestStore.getState().tabs.find((t) => t.id === targetTabId)

@@ -40,7 +40,10 @@ class SecretHostApprovalRequired(DomainError):
 def host_key(url: str) -> str:
     """Normalise a URL (or bare host[:port]) to the `host[:port]` form approvals use."""
     raw = (url or "").strip()
-    parts = urlsplit(raw if "://" in raw else f"//{raw}")
+    try:
+        parts = urlsplit(raw if "://" in raw else f"//{raw}")
+    except ValueError:
+        return ""
     host = (parts.hostname or "").lower().rstrip(".")
     if not host:
         return ""

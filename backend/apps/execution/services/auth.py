@@ -14,7 +14,7 @@ from apps.core.services.crypto import redact_secrets_in_text, scrub_urls_in_text
 from apps.execution.models import AuthType
 from apps.execution.services.net import (
     Deadline,
-    build_guarded_transport,
+    build_client_transport,
     read_bounded_response_body,
 )
 from apps.execution.services.url_guard import UrlSafetyService, private_ip_guard_enabled
@@ -112,10 +112,9 @@ class AuthInjectorService:
         max_token_bytes = 256 * 1024
         deadline = Deadline(timeout_ms / 1000.0)
         if transport is None:
-            transport = build_guarded_transport(
+            transport = build_client_transport(
                 deadline,
                 pin_public_ips=private_ip_guard_enabled(),
-                target_url=safe_url,
             )
         try:
             with httpx.Client(
@@ -143,7 +142,10 @@ class AuthInjectorService:
                         exceed_status_code=status.HTTP_502_BAD_GATEWAY,
                     )
                     encoding = response.encoding or "utf-8"
-                    raw_body = raw_bytes.decode(encoding, errors="replace")
+                    try:
+                        raw_body = raw_bytes.decode(encoding, errors="replace")
+                    except LookupError:
+                        raw_body = raw_bytes.decode("utf-8", errors="replace")
         except DomainError:
             raise
         except httpx.TimeoutException as exc:

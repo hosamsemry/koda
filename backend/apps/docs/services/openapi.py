@@ -16,10 +16,12 @@ from apps.core.exceptions import DomainError
 from apps.core.services.crypto import (
     REDACTED_VALUE,
     is_sensitive_key,
-    redact_json_value,
-    scrub_urls_in_text,
 )
-from apps.docs.services.generator import create_redacted_example
+from apps.docs.services.generator import (
+    _redact_json_structure,
+    _redact_text_body,
+    create_redacted_example,
+)
 from apps.environments.models import Variable, VariableScope
 from apps.execution.models import AuthType, BodyType
 from apps.workspaces.models import Workspace
@@ -30,7 +32,9 @@ _PATH_PARAM_RE = re.compile(r"\{([A-Za-z0-9_.-]+)\}")
 
 MAX_OPENAPI_BYTES = 5 * 1024 * 1024
 MAX_OPENAPI_OPERATIONS = 1000
+MAX_OPENAPI_EXAMPLES = 500
 MAX_SCHEMA_DEPTH = 20
+MAX_SCHEMA_SAMPLE_NODES = 2000
 
 
 class _NoAliasSafeLoader(yaml.SafeLoader):
@@ -184,6 +188,18 @@ class OpenApiService:
     @classmethod
     @transaction.atomic
     def import_openapi(cls, workspace: Workspace, raw_spec: dict[str, Any] | str) -> Collection:
+        try:
+            return cls._import_openapi_inner(workspace, raw_spec)
+        except RecursionError as exc:
+            raise DomainError(
+                "OpenAPI document exceeds maximum nesting depth.",
+                code="invalid_openapi_spec",
+            ) from exc
+
+    @classmethod
+    def _import_openapi_inner(
+        cls, workspace: Workspace, raw_spec: dict[str, Any] | str
+    ) -> Collection:
         if isinstance(raw_spec, str):
             try:
                 spec = _safe_load_openapi_text(raw_spec)
@@ -211,7 +227,7 @@ class OpenApiService:
             )
 
         info = spec.get("info") if isinstance(spec.get("info"), dict) else {}
-        title = str(info.get("title") or "Imported OpenAPI Collection").strip()[:160]
+        title = (str(info.get("title") or "").strip() or "Imported OpenAPI Collection")[:160]
         description = str(info.get("description") or "")
 
         components = spec.get("components") if isinstance(spec.get("components"), dict) else {}
@@ -251,6 +267,7 @@ class OpenApiService:
         folders_by_tag: dict[str, Folder] = {}
         req_positions: dict[str | None, int] = {}
         op_count = 0
+        example_count = 0
 
         paths = spec["paths"]
         for path_str, path_item in paths.items():
@@ -290,20 +307,23 @@ class OpenApiService:
                 if isinstance(operation.get("parameters"), list):
                     op_params.extend(operation["parameters"])
 
-                query_params: list[dict[str, Any]] = []
-                headers: list[dict[str, Any]] = []
+                # Deduplicate by (name, in) after $ref resolution (OpenAPI 3.x §4.7.9)
+                deduped_params: dict[tuple[str, str], dict[str, Any]] = {}
                 for raw_p in op_params:
                     p = _resolve_ref(raw_p, components)
                     if not isinstance(p, dict) or not p.get("name"):
                         continue
                     loc = str(p.get("in") or "").lower()
+                    deduped_params[(str(p["name"]), loc)] = p
+
+                query_params: list[dict[str, Any]] = []
+                headers: list[dict[str, Any]] = []
+                for (param_name, loc), p in deduped_params.items():
                     sample = _extract_param_example(p)
                     if loc == "query":
-                        query_params.append(
-                            {"key": str(p["name"]), "value": sample, "enabled": True}
-                        )
+                        query_params.append({"key": param_name, "value": sample, "enabled": True})
                     elif loc == "header":
-                        headers.append({"key": str(p["name"]), "value": sample, "enabled": True})
+                        headers.append({"key": param_name, "value": sample, "enabled": True})
 
                 body_type, body_raw, body_form = _parse_openapi_request_body(
                     operation.get("requestBody"), components
@@ -327,9 +347,10 @@ class OpenApiService:
                 pos = req_positions.get(fkey, 0)
                 req_positions[fkey] = pos + 1
 
-                req_name = str(
-                    operation.get("summary") or f"{method_lower.upper()} {path_str}"
-                ).strip()[:200]
+                req_name = (
+                    str(operation.get("summary") or "").strip()
+                    or f"{method_lower.upper()} {path_str}"
+                )[:200]
                 api_req = ApiRequest.objects.create(
                     collection=collection,
                     folder=folder,
@@ -346,10 +367,12 @@ class OpenApiService:
                     position=pos,
                 )
 
-                # Import response examples through redacted creator (HIGH-06, MED-12)
+                # Import response examples through redacted creator (HIGH-06, MED-12, H-5)
                 responses = operation.get("responses")
                 if isinstance(responses, dict):
                     for status_str, raw_resp_obj in responses.items():
+                        if example_count >= MAX_OPENAPI_EXAMPLES:
+                            break
                         if not str(status_str).isdigit():
                             continue
                         status_int = int(status_str)
@@ -358,10 +381,13 @@ class OpenApiService:
                         resp_obj = _resolve_ref(raw_resp_obj, components)
                         if not isinstance(resp_obj, dict):
                             continue
-                        default_name = str(
-                            resp_obj.get("description") or f"HTTP {status_str}"
-                        ).strip()
+                        default_name = (
+                            str(resp_obj.get("description") or "").strip() or f"HTTP {status_str}"
+                        )
                         for ex_label, ex_body in _extract_response_examples(resp_obj, components):
+                            if example_count >= MAX_OPENAPI_EXAMPLES:
+                                break
+                            example_count += 1
                             ex_name = (
                                 f"{default_name} — {ex_label}" if ex_label else default_name
                             )[:160]
@@ -389,14 +415,14 @@ def _attach_response_example(responses: dict[str, Any], ex: Any) -> None:
 
     if ex.response_body:
         try:
-            parsed = redact_json_value(json.loads(ex.response_body))
+            parsed = _redact_json_structure(json.loads(ex.response_body))
             media_type = "application/json"
             schema = _infer_json_schema(parsed)
             example_val = parsed
         except ValueError:
             media_type = "text/plain"
             schema = {"type": "string"}
-            example_val = scrub_urls_in_text(ex.response_body)[:2000]
+            example_val = _redact_text_body(ex.response_body)[:2000]
 
     existing = responses.get(code_str)
     if existing is None:
@@ -453,9 +479,15 @@ def _merge_duplicate_operation(existing: dict[str, Any], incoming: dict[str, Any
         if key not in seen_params:
             existing_params.append(param)
             seen_params.add(key)
+    existing_responses = existing.setdefault("responses", {})
     for code, resp in incoming.get("responses", {}).items():
-        if code not in existing.get("responses", {}):
-            existing.setdefault("responses", {})[code] = resp
+        if code not in existing_responses or (
+            isinstance(existing_responses[code], dict)
+            and "content" not in existing_responses[code]
+            and isinstance(resp, dict)
+            and "content" in resp
+        ):
+            existing_responses[code] = resp
     variants = existing.setdefault("x-koda-variants", [existing.get("summary", "")])
     if incoming.get("summary") and incoming["summary"] not in variants:
         variants.append(incoming["summary"])
@@ -472,11 +504,15 @@ def _split_server_and_path(raw_url: str) -> tuple[str, str]:
         path = path.split("?", 1)[0]
         return "", _VAR_PLACEHOLDER_RE.sub(r"{\1}", path) or "/"
 
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+        hostname = parsed.hostname
+    except ValueError:
+        return "", "/"
     # Never include userinfo (username:password@) in exported OpenAPI server URLs (HIGH-06)
     server = ""
-    if parsed.scheme and parsed.hostname:
-        host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+    if parsed.scheme and hostname:
+        host = f"[{hostname}]" if ":" in hostname else hostname
         try:
             port = parsed.port
         except ValueError:
@@ -517,7 +553,7 @@ def _register_security_scheme(auth_type: str, schemes: dict[str, dict[str, Any]]
 def _build_openapi_request_body(req: ApiRequest) -> dict[str, Any] | None:
     if req.body_type == BodyType.JSON and req.body_raw.strip():
         try:
-            parsed = redact_json_value(json.loads(req.body_raw))
+            parsed = _redact_json_structure(json.loads(req.body_raw))
             return {
                 "content": {
                     "application/json": {
@@ -552,7 +588,7 @@ def _build_openapi_request_body(req: ApiRequest) -> dict[str, Any] | None:
         }
     if req.body_type == BodyType.RAW and req.body_raw:
         ct = req.body_raw_content_type or "text/plain"
-        safe_raw = scrub_urls_in_text(req.body_raw)[:1000]
+        safe_raw = _redact_text_body(req.body_raw)[:1000]
         return {"content": {ct: {"schema": {"type": "string"}, "example": safe_raw}}}
     return None
 
@@ -595,9 +631,17 @@ def _resolve_ref(obj: Any, components: dict[str, Any], depth: int = 0) -> Any:
     return _resolve_ref(cur, components, depth + 1)
 
 
-def _sample_from_schema(schema: Any, components: dict[str, Any], depth: int = 0) -> Any:
-    if depth > 5:
+def _sample_from_schema(
+    schema: Any,
+    components: dict[str, Any],
+    depth: int = 0,
+    budget: list[int] | None = None,
+) -> Any:
+    if budget is None:
+        budget = [MAX_SCHEMA_SAMPLE_NODES]
+    if depth > 5 or budget[0] <= 0:
         return None
+    budget[0] -= 1
     s = _resolve_ref(schema, components)
     if not isinstance(s, dict):
         return ""
@@ -610,9 +654,16 @@ def _sample_from_schema(schema: Any, components: dict[str, Any], depth: int = 0)
     t = s.get("type")
     if t == "object" or "properties" in s:
         props = s.get("properties") if isinstance(s.get("properties"), dict) else {}
-        return {k: _sample_from_schema(v, components, depth + 1) for k, v in props.items()}
+        out: dict[str, Any] = {}
+        for k, v in props.items():
+            if budget[0] <= 0:
+                break
+            out[k] = _sample_from_schema(v, components, depth + 1, budget)
+        return out
     if t == "array":
-        return [_sample_from_schema(s.get("items", {}), components, depth + 1)]
+        if budget[0] <= 0:
+            return []
+        return [_sample_from_schema(s.get("items", {}), components, depth + 1, budget)]
     if t == "integer":
         return 0
     if t == "number":

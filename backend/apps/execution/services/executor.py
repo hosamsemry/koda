@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import time
+import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
@@ -33,12 +34,16 @@ from apps.core.services.crypto import (
 )
 from apps.core.services.settings_compat import get_compat_setting
 from apps.environments.models import Environment
-from apps.environments.services.resolver import VAR_PATTERN, VariableResolverService
+from apps.environments.services.resolver import (
+    VAR_PATTERN,
+    VariableContext,
+    VariableResolverService,
+)
 from apps.execution.models import AuthType, BodyType, HttpMethod, RequestHistory
 from apps.execution.services.auth import AuthInjectorService
 from apps.execution.services.net import (
     Deadline,
-    build_guarded_transport,
+    build_client_transport,
     read_bounded_response_body,
 )
 from apps.execution.services.secret_hosts import (
@@ -58,21 +63,51 @@ MAX_HISTORY_BODY_CHARS = 512 * 1024  # 512 KB stored preview in PostgreSQL
 MAX_REDIRECTS = 10
 
 
-def assert_no_secret_in_url_authority(raw_url: str, secret_keys: set[str]) -> None:
+def assert_no_secret_in_url_authority(
+    raw_url: str,
+    secret_keys: set[str],
+    var_ctx: VariableContext | None = None,
+) -> None:
     """Reject secret variable interpolation in URL scheme, userinfo, host, or port (CRIT-01)."""
     if not raw_url or not secret_keys or "{{" not in raw_url:
         return
-    trimmed = raw_url.strip()
-    if "://" in trimmed:
-        scheme_part, rest = trimmed.split("://", 1)
+
+    # Use an alphanumeric sentinel valid in RFC 3986 schemes/hosts and resolve only
+    # non-secret variables first so e.g. `https:/{{slash}}{{secret}}.evil.com` cannot bypass.
+    sentinel = f"kodasecret{uuid.uuid4().hex}"
+
+    def _substitute_non_secrets(match: re.Match[str]) -> str:
+        key = match.group(1)
+        if key in secret_keys:
+            return sentinel
+        if var_ctx is not None and key in var_ctx.values:
+            return var_ctx.values[key]
+        return match.group(0)
+
+    probe = VAR_PATTERN.sub(_substitute_non_secrets, raw_url).strip()
+    if sentinel not in probe:
+        return
+
+    in_authority = False
+    try:
+        parts = urlsplit(probe)
+    except ValueError:
+        parts = None
+
+    if parts is not None and (sentinel in parts.scheme or sentinel in parts.netloc):
+        in_authority = True
+    elif "://" in probe:
+        scheme_part, rest = probe.split("://", 1)
         authority_part = re.split(r"[/?#]", rest, maxsplit=1)[0]
-        candidate_vars = set(VAR_PATTERN.findall(scheme_part)) | set(
-            VAR_PATTERN.findall(authority_part)
-        )
+        if sentinel in scheme_part or sentinel in authority_part:
+            in_authority = True
     else:
-        head = re.split(r"[/?#]", trimmed, maxsplit=1)[0]
-        candidate_vars = set(VAR_PATTERN.findall(head))
-    if candidate_vars & secret_keys:
+        candidate_probe = probe[2:] if probe.startswith("//") else probe
+        head = re.split(r"[/?#]", candidate_probe, maxsplit=1)[0]
+        if sentinel in head:
+            in_authority = True
+
+    if in_authority:
         raise DomainError(
             "Secret variables cannot be used in a URL scheme, hostname, port, or credentials.",
             code="secret_in_url_authority",
@@ -198,7 +233,7 @@ class RequestExecutionService:
         )
 
         # Block secret variable interpolation in URL scheme/authority before resolution
-        assert_no_secret_in_url_authority(req.url, var_ctx.secret_keys)
+        assert_no_secret_in_url_authority(req.url, var_ctx.secret_keys, var_ctx=var_ctx)
 
         resolved_url_input = VariableResolverService.resolve_text(req.url, var_ctx)
         try:
@@ -394,11 +429,10 @@ class RequestExecutionService:
         # any redirects. httpx's own timeout only bounds each individual socket read.
         deadline = Deadline(effective_timeout_ms / 1000.0)
         if transport is None:
-            transport = build_guarded_transport(
+            transport = build_client_transport(
                 deadline,
                 verify_ssl=req.verify_ssl,
                 pin_public_ips=private_ip_guard_enabled(),
-                target_url=final_request_url,
             )
 
         started = time.perf_counter()
@@ -450,9 +484,11 @@ class RequestExecutionService:
                     )
                     response_size = len(raw_bytes)
                     encoding = resp.encoding or "utf-8"
-                    response_body = raw_bytes.decode(encoding, errors="replace").replace(
-                        "\x00", "\ufffd"
-                    )
+                    try:
+                        decoded_body = raw_bytes.decode(encoding, errors="replace")
+                    except LookupError:
+                        decoded_body = raw_bytes.decode("utf-8", errors="replace")
+                    response_body = decoded_body.replace("\x00", "\ufffd")
 
         except DomainError as exc:
             raise scrub_domain_error(exc, all_secrets) from exc
@@ -563,7 +599,12 @@ def _request_carries_secret(httpx_req: httpx.Request, secrets: list[str]) -> boo
     if not values:
         return False
     raw_url = str(httpx_req.url)
-    haystacks = [raw_url, unquote_plus(raw_url), *httpx_req.headers.values()]
+    haystacks = [
+        raw_url,
+        unquote_plus(raw_url),
+        *httpx_req.headers.keys(),
+        *httpx_req.headers.values(),
+    ]
     try:
         body_text = httpx_req.content.decode("utf-8", errors="replace")
     except httpx.RequestNotRead:
@@ -572,7 +613,7 @@ def _request_carries_secret(httpx_req: httpx.Request, secrets: list[str]) -> boo
         haystacks.append(body_text)
         haystacks.append(unquote_plus(body_text))
         stripped = body_text.strip()
-        if stripped and stripped[0] in "{[":
+        if stripped and stripped[0] in '{["':
             try:
                 parsed = json.loads(stripped)
             except ValueError:
@@ -678,6 +719,19 @@ def _detect_json(content_type: str, body: str) -> bool:
         return False
 
 
+def _sanitize_null_bytes(value: Any) -> Any:
+    """Recursively replace NUL bytes with U+FFFD so PostgreSQL text/JSONB inserts never fail."""
+    if isinstance(value, str):
+        return value.replace("\x00", "\ufffd")
+    if isinstance(value, dict):
+        return {_sanitize_null_bytes(k): _sanitize_null_bytes(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_null_bytes(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_sanitize_null_bytes(item) for item in value)
+    return value
+
+
 def _persist_redacted_history(
     *,
     req: ExecutionRequest,
@@ -697,21 +751,27 @@ def _persist_redacted_history(
     is_error: bool,
     error_message: str,
 ) -> RequestHistory:
-    redacted_headers = {
-        k: v if v == REDACTED_VALUE else redact_secrets_in_text(str(v), secrets)
-        for k, v in redact_mapping(outgoing_headers).items()
-    }
-    redacted_url = _redact_url_for_storage(resolved_url, secrets)
-    redacted_params = [
+    redacted_headers = _sanitize_null_bytes(
         {
-            "key": item.key,
-            "value": REDACTED_VALUE
-            if is_sensitive_key(item.key)
-            else redact_secrets_in_text(item.value, secrets),
-            "enabled": item.enabled,
+            redact_secrets_in_text(str(k), secrets): (
+                v if v == REDACTED_VALUE else redact_secrets_in_text(str(v), secrets)
+            )
+            for k, v in redact_mapping(outgoing_headers).items()
         }
-        for item in req.query_params
-    ]
+    )
+    redacted_url = _sanitize_null_bytes(_redact_url_for_storage(resolved_url, secrets))
+    redacted_params = _sanitize_null_bytes(
+        [
+            {
+                "key": redact_secrets_in_text(item.key, secrets),
+                "value": REDACTED_VALUE
+                if is_sensitive_key(item.key)
+                else redact_secrets_in_text(item.value, secrets),
+                "enabled": item.enabled,
+            }
+            for item in req.query_params
+        ]
+    )
     redacted_body = _redact_body_snapshot(
         body_type=req.body_type,
         body_snapshot=body_snapshot,
@@ -724,10 +784,14 @@ def _persist_redacted_history(
         stored_response_body = stored_response_body[:MAX_HISTORY_BODY_CHARS]
         stored_truncated = True
 
-    redacted_response_headers = {
-        k: v if v == REDACTED_VALUE else redact_secrets_in_text(str(v), secrets)
-        for k, v in redact_mapping(response_headers).items()
-    }
+    redacted_response_headers = _sanitize_null_bytes(
+        {
+            redact_secrets_in_text(str(k), secrets): (
+                v if v == REDACTED_VALUE else redact_secrets_in_text(str(v), secrets)
+            )
+            for k, v in redact_mapping(response_headers).items()
+        }
+    )
     redacted_error_message = scrub_urls_in_text(
         redact_secrets_in_text(error_message, secrets, case_insensitive=True)
     ).replace("\x00", "\ufffd")
@@ -761,15 +825,18 @@ def _redact_url_for_storage(url: str, secrets: list[str]) -> str:
     if not url:
         return url
     cleaned = redact_url_query(url)
-    parsed = urlparse(cleaned)
+    try:
+        parsed = urlparse(cleaned)
+    except ValueError:
+        return redact_secrets_in_text(cleaned, secrets)
 
-    # Decode query values before secret matching so percent-encoded secrets are caught (HIGH-03)
+    # Decode query keys and values before secret matching so percent-encoded secrets are caught (HIGH-03)
     new_query = parsed.query
     if parsed.query:
         pairs = parse_qsl(parsed.query, keep_blank_values=True)
         redacted_pairs = [
             (
-                k,
+                redact_secrets_in_text(k, secrets),
                 REDACTED_VALUE
                 if is_sensitive_key(k)
                 else redact_secrets_in_text(v, secrets),
@@ -807,7 +874,7 @@ def _redact_body_snapshot(*, body_type: str, body_snapshot: str, secrets: list[s
     if body_type == BodyType.JSON:
         try:
             parsed = json.loads(body_snapshot)
-            if isinstance(parsed, (dict, list)):
+            if isinstance(parsed, (dict, list, str)):
                 cleaned = json.dumps(redact_json_secrets(parsed, secrets), indent=2)
                 return redact_secrets_in_text(cleaned, secrets)
         except ValueError:
@@ -817,7 +884,7 @@ def _redact_body_snapshot(*, body_type: str, body_snapshot: str, secrets: list[s
         pairs = parse_qsl(body_snapshot, keep_blank_values=True)
         redacted_pairs = [
             (
-                k,
+                redact_secrets_in_text(k, secrets),
                 REDACTED_VALUE if is_sensitive_key(k) else redact_secrets_in_text(v, secrets),
             )
             for k, v in pairs
@@ -830,7 +897,7 @@ def _redact_body_snapshot(*, body_type: str, body_snapshot: str, secrets: list[s
             if isinstance(items, list):
                 redacted_items = [
                     {
-                        "key": item.get("key", ""),
+                        "key": redact_secrets_in_text(str(item.get("key", "")), secrets),
                         "value": (
                             REDACTED_VALUE
                             if is_sensitive_key(str(item.get("key", "")))

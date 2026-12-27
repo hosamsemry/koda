@@ -1,3 +1,4 @@
+import { X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { useCollectionsTree } from "../../hooks/useCollections";
@@ -11,6 +12,7 @@ import {
   useUpdateWorkspace,
   useWorkspaces,
 } from "../../hooks/useWorkspaces";
+import { extractApiError } from "../../lib/api";
 import { DEFAULT_SIDEBAR_WIDTH, useAppStore } from "../../store/useAppStore";
 import { useRequestStore } from "../../store/useRequestStore";
 import type { TestRunDetail } from "../../types/testing";
@@ -87,6 +89,7 @@ export function AppShell() {
   const [selectedMonitorId, setSelectedMonitorId] = useState<string | null>(null);
   const [selectedDocCollectionId, setSelectedDocCollectionId] = useState<string | null>(null);
   const [quickSuiteRun, setQuickSuiteRun] = useState<TestRunDetail | null>(null);
+  const [envSwitchError, setEnvSwitchError] = useState<string | null>(null);
 
   const activeWorkspace = useMemo(() => {
     if (workspaces.length === 0) return null;
@@ -134,6 +137,7 @@ export function AppShell() {
     setSelectedMonitorId(null);
     setSelectedDocCollectionId(null);
     setQuickSuiteRun(null);
+    setEnvSwitchError(null);
   }, [resolvedWorkspaceId, activeWorkspaceId, setActiveWorkspaceId]);
 
   async function handleModalSubmit(payload: WorkspacePayload) {
@@ -177,10 +181,33 @@ export function AppShell() {
         }}
         onSelectEnvironment={(environmentId) => {
           if (!activeWorkspace) return;
-          activateEnv.mutate({ workspace_id: activeWorkspace.id, environment_id: environmentId });
+          setEnvSwitchError(null);
+          activateEnv.mutate(
+            { workspace_id: activeWorkspace.id, environment_id: environmentId },
+            {
+              onError: (err) => setEnvSwitchError(extractApiError(err)),
+            }
+          );
         }}
         onManageEnvironments={() => setActiveNavSection("environments")}
       />
+
+      {envSwitchError && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 border-b border-rose-500/30 bg-rose-500/10 px-4 py-1.5 text-xs text-rose-200"
+        >
+          <span>Failed to switch environment: {envSwitchError}</span>
+          <button
+            type="button"
+            onClick={() => setEnvSwitchError(null)}
+            aria-label="Dismiss environment error"
+            className="rounded p-0.5 text-rose-300 hover:bg-rose-500/20"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       <div className="flex min-h-0 flex-1">
         <NavRail

@@ -46,6 +46,7 @@ export function VariableTableModal({
   const {
     data: fetchedVars,
     isLoading,
+    isFetching,
     isError,
     error: fetchError,
   } = useScopedVariables({
@@ -60,11 +61,13 @@ export function VariableTableModal({
   const [rows, setRows] = useState<EditableVarRow[]>([emptyVarRow()]);
   const [revealValues, setRevealValues] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [hydrated, setHydrated] = useState(false);
   const hydratedSessionRef = useRef(false);
 
   // Reset local editor rows whenever the modal closes or switches target scope/entity
   useEffect(() => {
     hydratedSessionRef.current = false;
+    setHydrated(false);
     setRows([emptyVarRow()]);
     setRevealValues(false);
     setError(null);
@@ -72,8 +75,9 @@ export function VariableTableModal({
 
   useEffect(() => {
     if (!open || hydratedSessionRef.current) return;
-    if (fetchedVars) {
+    if (fetchedVars && !isFetching) {
       hydratedSessionRef.current = true;
+      setHydrated(true);
       const mapped: EditableVarRow[] = fetchedVars.map((v) => ({
         ...v,
         _localId: v.id || Math.random().toString(36).slice(2, 10),
@@ -82,10 +86,13 @@ export function VariableTableModal({
       mapped.push(emptyVarRow());
       setRows(mapped);
     }
-  }, [open, fetchedVars]);
+  }, [open, workspaceId, scope, collectionId, environmentId, fetchedVars, isFetching]);
 
   if (!open) return null;
 
+  const isLoadingVars = isLoading || (!hydrated && isFetching);
+  const isSaveDisabled =
+    syncVars.isPending || isLoading || isError || (!hydrated && isFetching) || !hydrated;
   const displayError = error ?? (isError ? extractApiError(fetchError) : null);
 
   function updateRow(localId: string, patch: Partial<EditableVarRow>) {
@@ -108,7 +115,7 @@ export function VariableTableModal({
 
   async function handleSave(e: FormEvent) {
     e.preventDefault();
-    if (!workspaceId || isLoading || isError) return;
+    if (!workspaceId || isSaveDisabled) return;
     setError(null);
 
     const payloadVars: ScopedVariable[] = rows
@@ -183,7 +190,7 @@ export function VariableTableModal({
           </div>
 
           <div className="min-h-0 flex-1 overflow-y-auto px-5 py-3">
-            {isLoading ? (
+            {isLoadingVars ? (
               <div className="py-8 text-center text-xs text-slate-500">Loading variables...</div>
             ) : isError ? (
               <div className="py-8 text-center text-xs text-rose-300">
@@ -298,7 +305,7 @@ export function VariableTableModal({
             </button>
             <button
               type="submit"
-              disabled={syncVars.isPending || isLoading || isError}
+              disabled={isSaveDisabled}
               className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
             >
               {syncVars.isPending ? "Saving..." : "Save Variables"}

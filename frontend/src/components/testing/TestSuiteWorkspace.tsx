@@ -198,10 +198,11 @@ export function TestSuiteWorkspace({
   }
 
   async function persistSuite() {
+    const targetSuiteId = suite.id;
     const cleanName = name.trim() || suite.name;
     setName(cleanName);
-    await updateSuite.mutateAsync({
-      id: suite.id,
+    const updated = await updateSuite.mutateAsync({
+      id: targetSuiteId,
       payload: {
         name: cleanName,
         description,
@@ -217,6 +218,9 @@ export function TestSuiteWorkspace({
         })),
       },
     });
+    if (activeSuiteIdRef.current === targetSuiteId) {
+      setSteps(updated.steps);
+    }
   }
 
   async function handleSaveSuite() {

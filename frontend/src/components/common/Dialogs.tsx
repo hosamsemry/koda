@@ -48,11 +48,11 @@ export function TextInputModal({
   useEffect(() => {
     if (!open) return;
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && !submitting) onClose();
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  }, [open, onClose, submitting]);
 
   if (!open) return null;
 
@@ -82,7 +82,7 @@ export function TextInputModal({
       aria-modal="true"
       aria-labelledby="text-input-modal-title"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && !submitting) onClose();
       }}
     >
       <div className="w-full max-w-md rounded-xl border border-slate-800 bg-slate-900 shadow-2xl">
@@ -95,9 +95,12 @@ export function TextInputModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => {
+              if (!submitting) onClose();
+            }}
+            disabled={submitting}
             aria-label="Close modal"
-            className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+            className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200 disabled:opacity-50"
           >
             <X className="h-4 w-4" />
           </button>
@@ -149,8 +152,11 @@ export function TextInputModal({
           <div className="flex justify-end gap-2 border-t border-slate-800 pt-3.5">
             <button
               type="button"
-              onClick={onClose}
-              className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+              onClick={() => {
+                if (!submitting) onClose();
+              }}
+              disabled={submitting}
+              className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-50"
             >
               Cancel
             </button>

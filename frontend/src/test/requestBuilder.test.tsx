@@ -42,7 +42,7 @@ describe("format utilities", () => {
     });
 
     const curl = buildCurlCommand(tab);
-    expect(curl).toContain("curl -X POST");
+    expect(curl).toContain("curl -X 'POST'");
     expect(curl).toContain("X-Client: getman");
     expect(curl).toContain("Authorization: Bearer tok123");
     expect(curl).toContain("Content-Type: application/json");

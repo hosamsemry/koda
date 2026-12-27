@@ -1,5 +1,6 @@
 import type { ScopedVariable } from "../types/collections";
 import type { RequestTab } from "../types/execution";
+import { sanitizeAuthConfig } from "./format";
 
 export const VARIABLE_TOKEN_REGEX = /\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g;
 
@@ -116,7 +117,7 @@ export function extractTabVariableNames(tab: RequestTab): string[] {
   }
 
   if (tab.authType !== "none") {
-    for (const val of Object.values(tab.authConfig || {})) {
+    for (const val of Object.values(sanitizeAuthConfig(tab.authType, tab.authConfig))) {
       if (typeof val === "string") {
         collectVariablesFromText(val, seen, names);
       }

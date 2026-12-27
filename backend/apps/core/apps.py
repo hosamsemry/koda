@@ -22,6 +22,12 @@ class CoreConfig(AppConfig):
     def ready(self) -> None:
         connection_created.connect(_configure_sqlite_connection)
 
+        # Bind the Celery app after Django has loaded DJANGO_SETTINGS_MODULE (deferred from
+        # config/__init__.py so config.wsgi / config.asgi can select prod settings first).
+        import config
+
+        _ = config.celery_app
+
         from apps.core.scheduler import start_inprocess_scheduler_if_needed
 
         start_inprocess_scheduler_if_needed()

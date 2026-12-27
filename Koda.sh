@@ -29,6 +29,53 @@ if [[ ! -f "$REPO_ROOT/.env" && -f "$REPO_ROOT/.env.example" ]]; then
   cp "$REPO_ROOT/.env.example" "$REPO_ROOT/.env"
 fi
 
+read_dotenv_var() {
+  local key="$1" env_file="$REPO_ROOT/.env"
+  [[ -f "$env_file" ]] || return 1
+  local line raw_val="" found=1
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    if [[ "$line" == export\ * || "$line" == export$'\t'* ]]; then
+      line="${line#export}"
+      line="${line#"${line%%[![:space:]]*}"}"
+    fi
+    if [[ "$line" == "${key}"=* || "$line" =~ ^${key}[[:space:]]*= ]]; then
+      raw_val="${line#*=}"
+      raw_val="${raw_val#"${raw_val%%[![:space:]]*}"}"
+      if [[ "$raw_val" == \"*\" && ${#raw_val} -ge 2 ]]; then
+        raw_val="${raw_val:1:${#raw_val}-2}"
+      elif [[ "$raw_val" == \'*\' && ${#raw_val} -ge 2 ]]; then
+        raw_val="${raw_val:1:${#raw_val}-2}"
+      else
+        raw_val="${raw_val%%[[:space:]]#*}"
+        raw_val="${raw_val%"${raw_val##*[![:space:]]}"}"
+      fi
+      found=0
+    fi
+  done < "$env_file"
+  if [[ $found -eq 0 ]]; then
+    printf '%s' "$raw_val"
+    return 0
+  fi
+  return 1
+}
+
+get_env_or_dotenv() {
+  local key="$1" default_val="${2:-}"
+  if [[ -n "${!key:-}" ]]; then
+    printf '%s' "${!key}"
+    return 0
+  fi
+  local val
+  if val="$(read_dotenv_var "$key")" && [[ -n "$val" ]]; then
+    printf '%s' "$val"
+    return 0
+  fi
+  printf '%s' "$default_val"
+}
+
 port_open() {
   local host="$1" port="$2"
   python3 - "$host" "$port" <<'PY' 2>/dev/null
@@ -50,10 +97,11 @@ wait_http() {
   python3 - "$url" "$timeout" <<'PY' 2>/dev/null
 import sys, time, urllib.request
 url, timeout = sys.argv[1], float(sys.argv[2])
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 deadline = time.time() + timeout
 while time.time() < deadline:
     try:
-        with urllib.request.urlopen(url, timeout=1.5) as resp:
+        with opener.open(url, timeout=1.5) as resp:
             if 200 <= resp.status < 500:
                 sys.exit(0)
     except Exception:
@@ -137,13 +185,13 @@ cleanup() {
 }
 trap cleanup INT TERM EXIT
 
-# Ensure Django allows the active UI port origin even when KODA_UI_PORT is customized
-EXTRA_CORS="http://127.0.0.1:${UI_PORT},http://localhost:${UI_PORT}"
-if [[ -n "${CORS_ALLOWED_ORIGINS:-}" ]]; then
-  EFFECTIVE_CORS="${CORS_ALLOWED_ORIGINS},${EXTRA_CORS}"
-else
-  EFFECTIVE_CORS="http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000,${EXTRA_CORS}"
-fi
+# Ensure Django allows the active UI port origin without clobbering .env CORS_ALLOWED_ORIGINS
+EFFECTIVE_CORS="$(get_env_or_dotenv "CORS_ALLOWED_ORIGINS" "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000")"
+for origin in "http://127.0.0.1:${UI_PORT}" "http://localhost:${UI_PORT}"; do
+  if [[ ",${EFFECTIVE_CORS}," != *",${origin},"* ]]; then
+    EFFECTIVE_CORS="${EFFECTIVE_CORS},${origin}"
+  fi
+done
 
 # 4. Start Django API if not already listening
 if ! port_open 127.0.0.1 "$API_PORT"; then
@@ -151,9 +199,10 @@ if ! port_open 127.0.0.1 "$API_PORT"; then
   STARTED_PIDS+=($!)
 fi
 
-# 5. Start Celery worker + beat ONLY if Redis is actually reachable
-REDIS_PORT="${REDIS_PORT:-6379}"
-if [[ "${USE_REDIS:-auto}" != "false" ]] && port_open 127.0.0.1 "$REDIS_PORT"; then
+# 5. Start Celery worker + beat ONLY if Redis is enabled and actually reachable
+EFFECTIVE_USE_REDIS="$(get_env_or_dotenv "USE_REDIS" "auto")"
+EFFECTIVE_REDIS_PORT="$(get_env_or_dotenv "REDIS_PORT" "6379")"
+if [[ "$EFFECTIVE_USE_REDIS" != "false" ]] && port_open 127.0.0.1 "$EFFECTIVE_REDIS_PORT"; then
   if [[ -x "$BACKEND_DIR/.venv/bin/celery" ]] && ! pgrep -f "celery -A config worker" >/dev/null 2>&1; then
     (cd "$BACKEND_DIR" && .venv/bin/celery -A config worker --loglevel=warning --concurrency=2 >> "$LOG_DIR/celery-worker.log" 2>&1) &
     STARTED_PIDS+=($!)
@@ -169,7 +218,7 @@ if ! port_open 127.0.0.1 "$UI_PORT"; then
 fi
 
 echo "[Koda] Starting workspace..."
-wait_http "$HEALTH_URL" 25 || echo "[Koda] Warning: backend took longer than expected (check $LOG_DIR/backend.log)"
+wait_http "$HEALTH_URL" 25 || { echo "[Koda] Backend failed to start (check $LOG_DIR/backend.log)"; exit 1; }
 wait_http "$UI_URL" 25 || { echo "[Koda] Frontend failed to start (check $LOG_DIR/frontend.log)"; exit 1; }
 
 # 7. Launch frameless desktop app window (Chrome / Chromium / Brave / Edge)

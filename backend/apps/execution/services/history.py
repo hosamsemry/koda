@@ -77,6 +77,8 @@ class HistoryService:
     @staticmethod
     def prune_expired_history() -> dict[str, int]:
         """Remove history entries older than each workspace's history_retention_days."""
+        from apps.analytics.services import AnalyticsService
+
         now = timezone.now()
         total_deleted = 0
         workspaces_checked = 0
@@ -88,6 +90,8 @@ class HistoryService:
                 workspace_id=ws.id,
                 executed_at__lt=cutoff,
             ).delete()
+            if deleted > 0:
+                AnalyticsService.invalidate_workspace_cache(str(ws.id))
             total_deleted += deleted
 
         return {

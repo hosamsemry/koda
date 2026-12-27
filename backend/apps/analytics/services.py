@@ -9,7 +9,7 @@ from typing import Any
 
 from django.core.cache import cache
 from django.db.models import Avg, Count, Max, Q
-from django.db.models.functions import TruncDay, TruncHour
+from django.db.models.functions import Coalesce, TruncDay, TruncHour
 from django.utils import timezone
 
 from apps.core.exceptions import DomainError
@@ -198,7 +198,7 @@ class AnalyticsService:
             }
             for r in TestRun.objects.filter(test_suite__workspace_id=workspace_id)
             .select_related("test_suite")
-            .order_by("-started_at", "-created_at")[:5]
+            .order_by(Coalesce("started_at", "created_at").desc(), "-created_at")[:5]
         ]
 
         # Monitoring summary

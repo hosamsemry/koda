@@ -58,6 +58,16 @@ class EnvironmentService:
     @transaction.atomic
     def update_environment(env: Environment, validated_data: dict[str, Any]) -> Environment:
         Workspace.objects.select_for_update().filter(pk=env.workspace_id).first()
+        try:
+            env.refresh_from_db()
+        except Environment.DoesNotExist as exc:
+            raise DomainError(
+                "Environment not found.",
+                code="environment_not_found",
+                status_code=status.HTTP_404_NOT_FOUND,
+            ) from exc
+
+        update_fields: list[str] = []
         if "name" in validated_data:
             new_name = validated_data["name"].strip()
             conflict = (
@@ -71,9 +81,11 @@ class EnvironmentService:
                     code="environment_duplicate_name",
                 )
             env.name = new_name
+            update_fields.append("name")
 
         if "description" in validated_data:
             env.description = validated_data["description"]
+            update_fields.append("description")
 
         if "is_active" in validated_data:
             is_active = bool(validated_data["is_active"])
@@ -82,8 +94,11 @@ class EnvironmentService:
                     workspace=env.workspace, is_active=True
                 ).exclude(pk=env.pk).update(is_active=False)
             env.is_active = is_active
+            update_fields.append("is_active")
 
-        env.save()
+        if update_fields:
+            update_fields.append("updated_at")
+            env.save(update_fields=update_fields)
 
         if "variables" in validated_data and validated_data["variables"] is not None:
             saved_vars = VariableService.sync_scope_variables(
@@ -99,6 +114,16 @@ class EnvironmentService:
     @staticmethod
     @transaction.atomic
     def duplicate_environment(env: Environment) -> Environment:
+        Workspace.objects.select_for_update().filter(pk=env.workspace_id).first()
+        try:
+            env.refresh_from_db()
+        except Environment.DoesNotExist as exc:
+            raise DomainError(
+                "Environment not found.",
+                code="environment_not_found",
+                status_code=status.HTTP_404_NOT_FOUND,
+            ) from exc
+
         suffix = " (copy)"
         candidate = f"{env.name[: 120 - len(suffix)]}{suffix}"
         counter = 2
@@ -123,6 +148,7 @@ class EnvironmentService:
                 value_encrypted=var.value_encrypted,
                 is_secret=var.is_secret,
                 enabled=var.enabled,
+                allowed_hosts=list(var.allowed_hosts or []) if var.is_secret else [],
             )
         return cloned
 
@@ -207,6 +233,20 @@ class VariableService:
         existing_by_id = {str(v.id): v for v in qs}
         existing_by_key = {v.key: v for v in qs}
 
+        # Pre-scan explicit item IDs so keyless rows cannot steal a row claimed by a later item
+        explicit_ids: set[str] = set()
+        for item in items:
+            if not str(item.get("key") or "").strip():
+                continue
+            raw_id = str(item["id"]) if item.get("id") else None
+            if raw_id:
+                if raw_id in explicit_ids:
+                    raise DomainError(
+                        f"Duplicate variable id '{raw_id}' in sync payload.",
+                        code="duplicate_variable_id",
+                    )
+                explicit_ids.add(raw_id)
+
         crypto = EncryptionService()
         kept_ids: set[str] = set()
         seen_keys: set[str] = set()
@@ -230,15 +270,20 @@ class VariableService:
             enabled = bool(item.get("enabled", True))
             item_id = str(item["id"]) if item.get("id") else None
 
-            if item_id and item_id in kept_ids:
-                raise DomainError(
-                    f"Duplicate variable id '{item_id}' in sync payload.",
-                    code="duplicate_variable_id",
-                )
-
-            existing = existing_by_id.get(item_id) if item_id else existing_by_key.get(key)
-            if existing is not None and str(existing.id) in kept_ids:
-                existing = None
+            if item_id:
+                existing = existing_by_id.get(item_id)
+                if existing is not None and str(existing.id) in kept_ids:
+                    existing = None
+            else:
+                candidate = existing_by_key.get(key)
+                if (
+                    candidate is not None
+                    and str(candidate.id) not in explicit_ids
+                    and str(candidate.id) not in kept_ids
+                ):
+                    existing = candidate
+                else:
+                    existing = None
 
             # Determine stored plaintext/ciphertext and whether host approvals remain valid (MED-02)
             keep_allowed_hosts = False

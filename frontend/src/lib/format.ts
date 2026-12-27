@@ -1,4 +1,34 @@
-import type { HttpMethod, RequestTab } from "../types/execution";
+import type { AuthConfig, AuthType, HttpMethod, RequestTab } from "../types/execution";
+
+const AUTH_CONFIG_KEYS: Record<AuthType, readonly (keyof AuthConfig)[]> = {
+  none: [],
+  bearer: ["token", "prefix"],
+  basic: ["username", "password"],
+  api_key: ["key", "value", "add_to"],
+  oauth2: [
+    "access_token",
+    "header_prefix",
+    "token_url",
+    "client_id",
+    "client_secret",
+    "scope",
+  ],
+};
+
+export function sanitizeAuthConfig(
+  authType: AuthType,
+  authConfig: AuthConfig | undefined
+): AuthConfig {
+  if (authType === "none" || !authConfig) return {};
+  const allowed = AUTH_CONFIG_KEYS[authType] ?? [];
+  const cleaned: AuthConfig = {};
+  for (const key of allowed) {
+    if (authConfig[key] !== undefined) {
+      (cleaned as Record<string, unknown>)[key] = authConfig[key];
+    }
+  }
+  return cleaned;
+}
 
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -86,7 +116,7 @@ export function normalizeRequestUrl(raw: string): string {
   }
   if (
     /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed) ||
-    (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) && !/^[a-zA-Z0-9.-]+:\d+/.test(trimmed))
+    (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) && !/^[a-zA-Z0-9.-]+:(?:\d+|\{\{)/.test(trimmed))
   ) {
     return trimmed;
   }
@@ -136,7 +166,7 @@ function safeCurlSecret(value: string | undefined, placeholder: string): string 
 }
 
 export function buildCurlCommand(tab: RequestTab): string {
-  const parts: string[] = ["curl", "-X", tab.method];
+  const parts: string[] = ["curl", "-X", shellEscape(tab.method)];
 
   let targetUrl = tab.url.trim() || "http://localhost:8000";
   const enabledParams = tab.queryParams.filter((p) => p.enabled && p.key.trim());
@@ -172,17 +202,20 @@ export function buildCurlCommand(tab: RequestTab): string {
       const pw = safeCurlSecret(tab.authConfig.password, "<PASSWORD>");
       parts.push("-u", shellEscape(`${tab.authConfig.username ?? ""}:${pw}`));
     }
-  } else if (tab.authType === "api_key" && tab.authConfig.key && tab.authConfig.value) {
-    const val = safeCurlSecret(tab.authConfig.value, "<API_KEY>");
-    if ((tab.authConfig.add_to || "header") === "header") {
-      if (!seenHeadersLower.has(tab.authConfig.key.trim().toLowerCase())) {
-        parts.push("-H", shellEscape(`${tab.authConfig.key}: ${val}`));
+  } else if (tab.authType === "api_key") {
+    const apiKeyName = tab.authConfig.key?.trim();
+    if (apiKeyName && tab.authConfig.value) {
+      const val = safeCurlSecret(tab.authConfig.value, "<API_KEY>");
+      if ((tab.authConfig.add_to || "header") === "header") {
+        if (!seenHeadersLower.has(apiKeyName.toLowerCase())) {
+          parts.push("-H", shellEscape(`${apiKeyName}: ${val}`));
+        }
+      } else {
+        targetUrl = appendQueryToUrl(
+          targetUrl,
+          `${encodeURIComponent(apiKeyName)}=${encodeURIComponent(val)}`
+        );
       }
-    } else {
-      targetUrl = appendQueryToUrl(
-        targetUrl,
-        `${encodeURIComponent(tab.authConfig.key)}=${encodeURIComponent(val)}`
-      );
     }
   }
 
@@ -202,10 +235,10 @@ export function buildCurlCommand(tab: RequestTab): string {
     }
   } else if (tab.bodyType === "form_data") {
     for (const f of tab.bodyForm.filter((r) => r.enabled && r.key.trim())) {
-      parts.push("-F", shellEscape(`${f.key.trim()}=${f.value}`));
+      parts.push("--form-string", shellEscape(`${f.key.trim()}=${f.value}`));
     }
   }
 
-  parts.push(shellEscape(targetUrl));
+  parts.push("--", shellEscape(targetUrl));
   return parts.join(" ");
 }

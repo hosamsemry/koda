@@ -66,7 +66,7 @@ describe("Multi-language code snippets", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Open code snippets" }));
     expect(screen.getByRole("region", { name: "Code Snippet Preview" })).toBeInTheDocument();
-    expect(screen.getByText(/curl -X POST/)).toBeInTheDocument();
+    expect(screen.getByText(/curl -X 'POST'/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Python" }));
     expect(screen.getByText(/import requests/)).toBeInTheDocument();

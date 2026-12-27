@@ -19,12 +19,13 @@ class WorkspaceService:
     @staticmethod
     @transaction.atomic
     def ensure_default_workspace() -> Workspace:
-        existing_default = Workspace.objects.filter(is_default=True).first()
-        if existing_default is not None:
-            return existing_default
+        locked = list(Workspace.objects.select_for_update().order_by("created_at"))
+        for ws in locked:
+            if ws.is_default:
+                return ws
 
-        first_workspace = Workspace.objects.order_by("created_at").first()
-        if first_workspace is not None:
+        if locked:
+            first_workspace = locked[0]
             first_workspace.is_default = True
             first_workspace.save(update_fields=["is_default", "updated_at"])
             return first_workspace
@@ -44,6 +45,7 @@ class WorkspaceService:
     @staticmethod
     @transaction.atomic
     def create_workspace(validated_data: dict[str, Any]) -> Workspace:
+        locked_existing = list(Workspace.objects.select_for_update().all())
         name = validated_data["name"].strip()
         if Workspace.objects.filter(name__iexact=name).exists():
             raise DomainError(
@@ -53,7 +55,6 @@ class WorkspaceService:
             )
 
         wants_default = bool(validated_data.get("is_default", False))
-        locked_existing = list(Workspace.objects.select_for_update().all())
         has_any = bool(locked_existing)
         is_default = wants_default or not has_any
 
@@ -72,6 +73,16 @@ class WorkspaceService:
     @transaction.atomic
     def update_workspace(workspace: Workspace, validated_data: dict[str, Any]) -> Workspace:
         list(Workspace.objects.select_for_update().all())
+        try:
+            workspace.refresh_from_db()
+        except Workspace.DoesNotExist as exc:
+            raise DomainError(
+                "Workspace not found.",
+                code="not_found",
+                status_code=status.HTTP_404_NOT_FOUND,
+            ) from exc
+
+        update_fields: list[str] = []
         if "name" in validated_data:
             new_name = validated_data["name"].strip()
             conflict = (
@@ -86,13 +97,17 @@ class WorkspaceService:
                     status_code=status.HTTP_400_BAD_REQUEST,
                 )
             workspace.name = new_name
+            update_fields.append("name")
 
         if "description" in validated_data:
             workspace.description = validated_data["description"]
+            update_fields.append("description")
         if "history_retention_days" in validated_data:
             workspace.history_retention_days = validated_data["history_retention_days"]
+            update_fields.append("history_retention_days")
         if "default_timeout_ms" in validated_data:
             workspace.default_timeout_ms = validated_data["default_timeout_ms"]
+            update_fields.append("default_timeout_ms")
 
         if "is_default" in validated_data:
             wants_default = bool(validated_data["is_default"])
@@ -101,6 +116,7 @@ class WorkspaceService:
                     is_default=False
                 )
                 workspace.is_default = True
+                update_fields.append("is_default")
             elif not wants_default and workspace.is_default:
                 other = (
                     Workspace.objects.exclude(pk=workspace.pk).order_by("created_at").first()
@@ -114,14 +130,26 @@ class WorkspaceService:
                 other.is_default = True
                 other.save(update_fields=["is_default", "updated_at"])
                 workspace.is_default = False
+                update_fields.append("is_default")
 
-        workspace.save()
+        if update_fields:
+            update_fields.append("updated_at")
+            workspace.save(update_fields=update_fields)
         return workspace
 
     @staticmethod
     @transaction.atomic
     def delete_workspace(workspace: Workspace) -> None:
         locked = list(Workspace.objects.select_for_update().order_by("created_at"))
+        try:
+            workspace.refresh_from_db()
+        except Workspace.DoesNotExist as exc:
+            raise DomainError(
+                "Workspace not found.",
+                code="not_found",
+                status_code=status.HTTP_404_NOT_FOUND,
+            ) from exc
+
         if len(locked) <= 1:
             raise DomainError(
                 "Cannot delete the last remaining workspace.",
@@ -141,4 +169,4 @@ class WorkspaceService:
 
         from apps.analytics.services import AnalyticsService
 
-        AnalyticsService.invalidate_workspace_cache(workspace_id)
+        transaction.on_commit(lambda: AnalyticsService.invalidate_workspace_cache(workspace_id))

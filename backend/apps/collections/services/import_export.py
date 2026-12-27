@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from typing import Any
-from urllib.parse import parse_qsl, urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse
 
 from django.db import transaction
 
@@ -14,6 +14,7 @@ from apps.collections.services.auth_crypto import (
     AUTH_SECRET_FIELDS,
     decrypt_auth_config,
     merge_and_encrypt_auth_config,
+    normalize_auth_config_dict,
 )
 from apps.collections.services.collections import MAX_FOLDER_DEPTH, CollectionService
 from apps.core.exceptions import DomainError
@@ -39,12 +40,33 @@ POSTMAN_V21_SCHEMA = "https://schema.getpostman.com/json/collection/v2.1.0/colle
 KODA_EXPORT_VERSION = "1.0"
 GETMAN_EXPORT_VERSION = KODA_EXPORT_VERSION
 _PURE_VAR_TEMPLATE = re.compile(r"^\{\{\s*[A-Za-z0-9_.-]+\s*\}\}$")
+_BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE)
+_BASIC_RE = re.compile(r"(Basic\s+)[A-Za-z0-9+/=]+", re.IGNORECASE)
 
 MAX_IMPORT_BYTES = 5 * 1024 * 1024
 MAX_IMPORT_DEPTH = MAX_FOLDER_DEPTH
 MAX_IMPORT_FOLDERS = 500
 MAX_IMPORT_REQUESTS = 2000
 MAX_IMPORT_VARIABLES = 500
+
+
+def _scrub_export_text(text: str) -> str:
+    """Scrub Bearer/Basic tokens and URLs in text while preserving pure {{var}} templates."""
+    if not text or is_pure_template(text):
+        return text
+    sanitized = _BEARER_RE.sub(rf"\1{REDACTED_VALUE}", text)
+    sanitized = _BASIC_RE.sub(rf"\1{REDACTED_VALUE}", sanitized)
+    return scrub_urls_in_text(sanitized)
+
+
+def _safe_auth_config_dict(raw: Any) -> dict[str, str]:
+    """Normalize imported auth_config dicts, converting validation errors to DomainError."""
+    if not isinstance(raw, dict):
+        return {}
+    try:
+        return normalize_auth_config_dict(raw)
+    except ValueError as exc:
+        raise DomainError(str(exc), code="invalid_import") from exc
 
 
 def _sanitized_auth_for_export(encrypted: str) -> dict[str, Any]:
@@ -60,7 +82,7 @@ def _sanitized_auth_for_export(encrypted: str) -> dict[str, Any]:
 
 
 def _redact_json_for_export(value: Any, depth: int = 0) -> Any:
-    """Recursively redact sensitive keys in JSON bodies while preserving pure {{var}} templates."""
+    """Recursively redact sensitive keys and tokens/URLs while preserving {{var}} templates."""
     if depth > 40:
         return value
     if isinstance(value, dict):
@@ -78,6 +100,8 @@ def _redact_json_for_export(value: Any, depth: int = 0) -> Any:
         return out
     if isinstance(value, list):
         return [_redact_json_for_export(item, depth + 1) for item in value]
+    if isinstance(value, str):
+        return _scrub_export_text(value)
     return value
 
 
@@ -100,14 +124,29 @@ def _redact_kv_list_for_export(items: Any) -> list[dict[str, Any]]:
 def _redact_body_raw_for_export(body_type: str, body_raw: str) -> str:
     if not body_raw or not body_raw.strip():
         return body_raw
-    if body_type == BodyType.JSON:
-        try:
-            parsed = json.loads(body_raw)
-        except ValueError:
-            return scrub_urls_in_text(body_raw)
-        if isinstance(parsed, (dict, list)):
-            return json.dumps(_redact_json_for_export(parsed), indent=2)
-    return scrub_urls_in_text(body_raw)
+    # 1. JSON body redaction (for both BodyType.JSON and parseable JSON in BodyType.RAW)
+    try:
+        parsed = json.loads(body_raw)
+    except ValueError:
+        parsed = None
+    if isinstance(parsed, (dict, list)):
+        return json.dumps(_redact_json_for_export(parsed), indent=2)
+    # 2. Form-urlencoded key=value body redaction (preserving pure {{var}} templates)
+    if "=" in body_raw and "\n" not in body_raw.strip():
+        pairs = parse_qsl(body_raw, keep_blank_values=True)
+        if pairs and any(is_sensitive_key(k) for k, _ in pairs):
+            redacted_pairs = [
+                (
+                    k,
+                    REDACTED_VALUE
+                    if (is_sensitive_key(k) and v and not is_pure_template(v))
+                    else _scrub_export_text(v),
+                )
+                for k, v in pairs
+            ]
+            return urlencode(redacted_pairs, doseq=True, safe="{}")
+    # 3. Free-form raw or invalid/templated JSON text: scrub Bearer/Basic tokens and URLs
+    return _scrub_export_text(body_raw)
 
 
 class CollectionTransferService:
@@ -325,14 +364,14 @@ class CollectionTransferService:
     @classmethod
     def _import_native(cls, workspace: Workspace, data: dict[str, Any]) -> Collection:
         name = (str(data.get("name") or "").strip() or "Imported Collection")[:160]
-        raw_col_auth = data.get("default_auth_config")
+        raw_col_auth = _safe_auth_config_dict(data.get("default_auth_config"))
         collection = CollectionService.create_collection(
             workspace,
             {
                 "name": name,
                 "description": str(data.get("description") or ""),
                 "default_auth_type": _safe_auth_type(data.get("default_auth_type")),
-                "default_auth_config": raw_col_auth if isinstance(raw_col_auth, dict) else {},
+                "default_auth_config": raw_col_auth,
             },
         )
 
@@ -391,7 +430,7 @@ class CollectionTransferService:
                         f"Import exceeds maximum allowed requests ({MAX_IMPORT_REQUESTS}).",
                         code="import_limit_exceeded",
                     )
-                raw_auth = entry.get("auth_config")
+                raw_auth = _safe_auth_config_dict(entry.get("auth_config"))
                 api_req = ApiRequest.objects.create(
                     collection=collection,
                     folder=folder,
@@ -408,9 +447,7 @@ class CollectionTransferService:
                         entry.get("body_raw_content_type") or "text/plain"
                     )[:120],
                     auth_type=_safe_auth_type(entry.get("auth_type")),
-                    auth_config_encrypted=merge_and_encrypt_auth_config(
-                        raw_auth if isinstance(raw_auth, dict) else {}
-                    ),
+                    auth_config_encrypted=merge_and_encrypt_auth_config(raw_auth),
                     timeout_ms=_safe_timeout(entry.get("timeout_ms")),
                     follow_redirects=bool(entry.get("follow_redirects", True)),
                     verify_ssl=bool(entry.get("verify_ssl", True)),
@@ -425,7 +462,7 @@ class CollectionTransferService:
     @classmethod
     def _import_postman(cls, workspace: Workspace, data: dict[str, Any]) -> Collection:
         info = data.get("info") if isinstance(data.get("info"), dict) else {}
-        name = str(info.get("name") or "Imported Postman Collection").strip()[:160]
+        name = (str(info.get("name") or "").strip() or "Imported Postman Collection")[:160]
         raw_desc = info.get("description", "")
         description = (
             raw_desc.get("content", "") if isinstance(raw_desc, dict) else str(raw_desc or "")
@@ -484,7 +521,7 @@ class CollectionTransferService:
                     fld = Folder.objects.create(
                         collection=collection,
                         parent=parent_folder,
-                        name=str(entry.get("name") or "Folder").strip()[:160],
+                        name=(str(entry.get("name") or "").strip() or "Folder")[:160],
                         description=(
                             f_desc.get("content", "")
                             if isinstance(f_desc, dict)
@@ -565,7 +602,9 @@ def _import_request_rules(
             raw_pos = item.get("position", idx)
             pos = (
                 int(raw_pos)
-                if isinstance(raw_pos, int) and not isinstance(raw_pos, bool)
+                if isinstance(raw_pos, int)
+                and not isinstance(raw_pos, bool)
+                and 0 <= raw_pos <= 2_147_483_647
                 else idx
             )
             Assertion.objects.create(
@@ -627,9 +666,14 @@ def _clean_kv_list(items: Any) -> list[dict[str, Any]]:
 
 def _to_postman_request_item(req: ApiRequest) -> dict[str, Any]:
     safe_url = redact_url_query(req.url)
-    parsed = urlparse(safe_url)
-    host_parts = parsed.hostname.split(".") if parsed.hostname else []
-    path_parts = [p for p in parsed.path.split("/") if p]
+    try:
+        parsed = urlparse(safe_url)
+        parsed_hostname = parsed.hostname
+    except ValueError:
+        parsed = None
+        parsed_hostname = None
+    host_parts = parsed_hostname.split(".") if parsed_hostname else []
+    path_parts = [p for p in parsed.path.split("/") if p] if parsed is not None else []
     query_items = [
         {
             "key": p["key"],
@@ -641,14 +685,16 @@ def _to_postman_request_item(req: ApiRequest) -> dict[str, Any]:
     ]
 
     url_obj: dict[str, Any] = {"raw": safe_url}
-    if parsed.scheme:
+    if parsed is not None and parsed.scheme:
         url_obj["protocol"] = parsed.scheme
     if host_parts:
         url_obj["host"] = host_parts
-    try:
-        parsed_port = parsed.port
-    except ValueError:
-        parsed_port = None
+    parsed_port = None
+    if parsed is not None:
+        try:
+            parsed_port = parsed.port
+        except ValueError:
+            parsed_port = None
     if parsed_port:
         url_obj["port"] = str(parsed_port)
     if path_parts:
@@ -777,11 +823,11 @@ def _from_postman_auth(auth_obj: Any) -> tuple[str, dict[str, Any]]:
 
     def kv_to_dict(items: Any) -> dict[str, str]:
         if isinstance(items, dict):
-            return {str(k): str(v) for k, v in items.items()}
+            return {str(k): ("" if v is None else str(v)) for k, v in items.items()}
         if not isinstance(items, list):
             return {}
         return {
-            str(i.get("key")): str(i.get("value", ""))
+            str(i.get("key")): ("" if i.get("value") is None else str(i.get("value")))
             for i in items
             if isinstance(i, dict) and i.get("key")
         }
@@ -840,7 +886,7 @@ def _create_request_from_postman(
         return ApiRequest.objects.create(
             collection=collection,
             folder=folder,
-            name=str(entry.get("name") or "Request").strip()[:200],
+            name=(str(entry.get("name") or "").strip() or "Request")[:200],
             method=HttpMethod.GET,
             url=pm_req,
             position=position,
@@ -905,7 +951,7 @@ def _create_request_from_postman(
     return ApiRequest.objects.create(
         collection=collection,
         folder=folder,
-        name=str(entry.get("name") or "Request").strip()[:200],
+        name=(str(entry.get("name") or "").strip() or "Request")[:200],
         description=description,
         method=_safe_method(pm_req.get("method")),
         url=raw_url,
