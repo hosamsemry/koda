@@ -51,6 +51,13 @@ describe("format utilities", () => {
 });
 
 describe("useRequestStore", () => {
+  it("starts with a blank Untitled Request tab on first launch", () => {
+    const initial = useRequestStore.getState().tabs[0];
+    expect(initial.title).toBe("Untitled Request");
+    expect(initial.url).toBe("");
+    expect(initial.hasCustomTitle).toBe(false);
+  });
+
   it("creates, duplicates, updates, and closes tabs cleanly", () => {
     const store = useRequestStore.getState();
     const initialCount = store.tabs.length;

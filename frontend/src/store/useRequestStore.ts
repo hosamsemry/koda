@@ -188,10 +188,7 @@ interface RequestBuilderState {
   unlinkDeletedCollection: (collectionId: string) => void;
 }
 
-const initialTab = createDefaultTab({
-  title: "Health Check",
-  url: "http://127.0.0.1:8000/api/v1/health/",
-});
+const initialTab = createDefaultTab();
 
 export const useRequestStore = create<RequestBuilderState>((set, get) => ({
   currentWorkspaceId: null,
