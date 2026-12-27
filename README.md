@@ -45,8 +45,8 @@ Koda is a **desktop API testing and development client** (similar to Postman or 
 - **Drop-in Postman replacement:** Import your existing **Postman Collection v2.1** JSON or **OpenAPI 3.0 / 3.1** specs in seconds.
 - **One double-click to run:** Download a standalone binary for **Windows** (`Koda.exe`), **macOS** (`Koda.app`), or **Linux** (`Koda-Linux-x64`) — no account sign-in, no cloud workspace, no Docker or database setup required.
 - **No paywalls on daily workflows:** Unlimited local workspaces, unlimited automated Test Suite runs, built-in endpoint monitors, and exportable API documentation.
-- **Smart everyday helpers without script bloat:** Opt-in, collection-strict auth token sharing across tabs, live `{{variable}}` resolution previews, and one-click code snippets (`cURL`, `fetch`, `axios`, `Python requests`).
-- **Private by design:** Works natively against `localhost` and LAN services; secrets are encrypted at rest and automatically redacted from history, exports, and docs.
+- **Smart everyday helpers without script bloat:** Paste `cURL` directly into the URL bar, jump anywhere with the `Ctrl+K` Command Palette, use `{{variable}}` autocomplete with live resolution previews and one-click define, cancel in-flight requests, share auth tokens strictly within a collection, and copy one-click code snippets (`cURL`, `fetch`, `axios`, `Python requests`).
+- **Private by design:** Works natively against `localhost` and LAN services; secrets are encrypted at rest, never written to browser storage, and automatically redacted from history, exports, and docs.
 
 ---
 
@@ -54,14 +54,32 @@ Koda is a **desktop API testing and development client** (similar to Postman or 
 
 | Area | What you can do |
 |---|---|
-| **Request Builder** | Send `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, and `OPTIONS` requests with query params, headers, JSON / raw / form bodies, and Basic / Bearer / API Key / OAuth 2.0 auth. Includes **opt-in, collection-strict auth token sharing**, **code snippets** (`cURL`, `fetch`, `axios`, `Python`), and **Dark & Light** themes. |
+| **Request Builder** | Send or **cancel** `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, and `OPTIONS` requests with **bidirectional URL ↔ query params sync**, **Bulk Edit** for headers/params/form bodies, JSON / raw / form bodies, and Basic / Bearer / API Key / OAuth 2.0 auth. Includes **direct `cURL` paste** (with Undo), **safe tab restore & Reopen Closed Tab**, **opt-in collection-strict auth token sharing**, **code snippets** (`cURL`, `fetch`, `axios`, `Python`), and **Dark & Light** themes. |
+| **Response Inspector** | Inspect Pretty/Raw bodies with inline **search** (match count & lines-only filter), live **JSONPath filtering** (`$.items[*].id`, `$..token`), one-click **Copy** & **Download**, headers, assertion results, and timing metrics. |
+| **Quick Switcher (`Ctrl+K`)** | Fuzzy-search saved requests across collections and nested folders, switch environments or workspaces, and trigger layout/theme actions without leaving the keyboard. |
 | **Collections & Workspaces** | Group endpoints into isolated workspaces, collections, and nested folders; import & export **Postman v2.1** and **Koda JSON**. |
-| **Environments & Secrets** | Switch between Local / Staging / Prod environments with `{{variable}}` templates, **live URL & hover variable previews**, and encrypted, masked secret values. |
+| **Environments & Secrets** | Switch between Local / Staging / Prod environments with `{{variable}}` **inline autocomplete**, **live URL & hover variable previews**, **one-click define** for unresolved variables, and encrypted, masked secret values. |
 | **Request History** | Automatically log past requests with status, latency, headers, and bodies; filter, search, and rerun in one click. |
 | **Automated Test Suites** | Add declarative assertions (status, latency, headers, JSONPath, regex) and chain extracted variables across multi-step suites — no scripting boilerplate required. |
 | **API Monitoring & Alerts** | Schedule recurring endpoint health checks and get in-app alerts when status codes or latency thresholds fail. |
 | **API Documentation** | Auto-generate interactive docs from your collections with saved response examples; import/export **OpenAPI 3.x**, **Markdown**, and standalone **HTML**. |
 | **Workspace Analytics** | Track request volume, success/failure rates, latency trends, slowest endpoints, and monitor uptime. |
+
+<details>
+<summary><strong>Keyboard Shortcuts</strong></summary>
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl/Cmd + K` | Open Quick Switcher / Command Palette |
+| `Ctrl/Cmd + Enter` | Send active request |
+| `Ctrl/Cmd + S` | Save active request |
+| `Ctrl/Cmd + L` | Focus & select URL bar |
+| `Ctrl/Cmd + B` | Toggle sidebar |
+| `Ctrl/Cmd + Alt + T` | Open new request tab |
+| `Ctrl/Cmd + Alt + W` | Close active tab |
+| `Ctrl/Cmd + Shift + T` | Reopen last closed tab |
+
+</details>
 
 ---
 
