@@ -11,6 +11,7 @@ BACKEND_DIR = REPO_ROOT / "backend"
 FRONTEND_DIST = REPO_ROOT / "frontend" / "dist"
 ICON_ICO = REPO_ROOT / "frontend" / "public" / "koda.ico"
 ICON_ICNS = SPEC_DIR / "koda.icns"
+VERSION_INFO = SPEC_DIR / "version_info.txt"
 
 # Ensure backend packages (`apps`, `config`) are discoverable during PyInstaller analysis
 if str(BACKEND_DIR) not in sys.path:
@@ -153,4 +154,5 @@ else:
         codesign_identity=None,
         entitlements_file=None,
         icon=str(ICON_ICO) if (sys.platform == "win32" and ICON_ICO.is_file()) else None,
+        version=str(VERSION_INFO) if (sys.platform == "win32" and VERSION_INFO.is_file()) else None,
     )

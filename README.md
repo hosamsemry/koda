@@ -10,6 +10,9 @@
     </a>
     <img src="https://img.shields.io/badge/Import-Postman_v2.1_%26_OpenAPI_3.x-3B82F6?style=flat-square" alt="Postman v2.1 and OpenAPI 3.x" />
     <img src="https://img.shields.io/badge/Privacy-100%25_Local_%C2%B7_No_Account-1F2937?style=flat-square" alt="100% Local, No Account" />
+    <a href="LICENSE">
+      <img src="https://img.shields.io/badge/License-MIT-64748B?style=flat-square" alt="MIT License" />
+    </a>
   </p>
 
   <p>
@@ -17,7 +20,7 @@
     <a href="#features">Features</a> ·
     <a href="#quick-start">Quick Start</a> ·
     <a href="#configuration--production-hardening">Configuration</a> ·
-    <a href="#api-reference">API Reference</a> ·
+    <a href="#code-signing-policy">Code Signing Policy</a> ·
     <a href="docs/architecture.md">Architecture</a>
   </p>
 </div>
@@ -241,6 +244,11 @@ docker compose up --build
   - Linux (`Koda-Linux-x64`): `~/.local/share/koda/` (or `$XDG_DATA_HOME/koda/`)
 - **Source launchers (`Koda.bat` / `Koda.sh`):** Startup & service logs are written to `.koda/logs/`, and the SQLite fallback database is stored in `backend/db.sqlite3`.
 
+### Uninstalling Koda
+
+- **Standalone binaries:** Delete the downloaded `Koda.exe`, `Koda.app`, or `Koda-Linux-x64` binary. To also erase local workspaces, history, and encryption keys, delete the data directory listed above.
+- **Optional desktop shortcuts:** Delete the Desktop shortcut on Windows, or remove `~/.local/share/applications/koda.desktop` on Linux.
+
 ---
 
 ## Configuration & Production Hardening
@@ -306,3 +314,21 @@ npm run typecheck
 npm test
 npm run build
 ```
+
+---
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/) *(application in progress — signed Windows releases will be published via [GitHub Actions](.github/workflows/build-desktop.yml) once approved)*.
+
+- **Build provenance:** Release binaries (`Koda.exe`) are built strictly from this public repository's source code on GitHub-hosted runners and require manual maintainer approval before signing.
+- **Team roles:**
+  - **Committers and reviewers:** [Hosam Semry (@hosamsemry)](https://github.com/hosamsemry)
+  - **Approvers:** [Hosam Semry (@hosamsemry)](https://github.com/hosamsemry)
+- **Privacy policy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. All workspaces, collections, request history, and Fernet-encrypted secrets remain local on the user's machine; outbound HTTP requests are sent exclusively to target endpoints explicitly configured by the user.
+
+---
+
+## License
+
+Koda is open-source software licensed under the [MIT License](LICENSE).
