@@ -8,10 +8,20 @@ import {
   Save,
   Send,
   Sparkles,
+  Square,
+  Undo2,
   X,
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type FormEvent,
+} from "react";
 
 import {
   useCollectionsTree,
@@ -24,7 +34,7 @@ import { HISTORY_KEY } from "../../hooks/useExecution";
 import { ANALYTICS_KEY } from "../../hooks/useMonitoring";
 import { useSyncRequestRules } from "../../hooks/useTesting";
 import { extractApiError } from "../../lib/api";
-import { postWithSecretHostConfirmation } from "../../lib/secretHosts";
+import { looksLikeCurl, parseCurlCommand } from "../../lib/curlParser";
 import {
   methodBadgeClass,
   methodTextClass,
@@ -32,7 +42,9 @@ import {
   sanitizeAuthConfig,
   tryFormatJson,
 } from "../../lib/format";
+import { postWithSecretHostConfirmation } from "../../lib/secretHosts";
 import { detectResponseTokens } from "../../lib/tokenDetector";
+import { composeDisplayUrl, syncUrlToQueryParams } from "../../lib/urlParams";
 import { buildResolvedVariableMap } from "../../lib/variablePreview";
 import { DEFAULT_SPLIT_RATIO, useAppStore } from "../../store/useAppStore";
 import { useRequestStore } from "../../store/useRequestStore";
@@ -41,6 +53,7 @@ import {
   type BodyType,
   type ExecutionResponse,
   type HttpMethod,
+  type RequestTab,
 } from "../../types/execution";
 import { SaveRequestModal } from "../collections/SaveRequestModal";
 import { TextInputModal } from "../common/Dialogs";
@@ -69,12 +82,30 @@ const BODY_TYPES: { id: BodyType; label: string }[] = [
   { id: "raw", label: "raw" },
 ];
 
+type CurlUndoSnapshot = Pick<
+  RequestTab,
+  | "method"
+  | "url"
+  | "queryParams"
+  | "headers"
+  | "bodyType"
+  | "bodyRaw"
+  | "bodyForm"
+  | "bodyRawContentType"
+  | "authType"
+  | "authConfig"
+  | "verifySsl"
+  | "followRedirects"
+  | "timeoutMs"
+>;
+
 export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuilderProps) {
   const {
     tabs,
     activeTabId,
     createTab,
     closeTab,
+    reopenLastClosedTab,
     duplicateTab,
     setActiveTab,
     updateTab,
@@ -92,6 +123,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
 
   const [editorTab, setEditorTab] = useState<RequestEditorTab>("params");
   const [tabErrors, setTabErrors] = useState<Record<string, string | null>>({});
+  const [tabNotices, setTabNotices] = useState<Record<string, string | null>>({});
   const [saveErrors, setSaveErrors] = useState<Record<string, string | null>>({});
   const [pendingTabIds, setPendingTabIds] = useState<Record<string, boolean>>({});
   const [saveModalOpen, setSaveModalOpen] = useState(false);
@@ -100,7 +132,17 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
   const [appliedTokenFeedback, setAppliedTokenFeedback] = useState<
     Record<string, { response: ExecutionResponse | null; message: string }>
   >({});
+  const [curlBanner, setCurlBanner] = useState<{
+    tabId: string;
+    summary: string;
+    previous: CurlUndoSnapshot;
+  } | null>(null);
+  const [closedTabNotice, setClosedTabNotice] = useState<string | null>(null);
+  const [urlTrailingSuffix, setUrlTrailingSuffix] = useState("");
   const splitContainerRef = useRef<HTMLDivElement>(null);
+  const urlInputRef = useRef<HTMLInputElement>(null);
+  const abortControllersRef = useRef<Record<string, AbortController>>({});
+  const closedNoticeTimerRef = useRef<number | null>(null);
   const timersRef = useRef<number[]>([]);
   const abortControllersRef = useRef<Record<string, AbortController>>({});
 
@@ -195,6 +237,9 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
     return () => {
       for (const id of timersRef.current) window.clearTimeout(id);
       timersRef.current = [];
+      if (closedNoticeTimerRef.current !== null) {
+        window.clearTimeout(closedNoticeTimerRef.current);
+      }
       for (const controller of Object.values(abortControllersRef.current)) {
         controller.abort();
       }
@@ -206,12 +251,14 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
     setJustSaved(false);
     setJustSavedExample(false);
     setTokenModalOpen(false);
+    setUrlTrailingSuffix("");
   }, [activeTab.id]);
 
   const enabledParamsCount = activeTab.queryParams.filter((p) => p.enabled && p.key.trim()).length;
   const enabledHeadersCount = activeTab.headers.filter((h) => h.enabled && h.key.trim()).length;
 
   const activeTabError = tabErrors[activeTab.id] ?? null;
+  const activeTabNotice = tabNotices[activeTab.id] ?? null;
   const activeSaveError = saveErrors[activeTab.id] ?? null;
   const isActiveTabPending = Boolean(pendingTabIds[activeTab.id]);
   const isSaving =
@@ -230,11 +277,107 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
     });
   }, []);
 
+  const displayUrl = useMemo(() => {
+    const composed = composeDisplayUrl(activeTab.url, activeTab.queryParams);
+    return urlTrailingSuffix ? `${composed}${urlTrailingSuffix}` : composed;
+  }, [activeTab.url, activeTab.queryParams, urlTrailingSuffix]);
+
+  function handleUrlChange(nextRaw: string) {
+    // Preserve trailing '?', '&', or '=' while typing so entering query params stays smooth
+    const trailingMatch = /([?&=])$/.exec(nextRaw);
+    setUrlTrailingSuffix(trailingMatch ? trailingMatch[1] : "");
+
+    const { baseUrl, queryParams } = syncUrlToQueryParams(nextRaw, activeTab.queryParams);
+    updateActiveTab({ url: baseUrl, queryParams });
+  }
+
+  function handleUrlPaste(e: ClipboardEvent<HTMLInputElement>) {
+    const pasted = e.clipboardData?.getData("text/plain") ?? "";
+    if (!looksLikeCurl(pasted)) return;
+    const parsed = parseCurlCommand(pasted);
+    if (!parsed) return;
+
+    e.preventDefault();
+    setUrlTrailingSuffix("");
+    const previous: CurlUndoSnapshot = {
+      method: activeTab.method,
+      url: activeTab.url,
+      queryParams: activeTab.queryParams.map((r) => ({ ...r })),
+      headers: activeTab.headers.map((r) => ({ ...r })),
+      bodyType: activeTab.bodyType,
+      bodyRaw: activeTab.bodyRaw,
+      bodyForm: activeTab.bodyForm.map((r) => ({ ...r })),
+      bodyRawContentType: activeTab.bodyRawContentType,
+      authType: activeTab.authType,
+      authConfig: { ...activeTab.authConfig },
+      verifySsl: activeTab.verifySsl,
+      followRedirects: activeTab.followRedirects,
+      timeoutMs: activeTab.timeoutMs,
+    };
+
+    const patch: Partial<RequestTab> = {
+      method: parsed.method,
+      url: parsed.url,
+      queryParams: parsed.queryParams,
+      headers: parsed.headers,
+      bodyType: parsed.bodyType,
+      bodyRaw: parsed.bodyRaw,
+      bodyForm: parsed.bodyForm,
+      bodyRawContentType: parsed.bodyRawContentType,
+      authType: parsed.authType,
+      authConfig: parsed.authConfig,
+    };
+    if (parsed.verifySsl !== undefined) patch.verifySsl = parsed.verifySsl;
+    if (parsed.followRedirects !== undefined) patch.followRedirects = parsed.followRedirects;
+    if (parsed.timeoutMs !== undefined) patch.timeoutMs = parsed.timeoutMs;
+
+    updateActiveTab(patch);
+    setTabErrors((prev) => ({ ...prev, [activeTab.id]: null }));
+    setCurlBanner({
+      tabId: activeTab.id,
+      summary: parsed.summary,
+      previous,
+    });
+  }
+
+  function handleUndoCurlImport() {
+    if (!curlBanner || curlBanner.tabId !== activeTab.id) return;
+    updateTab(curlBanner.tabId, curlBanner.previous);
+    setCurlBanner(null);
+  }
+
+  function handleCloseTab(tabId: string) {
+    handleCancel(tabId);
+    const closed = closeTab(tabId);
+    if (closed) {
+      setClosedTabNotice(closed.title || "Untitled Request");
+      if (closedNoticeTimerRef.current !== null) {
+        window.clearTimeout(closedNoticeTimerRef.current);
+      }
+      closedNoticeTimerRef.current = window.setTimeout(() => {
+        setClosedTabNotice(null);
+        closedNoticeTimerRef.current = null;
+      }, 6000);
+    }
+  }
+
+  function handleReopenClosedTab() {
+    const restored = reopenLastClosedTab();
+    if (restored) {
+      setClosedTabNotice(null);
+      if (closedNoticeTimerRef.current !== null) {
+        window.clearTimeout(closedNoticeTimerRef.current);
+        closedNoticeTimerRef.current = null;
+      }
+    }
+  }
+
   async function handleSend(e?: FormEvent) {
     e?.preventDefault();
     if (!workspaceId || pendingTabIds[activeTab.id]) return;
     const targetTabId = activeTab.id;
     setTabErrors((prev) => ({ ...prev, [targetTabId]: null }));
+    setTabNotices((prev) => ({ ...prev, [targetTabId]: null }));
 
     const normalizedUrl = normalizeRequestUrl(activeTab.url);
     if (!normalizedUrl) {
@@ -303,11 +446,13 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
       queryClient.invalidateQueries({ queryKey: HISTORY_KEY });
       queryClient.invalidateQueries({ queryKey: ANALYTICS_KEY });
     } catch (err) {
-      if (
+      const isCanceled =
         controller.signal.aborted ||
         axios.isCancel(err) ||
-        (err instanceof DOMException && err.name === "AbortError")
-      ) {
+        (err instanceof DOMException && err.name === "AbortError") ||
+        (err instanceof Error && (err.name === "CanceledError" || err.name === "AbortError"));
+      if (isCanceled) {
+        setTabNotices((prev) => ({ ...prev, [targetTabId]: "Request canceled." }));
         return;
       }
       setTabErrors((prev) => ({ ...prev, [targetTabId]: extractApiError(err) }));
@@ -452,17 +597,49 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
 
   const quickSaveRef = useRef(handleQuickSave);
   quickSaveRef.current = handleQuickSave;
+  const sendRef = useRef(handleSend);
+  sendRef.current = handleSend;
+  const closeTabRef = useRef(handleCloseTab);
+  closeTabRef.current = handleCloseTab;
+  const reopenTabRef = useRef(handleReopenClosedTab);
+  reopenTabRef.current = handleReopenClosedTab;
+  const activeTabIdRef = useRef(activeTab.id);
+  activeTabIdRef.current = activeTab.id;
+
+  const modalOpenRef = useRef(false);
+  modalOpenRef.current = saveModalOpen || exampleModalOpen || tokenModalOpen;
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod) return;
+      const key = e.key.toLowerCase();
+
+      if (key === "s" && !e.shiftKey && !e.altKey) {
         e.preventDefault();
         void quickSaveRef.current();
+      } else if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
+        if (modalOpenRef.current) return;
+        e.preventDefault();
+        void sendRef.current();
+      } else if (key === "l" && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        urlInputRef.current?.focus();
+        urlInputRef.current?.select();
+      } else if (key === "t" && e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        createTab();
+      } else if (key === "w" && e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        closeTabRef.current(activeTabIdRef.current);
+      } else if (key === "t" && e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        reopenTabRef.current();
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [createTab]);
 
   function handleBeautifyJson() {
     const { formatted, valid } = tryFormatJson(activeTab.bodyRaw);
@@ -515,10 +692,9 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  handleCancel(tab.id);
-                  closeTab(tab.id);
+                  handleCloseTab(tab.id);
                 }}
-                title="Close tab"
+                title="Close tab (Ctrl+Alt+W)"
                 aria-label={`Close ${tab.title}`}
                 className="rounded p-0.5 text-slate-500 hover:bg-slate-800 hover:text-slate-200"
               >
@@ -531,7 +707,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
         <button
           type="button"
           onClick={() => createTab()}
-          title="New Request Tab"
+          title="New Request Tab (Ctrl+Alt+T)"
           aria-label="New Request Tab"
           className="mb-1 ml-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-slate-100"
         >
@@ -561,10 +737,13 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
           </select>
 
           <input
+            ref={urlInputRef}
             type="text"
-            value={activeTab.url}
-            onChange={(e) => updateActiveTab({ url: e.target.value })}
-            placeholder="https://api.example.com/v1/users"
+            value={displayUrl}
+            onChange={(e) => handleUrlChange(e.target.value)}
+            onPaste={handleUrlPaste}
+            onBlur={() => setUrlTrailingSuffix("")}
+            placeholder="https://api.example.com/v1/users  (or paste a cURL command)"
             aria-label="Request URL"
             className="min-w-0 flex-1 bg-transparent px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:outline-none"
           />
@@ -574,15 +753,17 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
           <button
             type="button"
             onClick={() => handleCancel(activeTab.id)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-400"
+            title="Cancel in-flight request"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 px-4 py-2 text-xs font-semibold text-rose-200 hover:bg-rose-500/25"
           >
-            <X className="h-3.5 w-3.5" />
+            <Square className="h-3 w-3 fill-current" />
             Cancel
           </button>
         ) : (
           <button
             type="submit"
             disabled={!workspaceId}
+            title="Send request (Ctrl+Enter)"
             className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
           >
             <Send className="h-3.5 w-3.5" />
@@ -625,6 +806,72 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
       </form>
 
       <VariablePreviewBar tab={activeTab} resolvedVariables={resolvedVariables} />
+
+      {curlBanner && curlBanner.tabId === activeTab.id && (
+        <div className="flex items-center justify-between gap-2 border-b border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-200">
+          <span>
+            Imported from cURL <span className="font-mono text-emerald-300">({curlBanner.summary})</span>
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleUndoCurlImport}
+              className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-200 hover:bg-emerald-500/25"
+            >
+              <Undo2 className="h-3 w-3" />
+              Undo
+            </button>
+            <button
+              type="button"
+              onClick={() => setCurlBanner(null)}
+              aria-label="Dismiss cURL import banner"
+              className="rounded p-0.5 text-emerald-300 hover:bg-emerald-500/20"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {closedTabNotice && (
+        <div className="flex items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/90 px-3 py-1.5 text-xs text-slate-300">
+          <span className="truncate">
+            Closed <strong className="font-medium text-slate-100">{closedTabNotice}</strong>
+          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleReopenClosedTab}
+              className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-emerald-300 hover:border-emerald-500/40 hover:bg-slate-700"
+            >
+              <Undo2 className="h-3 w-3" />
+              Reopen (Ctrl+Shift+T)
+            </button>
+            <button
+              type="button"
+              onClick={() => setClosedTabNotice(null)}
+              aria-label="Dismiss closed tab notice"
+              className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {activeTabNotice && (
+        <div className="flex items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-200">
+          <span>{activeTabNotice}</span>
+          <button
+            type="button"
+            onClick={() => setTabNotices((prev) => ({ ...prev, [activeTab.id]: null }))}
+            aria-label="Dismiss request notice"
+            className="rounded p-0.5 text-amber-300 hover:bg-amber-500/20"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {activeSaveError && (
         <div className="flex items-center justify-between gap-2 border-b border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-200">
@@ -937,6 +1184,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
             response={activeTab.response}
             isLoading={isActiveTabPending}
             requestError={activeTabError}
+            onCancel={() => handleCancel(activeTab.id)}
             canSaveExample={Boolean(activeTab.savedRequestId)}
             justSavedExample={justSavedExample}
             onSaveExample={() => setExampleModalOpen(true)}

@@ -1,7 +1,7 @@
 import { X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
-import { useCollectionsTree } from "../../hooks/useCollections";
+import { fetchSavedRequest, useCollectionsTree } from "../../hooks/useCollections";
 import { useActivateEnvironment, useEnvironments } from "../../hooks/useEnvironments";
 import { useMonitorAlerts, useMonitors } from "../../hooks/useMonitoring";
 import { useTestSuites } from "../../hooks/useTesting";
@@ -90,6 +90,7 @@ export function AppShell() {
   const [selectedDocCollectionId, setSelectedDocCollectionId] = useState<string | null>(null);
   const [quickSuiteRun, setQuickSuiteRun] = useState<TestRunDetail | null>(null);
   const [envSwitchError, setEnvSwitchError] = useState<string | null>(null);
+  const hydratedTabIdsRef = useRef<Set<string>>(new Set());
 
   const activeWorkspace = useMemo(() => {
     if (workspaces.length === 0) return null;
@@ -138,7 +139,36 @@ export function AppShell() {
     setSelectedDocCollectionId(null);
     setQuickSuiteRun(null);
     setEnvSwitchError(null);
+
+    // Silently rehydrate clean saved-request tabs restored from localStorage so server auth masks stay intact
+    const restoredTabs = useRequestStore.getState().tabs;
+    for (const tab of restoredTabs) {
+      if (!tab.savedRequestId || tab.isDirty || hydratedTabIdsRef.current.has(tab.id)) continue;
+      hydratedTabIdsRef.current.add(tab.id);
+      const tabId = tab.id;
+      const savedId = tab.savedRequestId;
+      void fetchSavedRequest(savedId)
+        .then((saved) => {
+          useRequestStore.getState().hydrateSavedTab(tabId, saved);
+        })
+        .catch((err) => {
+          if ((err as { response?: { status?: number } })?.response?.status === 404) {
+            useRequestStore.getState().unlinkDeletedRequest(savedId);
+          }
+        });
+    }
   }, [resolvedWorkspaceId, activeWorkspaceId, setActiveWorkspaceId]);
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        toggleSidebar();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [toggleSidebar]);
 
   async function handleModalSubmit(payload: WorkspacePayload) {
     if (modalMode === "create") {

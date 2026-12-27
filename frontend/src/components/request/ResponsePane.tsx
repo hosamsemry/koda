@@ -27,6 +27,7 @@ interface ResponsePaneProps {
   response: ExecutionResponse | null;
   isLoading: boolean;
   requestError: string | null;
+  onCancel?: () => void;
   canSaveExample?: boolean;
   justSavedExample?: boolean;
   onSaveExample?: () => void;
@@ -49,6 +50,7 @@ export function ResponsePane({
   response,
   isLoading,
   requestError,
+  onCancel,
   canSaveExample = false,
   justSavedExample = false,
   onSaveExample,
@@ -91,6 +93,15 @@ export function ResponsePane({
       <div className="flex h-full flex-col items-center justify-center gap-3 bg-slate-950/60 p-6 text-slate-400">
         <Loader2 className="h-6 w-6 animate-spin text-emerald-400" />
         <p className="text-xs">Sending request...</p>
+        {onCancel && (
+          <button
+            type="button"
+            onClick={onCancel}
+            className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20"
+          >
+            Cancel Request
+          </button>
+        )}
       </div>
     );
   }
