@@ -193,6 +193,119 @@ def _find_chromium_browser() -> str | None:
     return None
 
 
+class _WindowTracker:
+    """Tells when the last app window has been closed, from the browser's own events.
+
+    Fed the browser's "target" messages one at a time. A window is a target of type
+    "page"; background workers and extensions are other types and are ignored.
+    """
+
+    def __init__(self) -> None:
+        self._open_pages: set[str] = set()
+        self._seen_a_window = False
+
+    def feed(self, message: dict) -> bool:
+        """Return True once every window that was opened has been closed."""
+        method = message.get("method")
+        params = message.get("params") or {}
+        if method == "Target.targetCreated":
+            info = params.get("targetInfo") or {}
+            if info.get("type") == "page" and info.get("targetId"):
+                self._open_pages.add(info["targetId"])
+                self._seen_a_window = True
+        elif method == "Target.targetDestroyed":
+            self._open_pages.discard(params.get("targetId"))
+        return self._seen_a_window and not self._open_pages
+
+
+def _run_browser_until_window_closes(cmd: list[str]) -> bool:
+    """macOS: run the app window and return when the user closes it.
+
+    On Windows and Linux the browser process ends with its last window, so waiting
+    for the process is enough. On macOS an application stays alive with no windows
+    until it is quit, so the launcher (and the local server) would keep running after
+    the window is gone. Here we ask the browser to report its windows over a private
+    pipe and quit it ourselves when the last one closes.
+
+    The pipe is inherited by the browser alone (file descriptors 3 and 4). No
+    debugging port is opened, so nothing else on the machine can attach.
+
+    Returns False if the browser could not be started this way; the caller then
+    falls back to the plain wait.
+    """
+    import fcntl
+    import signal
+
+    try:
+        to_browser_r, to_browser_w = os.pipe()
+        from_browser_r, from_browser_w = os.pipe()
+        # Move the two ends the browser needs clear of 3 and 4 before mapping them there.
+        child_in = fcntl.fcntl(to_browser_r, fcntl.F_DUPFD, 10)
+        child_out = fcntl.fcntl(from_browser_w, fcntl.F_DUPFD, 10)
+        pid = os.posix_spawn(
+            cmd[0],
+            [*cmd, "--remote-debugging-pipe"],
+            os.environ,
+            file_actions=[
+                (os.POSIX_SPAWN_DUP2, child_in, 3),
+                (os.POSIX_SPAWN_DUP2, child_out, 4),
+            ],
+        )
+    except (OSError, AttributeError) as exc:
+        logging.warning("Could not start browser with window tracking: %s", exc)
+        return False
+    finally:
+        for name in ("to_browser_r", "from_browser_w", "child_in", "child_out"):
+            fd = locals().get(name)
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+    def watch() -> None:
+        tracker = _WindowTracker()
+        buffer = b""
+        try:
+            os.write(
+                to_browser_w,
+                json.dumps(
+                    {"id": 1, "method": "Target.setDiscoverTargets", "params": {"discover": True}}
+                ).encode()
+                + b"\0",
+            )
+            while True:
+                chunk = os.read(from_browser_r, 65536)
+                if not chunk:
+                    return  # browser exited
+                buffer += chunk
+                *messages, buffer = buffer.split(b"\0")
+                for raw in messages:
+                    try:
+                        message = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if tracker.feed(message):
+                        logging.info("Last Koda window closed; quitting the browser.")
+                        os.kill(pid, signal.SIGTERM)
+                        return
+        except OSError:
+            return
+
+    threading.Thread(target=watch, name="koda-window-watch", daemon=True).start()
+    try:
+        os.waitpid(pid, 0)
+    except ChildProcessError:
+        pass
+    finally:
+        for fd in (to_browser_w, from_browser_r):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    return True
+
+
 def _configure_environment(data_dir: Path, frontend_dist: Path, smoke_test: bool) -> None:
     # Allow optional user overrides via <data_dir>/.env (e.g. external Postgres/MySQL/MSSQL)
     user_env = data_dir / ".env"
@@ -376,9 +489,15 @@ def main() -> int:
             if sys.platform.startswith("linux"):
                 cmd.append("--class=Koda")
 
-            proc = subprocess.Popen(cmd)
-            if not keep_browser_detached:
-                proc.wait()
+            tracked = (
+                sys.platform == "darwin"
+                and not keep_browser_detached
+                and _run_browser_until_window_closes(cmd)
+            )
+            if not tracked:
+                proc = subprocess.Popen(cmd)
+                if not keep_browser_detached:
+                    proc.wait()
         else:
             webbrowser.open(base_url)
             # Keep background server alive until terminated if no dedicated Chromium app window
