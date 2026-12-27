@@ -1,8 +1,8 @@
+import axios from "axios";
 import {
   Check,
   Columns2,
   Copy,
-  Loader2,
   Plus,
   Rows2,
   Save,
@@ -102,6 +102,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
   >({});
   const splitContainerRef = useRef<HTMLDivElement>(null);
   const timersRef = useRef<number[]>([]);
+  const abortControllersRef = useRef<Record<string, AbortController>>({});
 
   const { data: collections = [] } = useCollectionsTree(workspaceId);
   const { data: environments = [] } = useEnvironments(workspaceId);
@@ -194,6 +195,10 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
     return () => {
       for (const id of timersRef.current) window.clearTimeout(id);
       timersRef.current = [];
+      for (const controller of Object.values(abortControllersRef.current)) {
+        controller.abort();
+      }
+      abortControllersRef.current = {};
     };
   }, []);
 
@@ -211,6 +216,19 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
   const isActiveTabPending = Boolean(pendingTabIds[activeTab.id]);
   const isSaving =
     createSavedRequest.isPending || updateSavedRequest.isPending || syncRequestRules.isPending;
+
+  const handleCancel = useCallback((tabId: string) => {
+    const controller = abortControllersRef.current[tabId];
+    if (!controller) return;
+    delete abortControllersRef.current[tabId];
+    controller.abort();
+    setPendingTabIds((prev) => {
+      if (!prev[tabId]) return prev;
+      const next = { ...prev };
+      delete next[tabId];
+      return next;
+    });
+  }, []);
 
   async function handleSend(e?: FormEvent) {
     e?.preventDefault();
@@ -231,6 +249,8 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
       updateTab(targetTabId, { url: normalizedUrl });
     }
 
+    const controller = new AbortController();
+    abortControllersRef.current[targetTabId] = controller;
     setPendingTabIds((prev) => ({ ...prev, [targetTabId]: true }));
     try {
       const { data: response } = await postWithSecretHostConfirmation<ExecutionResponse>(
@@ -276,19 +296,31 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
             })
           ),
         },
-        { timeout: 130_000 }
+        { timeout: 130_000, signal: controller.signal }
       );
+      if (controller.signal.aborted) return;
       setTabResponse(targetTabId, response);
       queryClient.invalidateQueries({ queryKey: HISTORY_KEY });
       queryClient.invalidateQueries({ queryKey: ANALYTICS_KEY });
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        axios.isCancel(err) ||
+        (err instanceof DOMException && err.name === "AbortError")
+      ) {
+        return;
+      }
       setTabErrors((prev) => ({ ...prev, [targetTabId]: extractApiError(err) }));
     } finally {
-      setPendingTabIds((prev) => {
-        const next = { ...prev };
-        delete next[targetTabId];
-        return next;
-      });
+      if (abortControllersRef.current[targetTabId] === controller) {
+        delete abortControllersRef.current[targetTabId];
+        setPendingTabIds((prev) => {
+          if (!prev[targetTabId]) return prev;
+          const next = { ...prev };
+          delete next[targetTabId];
+          return next;
+        });
+      }
     }
   }
 
@@ -483,6 +515,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
+                  handleCancel(tab.id);
                   closeTab(tab.id);
                 }}
                 title="Close tab"
@@ -537,18 +570,25 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
           />
         </div>
 
-        <button
-          type="submit"
-          disabled={isActiveTabPending || !workspaceId}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
-        >
-          {isActiveTabPending ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
+        {isActiveTabPending ? (
+          <button
+            type="button"
+            onClick={() => handleCancel(activeTab.id)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-400"
+          >
+            <X className="h-3.5 w-3.5" />
+            Cancel
+          </button>
+        ) : (
+          <button
+            type="submit"
+            disabled={!workspaceId}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+          >
             <Send className="h-3.5 w-3.5" />
-          )}
-          Send
-        </button>
+            Send
+          </button>
+        )}
 
         <button
           type="button"

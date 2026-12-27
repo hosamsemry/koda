@@ -79,15 +79,23 @@ export async function postWithSecretHostConfirmation<T>(
   payload: Record<string, unknown>,
   config?: AxiosRequestConfig
 ): Promise<AxiosResponse<T>> {
+  const signal = config?.signal as AbortSignal | undefined;
   const allowed: string[] = [];
   for (let attempt = 0; ; attempt += 1) {
+    if (signal?.aborted) {
+      throw new axios.CanceledError("Request canceled");
+    }
     try {
       const body = allowed.length > 0 ? { ...payload, allow_secret_hosts: allowed } : payload;
       return await apiClient.post<T>(url, body, config);
     } catch (error) {
+      if (signal?.aborted || axios.isCancel(error)) throw error;
       const request = getSecretHostRequest(error);
       if (!request || attempt >= MAX_CONFIRMATIONS || allowed.includes(request.host)) throw error;
       const approved = await useSecretHostPrompt.getState().ask(request);
+      if (signal?.aborted) {
+        throw new axios.CanceledError("Request canceled");
+      }
       if (!approved) throw new SecretHostDeclinedError(request.host);
       allowed.push(request.host);
     }

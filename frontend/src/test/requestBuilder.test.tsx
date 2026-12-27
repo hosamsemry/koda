@@ -1,9 +1,11 @@
-import { fireEvent, render, screen } from "@testing-library/react";
-import { AxiosError } from "axios";
-import { describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import axios, { AxiosError, type AxiosRequestConfig } from "axios";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { RequestBuilder } from "../components/request/RequestBuilder";
 import { TestsPanel } from "../components/request/TestsPanel";
-import { extractApiError } from "../lib/api";
+import { apiClient, extractApiError } from "../lib/api";
 import {
   buildCurlCommand,
   formatBytes,
@@ -248,3 +250,162 @@ describe("TestsPanel declarative assertions and extractors", () => {
     ]);
   });
 });
+
+function renderRequestBuilder(workspaceId = "ws-cancel-test") {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <RequestBuilder workspaceId={workspaceId} activeEnvironmentId={null} />
+    </QueryClientProvider>
+  );
+}
+
+describe("RequestBuilder send and cancel", () => {
+  beforeEach(() => {
+    vi.spyOn(apiClient, "get").mockResolvedValue({ data: [] });
+    const fresh = createDefaultTab({ url: "http://127.0.0.1:9999/health" });
+    useRequestStore.setState({
+      currentWorkspaceId: "ws-cancel-test",
+      tabsByWorkspace: { "ws-cancel-test": [fresh] },
+      activeTabByWorkspace: { "ws-cancel-test": fresh.id },
+      tabs: [fresh],
+      activeTabId: fresh.id,
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("switches Send to Cancel while in flight and aborts without showing an error", async () => {
+    let capturedSignal: AbortSignal | undefined;
+    vi.spyOn(apiClient, "post").mockImplementation(
+      (_url, _body, config?: AxiosRequestConfig) =>
+        new Promise((_resolve, reject) => {
+          const signal = config?.signal as AbortSignal | undefined;
+          capturedSignal = signal;
+          signal?.addEventListener("abort", () => {
+            reject(new axios.CanceledError("canceled"));
+          });
+        })
+    );
+
+    renderRequestBuilder();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Send$/i }));
+
+    const cancelButton = await screen.findByRole("button", { name: /^Cancel$/i });
+    expect(cancelButton).toBeEnabled();
+    expect(screen.queryByRole("button", { name: /^Send$/i })).not.toBeInTheDocument();
+    expect(screen.getByText("Sending request...")).toBeInTheDocument();
+    expect(capturedSignal?.aborted).toBe(false);
+
+    fireEvent.click(cancelButton);
+
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(await screen.findByRole("button", { name: /^Send$/i })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: /^Cancel$/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Request Validation \/ Execution Error/i)).not.toBeInTheDocument();
+  });
+
+  it("allows resending immediately after canceling without racing the aborted request", async () => {
+    let callCount = 0;
+    vi.spyOn(apiClient, "post").mockImplementation(
+      (_url, _body, config?: AxiosRequestConfig) => {
+        callCount += 1;
+        if (callCount === 1) {
+          return new Promise((_resolve, reject) => {
+            const signal = config?.signal as AbortSignal | undefined;
+            signal?.addEventListener("abort", () => {
+              setTimeout(() => reject(new axios.CanceledError("canceled")), 20);
+            });
+          });
+        }
+        return Promise.resolve({
+          data: {
+            history_id: "h-2",
+            method: "GET",
+            url: "http://127.0.0.1:9999/health",
+            final_url: "http://127.0.0.1:9999/health",
+            status_code: 200,
+            status_text: "OK",
+            response_headers: { "content-type": "application/json" },
+            response_body: '{"status":"up"}',
+            response_body_truncated: false,
+            response_content_type: "application/json",
+            response_size_bytes: 15,
+            response_time_ms: 12,
+            is_json: true,
+            is_error: false,
+            error_message: "",
+            executed_at: "2026-12-27T14:00:00Z",
+          },
+        });
+      }
+    );
+
+    renderRequestBuilder();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Send$/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Cancel$/i }));
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Send$/i }));
+
+    expect(await screen.findByText("200 OK")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Send$/i })).toBeEnabled();
+  });
+
+  it("cancels only the active tab and aborts in-flight requests when a tab is closed", async () => {
+    const signals: AbortSignal[] = [];
+    vi.spyOn(apiClient, "post").mockImplementation(
+      (_url, _body, config?: AxiosRequestConfig) =>
+        new Promise((_resolve, reject) => {
+          const signal = config?.signal as AbortSignal | undefined;
+          if (signal) {
+            signals.push(signal);
+            signal.addEventListener("abort", () => {
+              reject(new axios.CanceledError("canceled"));
+            });
+          }
+        })
+    );
+
+    const tab1 = createDefaultTab({ title: "Tab One", url: "http://127.0.0.1:9999/one" });
+    const tab2 = createDefaultTab({ title: "Tab Two", url: "http://127.0.0.1:9999/two" });
+    useRequestStore.setState({
+      currentWorkspaceId: "ws-cancel-test",
+      tabsByWorkspace: { "ws-cancel-test": [tab1, tab2] },
+      activeTabByWorkspace: { "ws-cancel-test": tab1.id },
+      tabs: [tab1, tab2],
+      activeTabId: tab1.id,
+    });
+
+    renderRequestBuilder();
+
+    // Send in Tab One
+    fireEvent.click(screen.getByRole("button", { name: /^Send$/i }));
+    await screen.findByRole("button", { name: /^Cancel$/i });
+
+    // Switch to Tab Two and send there too
+    fireEvent.click(screen.getByText("Tab Two"));
+    expect(screen.getByRole("button", { name: /^Send$/i })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: /^Send$/i }));
+    await screen.findByRole("button", { name: /^Cancel$/i });
+
+    expect(signals).toHaveLength(2);
+    expect(signals[0].aborted).toBe(false);
+    expect(signals[1].aborted).toBe(false);
+
+    // Cancel Tab Two — Tab One remains active/in-flight
+    fireEvent.click(screen.getByRole("button", { name: /^Cancel$/i }));
+    expect(signals[1].aborted).toBe(true);
+    expect(signals[0].aborted).toBe(false);
+
+    // Close Tab One — should abort Tab One's in-flight request
+    fireEvent.click(screen.getByRole("button", { name: "Close Tab One" }));
+    await waitFor(() => expect(signals[0].aborted).toBe(true));
+  });
+});
+
