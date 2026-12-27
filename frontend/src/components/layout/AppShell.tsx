@@ -19,6 +19,7 @@ import type { TestRunDetail } from "../../types/testing";
 import type { NavSection, Workspace, WorkspacePayload } from "../../types/workspace";
 import { AnalyticsDashboard } from "../analytics/AnalyticsDashboard";
 import { CollectionsPanel } from "../collections/CollectionsPanel";
+import { CommandPalette } from "../common/CommandPalette";
 import { DocsPanel } from "../docs/DocsPanel";
 import { DocsViewer } from "../docs/DocsViewer";
 import { EnvironmentsPanel } from "../environments/EnvironmentsPanel";
@@ -70,10 +71,14 @@ export function AppShell() {
     activeNavSection,
     sidebarCollapsed,
     sidebarWidth,
+    splitDirection,
+    theme,
     setActiveWorkspaceId,
     setActiveNavSection,
     toggleSidebar,
     setSidebarWidth,
+    setSplitDirection,
+    toggleTheme,
   } = useAppStore();
 
   const { data: workspaces = [], isLoading, isError } = useWorkspaces();
@@ -90,6 +95,7 @@ export function AppShell() {
   const [selectedDocCollectionId, setSelectedDocCollectionId] = useState<string | null>(null);
   const [quickSuiteRun, setQuickSuiteRun] = useState<TestRunDetail | null>(null);
   const [envSwitchError, setEnvSwitchError] = useState<string | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const hydratedTabIdsRef = useRef<Set<string>>(new Set());
 
   const activeWorkspace = useMemo(() => {
@@ -161,9 +167,15 @@ export function AppShell() {
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "b") {
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod || e.shiftKey || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === "b") {
         e.preventDefault();
         toggleSidebar();
+      } else if (key === "k") {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
       }
     }
     window.addEventListener("keydown", onKeyDown);
@@ -220,6 +232,7 @@ export function AppShell() {
           );
         }}
         onManageEnvironments={() => setActiveNavSection("environments")}
+        onOpenCommandPalette={() => setPaletteOpen(true)}
       />
 
       {envSwitchError && (
@@ -384,6 +397,46 @@ export function AppShell() {
         onClose={() => setModalOpen(false)}
         onSubmit={handleModalSubmit}
         onDelete={handleDeleteWorkspace}
+      />
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        collections={collections}
+        environments={environments}
+        activeEnvironment={activeEnvironment}
+        workspaces={workspaces}
+        activeWorkspace={activeWorkspace}
+        theme={theme}
+        onOpenRequest={(requestId) => {
+          void fetchSavedRequest(requestId).then((req) => {
+            useRequestStore.getState().openSavedRequest(req);
+            setSelectedSuiteId(null);
+            setSelectedMonitorId(null);
+            setActiveNavSection("collections");
+          });
+        }}
+        onSelectEnvironment={(environmentId) => {
+          if (!activeWorkspace) return;
+          setEnvSwitchError(null);
+          activateEnv.mutate(
+            { workspace_id: activeWorkspace.id, environment_id: environmentId },
+            { onError: (err) => setEnvSwitchError(extractApiError(err)) }
+          );
+        }}
+        onSelectWorkspace={setActiveWorkspaceId}
+        onCreateTab={() => {
+          useRequestStore.getState().createTab();
+          setSelectedSuiteId(null);
+          setSelectedMonitorId(null);
+          setActiveNavSection("collections");
+        }}
+        onToggleTheme={toggleTheme}
+        onToggleSplit={() =>
+          setSplitDirection(splitDirection === "vertical" ? "horizontal" : "vertical")
+        }
+        onToggleSidebar={toggleSidebar}
+        onNavigateSection={setActiveNavSection}
       />
     </div>
   );

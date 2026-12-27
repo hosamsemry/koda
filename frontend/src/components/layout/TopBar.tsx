@@ -4,6 +4,7 @@ import {
   Layers,
   Moon,
   Plus,
+  Search,
   Settings,
   SlidersHorizontal,
   Sun,
@@ -27,6 +28,7 @@ interface TopBarProps {
   onEditWorkspace: (workspace: Workspace) => void;
   onSelectEnvironment: (environmentId: string | null) => void;
   onManageEnvironments: () => void;
+  onOpenCommandPalette?: () => void;
 }
 
 export function TopBar({
@@ -41,6 +43,7 @@ export function TopBar({
   onEditWorkspace,
   onSelectEnvironment,
   onManageEnvironments,
+  onOpenCommandPalette,
 }: TopBarProps) {
   const [wsMenuOpen, setWsMenuOpen] = useState(false);
   const [envMenuOpen, setEnvMenuOpen] = useState(false);
@@ -166,8 +169,24 @@ export function TopBar({
         </div>
       </div>
 
-      {/* Right Status Area: Environment Switcher + API Health */}
+      {/* Right Status Area: Quick Switcher + Environment Switcher + API Health */}
       <div className="flex items-center gap-2.5">
+        {onOpenCommandPalette && (
+          <button
+            type="button"
+            onClick={onOpenCommandPalette}
+            title="Quick switcher & commands (Ctrl+K)"
+            aria-label="Open Command Palette"
+            className="hidden items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-1 text-xs text-slate-400 transition-colors hover:border-slate-700 hover:bg-slate-800/70 hover:text-slate-200 sm:flex"
+          >
+            <Search className="h-3.5 w-3.5" />
+            <span>Quick Switch…</span>
+            <kbd className="rounded border border-slate-800 bg-slate-900 px-1 py-0.2 font-mono text-[10px] text-slate-500">
+              Ctrl+K
+            </kbd>
+          </button>
+        )}
+
         <div className="relative" ref={envMenuRef}>
           <button
             type="button"

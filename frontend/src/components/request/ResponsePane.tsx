@@ -4,8 +4,11 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Download,
+  Filter,
   KeyRound,
   Loader2,
+  Search,
   Send,
   X,
   XCircle,
@@ -19,6 +22,7 @@ import {
   statusBadgeClass,
   tryFormatJson,
 } from "../../lib/format";
+import { evaluateJsonPath } from "../../lib/jsonPathFilter";
 import { maskTokenPreview, type DetectedToken } from "../../lib/tokenDetector";
 import type { ExecutionResponse } from "../../types/execution";
 import { CodeEditor } from "./CodeEditor";
@@ -28,6 +32,7 @@ interface ResponsePaneProps {
   isLoading: boolean;
   requestError: string | null;
   onCancel?: () => void;
+  onDefineVariable?: (name: string) => void;
   canSaveExample?: boolean;
   justSavedExample?: boolean;
   onSaveExample?: () => void;
@@ -46,11 +51,25 @@ function detectLanguage(contentType: string, isJson: boolean): "json" | "xml" | 
   return "text";
 }
 
+function extensionForLanguage(lang: "json" | "xml" | "html" | "text"): string {
+  switch (lang) {
+    case "json":
+      return "json";
+    case "html":
+      return "html";
+    case "xml":
+      return "xml";
+    default:
+      return "txt";
+  }
+}
+
 export function ResponsePane({
   response,
   isLoading,
   requestError,
   onCancel,
+  onDefineVariable,
   canSaveExample = false,
   justSavedExample = false,
   onSaveExample,
@@ -61,6 +80,9 @@ export function ResponsePane({
   const [activeTab, setActiveTab] = useState<ResponseTab>("body");
   const [prettyMode, setPrettyMode] = useState(true);
   const [copied, setCopied] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [filterLinesOnly, setFilterLinesOnly] = useState(false);
+  const [jsonPathQuery, setJsonPathQuery] = useState("");
   const [dismissedForResponse, setDismissedForResponse] = useState<ExecutionResponse | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
@@ -78,14 +100,68 @@ export function ResponsePane({
     return response.response_body;
   }, [response, prettyMode]);
 
+  const jsonPathResult = useMemo(() => {
+    if (!response?.is_json || !jsonPathQuery.trim()) return null;
+    return evaluateJsonPath(response.response_body, jsonPathQuery);
+  }, [response, jsonPathQuery]);
+
+  const effectiveBody = useMemo(() => {
+    const base =
+      jsonPathResult && !jsonPathResult.error
+        ? jsonPathResult.matched
+          ? jsonPathResult.formatted
+          : "// No JSONPath matches"
+        : formattedBody;
+
+    const q = searchQuery.trim().toLowerCase();
+    if (!q || !filterLinesOnly) return base;
+    const matchingLines = base.split("\n").filter((line) => line.toLowerCase().includes(q));
+    return matchingLines.length > 0 ? matchingLines.join("\n") : "// No matching lines";
+  }, [formattedBody, jsonPathResult, searchQuery, filterLinesOnly]);
+
+  const searchMatchCount = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return 0;
+    const source = (
+      jsonPathResult && !jsonPathResult.error && jsonPathResult.matched
+        ? jsonPathResult.formatted
+        : formattedBody
+    ).toLowerCase();
+    let count = 0;
+    let pos = 0;
+    while ((pos = source.indexOf(q, pos)) !== -1) {
+      count += 1;
+      pos += q.length;
+    }
+    return count;
+  }, [formattedBody, jsonPathResult, searchQuery]);
+
   async function handleCopyBody() {
     if (!response) return;
-    const ok = await copyToClipboard(formattedBody || response.response_body);
+    const ok = await copyToClipboard(effectiveBody || response.response_body);
     if (ok) {
       setCopied(true);
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = window.setTimeout(() => setCopied(false), 1600);
     }
+  }
+
+  function handleDownloadBody() {
+    if (!response) return;
+    const lang = detectLanguage(response.response_content_type, response.is_json);
+    const ext = extensionForLanguage(lang);
+    const content = effectiveBody || response.response_body;
+    const blob = new Blob([content], {
+      type: response.response_content_type || "text/plain;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `response.${ext}`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   }
 
   if (isLoading) {
@@ -234,6 +310,16 @@ export function ResponsePane({
             {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
             {copied ? "Copied" : "Copy"}
           </button>
+          <button
+            type="button"
+            onClick={handleDownloadBody}
+            className="inline-flex items-center gap-1 rounded border border-slate-800 bg-slate-900 px-2 py-0.5 text-[11px] text-slate-300 hover:border-slate-700 hover:text-slate-100"
+            title="Download response body"
+            aria-label="Download response body"
+          >
+            <Download className="h-3 w-3" />
+            Download
+          </button>
         </div>
       </div>
 
@@ -291,11 +377,25 @@ export function ResponsePane({
 
       {/* Unresolved Variable Warning */}
       {response.unresolved_variables && response.unresolved_variables.length > 0 && (
-        <div className="mx-3 mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200">
-          Unresolved variables:{" "}
-          <span className="font-mono text-amber-300">
-            {response.unresolved_variables.map((v) => `{{${v}}}`).join(", ")}
-          </span>
+        <div className="mx-3 mt-2 flex flex-wrap items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200">
+          <span>Unresolved variables:</span>
+          {response.unresolved_variables.map((v) =>
+            onDefineVariable ? (
+              <button
+                key={v}
+                type="button"
+                onClick={() => onDefineVariable(v)}
+                title={`Click to define {{${v}}}`}
+                className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.2 font-mono text-[10px] text-amber-200 hover:bg-amber-500/25"
+              >
+                {`{{${v}}}`}
+              </button>
+            ) : (
+              <span key={v} className="font-mono text-amber-300">
+                {`{{${v}}}`}
+              </span>
+            )
+          )}
         </div>
       )}
 
@@ -310,26 +410,113 @@ export function ResponsePane({
       {/* Body Tab */}
       {activeTab === "body" && !response.is_error && (
         <div className="flex min-h-0 flex-1 flex-col p-3">
-          <div className="mb-2 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900 p-0.5">
-              <button
-                type="button"
-                onClick={() => setPrettyMode(true)}
-                className={`rounded px-2 py-0.5 text-[11px] font-medium ${
-                  prettyMode ? "bg-slate-800 text-slate-100" : "text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                Pretty
-              </button>
-              <button
-                type="button"
-                onClick={() => setPrettyMode(false)}
-                className={`rounded px-2 py-0.5 text-[11px] font-medium ${
-                  !prettyMode ? "bg-slate-800 text-slate-100" : "text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                Raw
-              </button>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setPrettyMode(true)}
+                  className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+                    prettyMode ? "bg-slate-800 text-slate-100" : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  Pretty
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPrettyMode(false)}
+                  className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+                    !prettyMode ? "bg-slate-800 text-slate-100" : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  Raw
+                </button>
+              </div>
+
+              {/* Search in response */}
+              <div className="flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900/90 px-2 py-0.5 focus-within:border-emerald-500/60">
+                <Search className="h-3 w-3 shrink-0 text-slate-500" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Find in body…"
+                  aria-label="Find in response body"
+                  className="w-28 bg-transparent font-mono text-[11px] text-slate-200 placeholder-slate-500 focus:outline-none sm:w-36"
+                />
+                {searchQuery && (
+                  <>
+                    <span
+                      className="font-mono text-[10px] text-slate-400"
+                      title={`${searchMatchCount} text ${searchMatchCount === 1 ? "match" : "matches"}`}
+                    >
+                      {searchMatchCount}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setFilterLinesOnly((v) => !v)}
+                      title="Show only matching lines"
+                      className={`rounded px-1 text-[10px] ${
+                        filterLinesOnly
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : "text-slate-500 hover:text-slate-200"
+                      }`}
+                    >
+                      lines
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchQuery("");
+                        setFilterLinesOnly(false);
+                      }}
+                      aria-label="Clear search"
+                      className="text-slate-500 hover:text-slate-200"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {/* JSONPath Filter (JSON responses only) */}
+              {response.is_json && (
+                <div className="flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900/90 px-2 py-0.5 focus-within:border-emerald-500/60">
+                  <Filter className="h-3 w-3 shrink-0 text-slate-500" />
+                  <input
+                    type="text"
+                    value={jsonPathQuery}
+                    onChange={(e) => setJsonPathQuery(e.target.value)}
+                    placeholder="JSONPath (e.g. $.items[*].id)"
+                    aria-label="Filter JSON by JSONPath"
+                    className="w-36 bg-transparent font-mono text-[11px] text-slate-200 placeholder-slate-500 focus:outline-none sm:w-48"
+                  />
+                  {jsonPathResult && (
+                    <span
+                      className={`font-mono text-[10px] ${
+                        jsonPathResult.error
+                          ? "text-rose-400"
+                          : jsonPathResult.matched
+                            ? "text-emerald-400"
+                            : "text-amber-400"
+                      }`}
+                      title={jsonPathResult.error || `${jsonPathResult.count} matches`}
+                    >
+                      {jsonPathResult.error ? "err" : `${jsonPathResult.count}`}
+                    </span>
+                  )}
+                  {jsonPathQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setJsonPathQuery("")}
+                      aria-label="Clear JSONPath filter"
+                      className="text-slate-500 hover:text-slate-200"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
             <span className="truncate font-mono text-[11px] text-slate-500">
@@ -345,10 +532,10 @@ export function ResponsePane({
 
           <div className="min-h-0 flex-1">
             {prettyMode ? (
-              <CodeEditor value={formattedBody} language={lang} readOnly height="100%" />
+              <CodeEditor value={effectiveBody} language={lang} readOnly height="100%" />
             ) : (
               <pre className="h-full overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-3 font-mono text-xs whitespace-pre-wrap break-all text-slate-200">
-                {response.response_body}
+                {effectiveBody}
               </pre>
             )}
           </div>

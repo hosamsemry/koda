@@ -11,9 +11,14 @@ import type { RequestTab } from "../../types/execution";
 interface VariablePreviewBarProps {
   tab: RequestTab;
   resolvedVariables: Record<string, ResolvedVariableEntry>;
+  onDefineVariable?: (name: string) => void;
 }
 
-export function VariablePreviewBar({ tab, resolvedVariables }: VariablePreviewBarProps) {
+export function VariablePreviewBar({
+  tab,
+  resolvedVariables,
+  onDefineVariable,
+}: VariablePreviewBarProps) {
   const [hoveredVar, setHoveredVar] = useState<string | null>(null);
 
   const variableNames = useMemo(() => extractTabVariableNames(tab), [tab]);
@@ -91,10 +96,20 @@ export function VariablePreviewBar({ tab, resolvedVariables }: VariablePreviewBa
             >
               <button
                 type="button"
+                onClick={() => {
+                  if (!entry && onDefineVariable) {
+                    onDefineVariable(name);
+                  }
+                }}
+                title={
+                  !entry && onDefineVariable
+                    ? `Click to define {{${name}}}`
+                    : undefined
+                }
                 className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] transition-colors ${
                   entry
                     ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
-                    : "border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"
+                    : "cursor-pointer border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"
                 }`}
                 aria-label={
                   entry

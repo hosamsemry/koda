@@ -29,7 +29,11 @@ import {
   useUpdateSavedRequest,
 } from "../../hooks/useCollections";
 import { useCreateRequestExample } from "../../hooks/useDocs";
-import { useEnvironments, useScopedVariables } from "../../hooks/useEnvironments";
+import {
+  useEnvironments,
+  useScopedVariables,
+  useSyncScopedVariables,
+} from "../../hooks/useEnvironments";
 import { HISTORY_KEY } from "../../hooks/useExecution";
 import { ANALYTICS_KEY } from "../../hooks/useMonitoring";
 import { useSyncRequestRules } from "../../hooks/useTesting";
@@ -65,6 +69,7 @@ import { CodeSnippetMenu } from "./CodeSnippetMenu";
 import { KeyValueEditor } from "./KeyValueEditor";
 import { ResponsePane } from "./ResponsePane";
 import { TestsPanel } from "./TestsPanel";
+import { VariableInput } from "./VariableInput";
 import { VariablePreviewBar } from "./VariablePreviewBar";
 
 interface RequestBuilderProps {
@@ -139,18 +144,19 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
   } | null>(null);
   const [closedTabNotice, setClosedTabNotice] = useState<string | null>(null);
   const [urlTrailingSuffix, setUrlTrailingSuffix] = useState("");
+  const [defineVarName, setDefineVarName] = useState<string | null>(null);
   const splitContainerRef = useRef<HTMLDivElement>(null);
   const urlInputRef = useRef<HTMLInputElement>(null);
   const abortControllersRef = useRef<Record<string, AbortController>>({});
   const closedNoticeTimerRef = useRef<number | null>(null);
   const timersRef = useRef<number[]>([]);
-  const abortControllersRef = useRef<Record<string, AbortController>>({});
 
   const { data: collections = [] } = useCollectionsTree(workspaceId);
   const { data: environments = [] } = useEnvironments(workspaceId);
   const createSavedRequest = useCreateSavedRequest();
   const updateSavedRequest = useUpdateSavedRequest();
   const syncRequestRules = useSyncRequestRules();
+  const syncScopedVariables = useSyncScopedVariables();
 
   const safeSplitRatio = Number.isFinite(splitRatio)
     ? Math.min(0.82, Math.max(0.18, splitRatio))
@@ -607,7 +613,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
   activeTabIdRef.current = activeTab.id;
 
   const modalOpenRef = useRef(false);
-  modalOpenRef.current = saveModalOpen || exampleModalOpen || tokenModalOpen;
+  modalOpenRef.current = saveModalOpen || exampleModalOpen || tokenModalOpen || Boolean(defineVarName);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -720,12 +726,12 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
         onSubmit={handleSend}
         className="flex flex-wrap items-center gap-2 border-b border-slate-800 bg-slate-900/40 px-3 py-2.5"
       >
-        <div className="flex min-w-0 flex-1 items-center overflow-hidden rounded-lg border border-slate-700 bg-slate-950 focus-within:border-emerald-500">
+        <div className="flex min-w-0 flex-1 items-center rounded-lg border border-slate-700 bg-slate-950 focus-within:border-emerald-500">
           <select
             value={activeTab.method}
             onChange={(e) => updateActiveTab({ method: e.target.value as HttpMethod })}
             aria-label="HTTP Method"
-            className={`border-r border-slate-800 bg-slate-900 px-3 py-2 font-mono text-xs font-bold focus:outline-none ${methodBadgeClass(
+            className={`rounded-l-lg border-r border-slate-800 bg-slate-900 px-3 py-2 font-mono text-xs font-bold focus:outline-none ${methodBadgeClass(
               activeTab.method
             )}`}
           >
@@ -736,16 +742,16 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
             ))}
           </select>
 
-          <input
+          <VariableInput
             ref={urlInputRef}
-            type="text"
             value={displayUrl}
-            onChange={(e) => handleUrlChange(e.target.value)}
+            onChange={handleUrlChange}
             onPaste={handleUrlPaste}
             onBlur={() => setUrlTrailingSuffix("")}
+            resolvedVariables={resolvedVariables}
             placeholder="https://api.example.com/v1/users  (or paste a cURL command)"
-            aria-label="Request URL"
-            className="min-w-0 flex-1 bg-transparent px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:outline-none"
+            ariaLabel="Request URL"
+            className="w-full min-w-0 bg-transparent px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:outline-none"
           />
         </div>
 
@@ -805,7 +811,11 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
         </button>
       </form>
 
-      <VariablePreviewBar tab={activeTab} resolvedVariables={resolvedVariables} />
+      <VariablePreviewBar
+        tab={activeTab}
+        resolvedVariables={resolvedVariables}
+        onDefineVariable={workspaceId ? (name) => setDefineVarName(name) : undefined}
+      />
 
       {curlBanner && curlBanner.tabId === activeTab.id && (
         <div className="flex items-center justify-between gap-2 border-b border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-200">
@@ -949,9 +959,12 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
           <div className="min-h-0 flex-1 overflow-y-auto">
             {editorTab === "params" && (
               <KeyValueEditor
+                key={`${activeTab.id}-params`}
                 rows={activeTab.queryParams}
                 keyPlaceholder="param_name"
                 valuePlaceholder="value"
+                bulkSeparator="="
+                resolvedVariables={resolvedVariables}
                 onChange={(queryParams) => updateActiveTab({ queryParams })}
               />
             )}
@@ -987,9 +1000,12 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
 
             {editorTab === "headers" && (
               <KeyValueEditor
+                key={`${activeTab.id}-headers`}
                 rows={activeTab.headers}
                 keyPlaceholder="Header-Name"
                 valuePlaceholder="value"
+                bulkSeparator=":"
+                resolvedVariables={resolvedVariables}
                 onChange={(headers) => updateActiveTab({ headers })}
               />
             )}
@@ -1080,9 +1096,12 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
                   {(activeTab.bodyType === "form_data" ||
                     activeTab.bodyType === "urlencoded") && (
                     <KeyValueEditor
+                      key={`${activeTab.id}-bodyform`}
                       rows={activeTab.bodyForm}
                       keyPlaceholder="field_name"
                       valuePlaceholder="value"
+                      bulkSeparator="="
+                      resolvedVariables={resolvedVariables}
                       onChange={(bodyForm) => updateActiveTab({ bodyForm })}
                     />
                   )}
@@ -1185,6 +1204,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
             isLoading={isActiveTabPending}
             requestError={activeTabError}
             onCancel={() => handleCancel(activeTab.id)}
+            onDefineVariable={workspaceId ? (name) => setDefineVarName(name) : undefined}
             canSaveExample={Boolean(activeTab.savedRequestId)}
             justSavedExample={justSavedExample}
             onSaveExample={() => setExampleModalOpen(true)}
@@ -1291,6 +1311,49 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
           });
           setJustSavedExample(true);
           scheduleTimeout(() => setJustSavedExample(false), 1800);
+        }}
+      />
+
+      <TextInputModal
+        open={Boolean(defineVarName)}
+        title={defineVarName ? `Define {{${defineVarName}}}` : "Define Variable"}
+        subtitle={
+          activeEnvironment
+            ? `Saves into active environment "${activeEnvironment.name}".`
+            : "No environment is active — saves into Workspace Global variables."
+        }
+        label="Value"
+        placeholder="Enter variable value..."
+        initialValue=""
+        confirmLabel="Save Variable"
+        onClose={() => setDefineVarName(null)}
+        onSubmit={async (value) => {
+          if (!workspaceId || !defineVarName) return;
+          if (activeEnvironment) {
+            const existing = activeEnvironment.variables.filter(
+              (v) => v.key.trim() !== defineVarName
+            );
+            await syncScopedVariables.mutateAsync({
+              workspace_id: workspaceId,
+              scope: "environment",
+              environment_id: activeEnvironment.id,
+              variables: [
+                ...existing,
+                { key: defineVarName, value, is_secret: false, enabled: true },
+              ],
+            });
+          } else {
+            const existing = globalVars.filter((v) => v.key.trim() !== defineVarName);
+            await syncScopedVariables.mutateAsync({
+              workspace_id: workspaceId,
+              scope: "global",
+              variables: [
+                ...existing,
+                { key: defineVarName, value, is_secret: false, enabled: true },
+              ],
+            });
+          }
+          setDefineVarName(null);
         }}
       />
     </div>
