@@ -279,9 +279,9 @@ describe("RequestBuilder send and cancel", () => {
     vi.restoreAllMocks();
   });
 
-  it("switches Send to Cancel while in flight and aborts without showing an error", async () => {
+  it("switches Send to Cancel while in flight and aborts without showing an error or re-submitting", async () => {
     let capturedSignal: AbortSignal | undefined;
-    vi.spyOn(apiClient, "post").mockImplementation(
+    const postSpy = vi.spyOn(apiClient, "post").mockImplementation(
       (_url, _body, config?: AxiosRequestConfig) =>
         new Promise((_resolve, reject) => {
           const signal = config?.signal as AbortSignal | undefined;
@@ -294,18 +294,26 @@ describe("RequestBuilder send and cancel", () => {
 
     renderRequestBuilder();
 
-    fireEvent.click(screen.getByRole("button", { name: /^Send$/i }));
+    const initialSendButton = screen.getByRole("button", { name: /^Send$/i });
+    fireEvent.click(initialSendButton);
 
     const cancelButton = await screen.findByRole("button", { name: /^Cancel$/i });
     expect(cancelButton).toBeEnabled();
+    expect(cancelButton).not.toBe(initialSendButton);
     expect(screen.queryByRole("button", { name: /^Send$/i })).not.toBeInTheDocument();
     expect(screen.getByText("Sending request...")).toBeInTheDocument();
     expect(capturedSignal?.aborted).toBe(false);
 
-    fireEvent.click(cancelButton);
+    const clickEvent = new MouseEvent("click", { bubbles: true, cancelable: true });
+    fireEvent(cancelButton, clickEvent);
 
+    expect(clickEvent.defaultPrevented).toBe(true);
     expect(capturedSignal?.aborted).toBe(true);
-    expect(await screen.findByRole("button", { name: /^Send$/i })).toBeEnabled();
+    expect(postSpy).toHaveBeenCalledTimes(1);
+
+    const restoredSendButton = await screen.findByRole("button", { name: /^Send$/i });
+    expect(restoredSendButton).toBeEnabled();
+    expect(restoredSendButton).not.toBe(cancelButton);
     expect(screen.queryByRole("button", { name: /^Cancel$/i })).not.toBeInTheDocument();
     expect(screen.queryByText(/Request Validation \/ Execution Error/i)).not.toBeInTheDocument();
   });

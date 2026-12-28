@@ -757,8 +757,12 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
 
         {isActiveTabPending ? (
           <button
+            key="cancel-request"
             type="button"
-            onClick={() => handleCancel(activeTab.id)}
+            onClick={(e) => {
+              e.preventDefault();
+              handleCancel(activeTab.id);
+            }}
             title="Cancel in-flight request"
             className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 px-4 py-2 text-xs font-semibold text-rose-200 hover:bg-rose-500/25"
           >
@@ -767,6 +771,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
           </button>
         ) : (
           <button
+            key="send-request"
             type="submit"
             disabled={!workspaceId}
             title="Send request (Ctrl+Enter)"
