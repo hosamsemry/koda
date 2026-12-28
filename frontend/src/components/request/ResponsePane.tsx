@@ -3,6 +3,8 @@ import {
   BookmarkPlus,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Download,
   Filter,
@@ -13,7 +15,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import {
   copyToClipboard,
@@ -23,6 +25,7 @@ import {
   tryFormatJson,
 } from "../../lib/format";
 import { evaluateJsonPath } from "../../lib/jsonPathFilter";
+import { findTextMatches, stepMatchIndex, type TextSearchMatch } from "../../lib/textSearch";
 import { maskTokenPreview, type DetectedToken } from "../../lib/tokenDetector";
 import type { ExecutionResponse } from "../../types/execution";
 import { CodeEditor } from "./CodeEditor";
@@ -82,15 +85,23 @@ export function ResponsePane({
   const [copied, setCopied] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [filterLinesOnly, setFilterLinesOnly] = useState(false);
+  const [activeMatchIndex, setActiveMatchIndex] = useState(0);
+  const [scrollTrigger, setScrollTrigger] = useState(0);
   const [jsonPathQuery, setJsonPathQuery] = useState("");
   const [dismissedForResponse, setDismissedForResponse] = useState<ExecutionResponse | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const activeRawMatchRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     return () => {
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    setActiveMatchIndex(0);
+  }, [response, jsonPathQuery]);
 
   const formattedBody = useMemo(() => {
     if (!response?.response_body) return "";
@@ -105,36 +116,95 @@ export function ResponsePane({
     return evaluateJsonPath(response.response_body, jsonPathQuery);
   }, [response, jsonPathQuery]);
 
-  const effectiveBody = useMemo(() => {
-    const base =
-      jsonPathResult && !jsonPathResult.error
-        ? jsonPathResult.matched
-          ? jsonPathResult.formatted
-          : "// No JSONPath matches"
-        : formattedBody;
+  const { effectiveBody, searchMatches } = useMemo(() => {
+    const hasJsonPath = Boolean(jsonPathResult && !jsonPathResult.error);
+    if (hasJsonPath && !jsonPathResult!.matched) {
+      return { effectiveBody: "// No JSONPath matches", searchMatches: [] as TextSearchMatch[] };
+    }
 
+    const base = hasJsonPath ? jsonPathResult!.formatted : formattedBody;
     const q = searchQuery.trim().toLowerCase();
-    if (!q || !filterLinesOnly) return base;
-    const matchingLines = base.split("\n").filter((line) => line.toLowerCase().includes(q));
-    return matchingLines.length > 0 ? matchingLines.join("\n") : "// No matching lines";
+
+    if (!q) {
+      return { effectiveBody: base, searchMatches: [] as TextSearchMatch[] };
+    }
+
+    if (filterLinesOnly) {
+      const matchingLines = base.split("\n").filter((line) => line.toLowerCase().includes(q));
+      if (matchingLines.length === 0) {
+        return { effectiveBody: "// No matching lines", searchMatches: [] as TextSearchMatch[] };
+      }
+      const filteredBody = matchingLines.join("\n");
+      return {
+        effectiveBody: filteredBody,
+        searchMatches: findTextMatches(filteredBody, searchQuery),
+      };
+    }
+
+    return {
+      effectiveBody: base,
+      searchMatches: findTextMatches(base, searchQuery),
+    };
   }, [formattedBody, jsonPathResult, searchQuery, filterLinesOnly]);
 
-  const searchMatchCount = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return 0;
-    const source = (
-      jsonPathResult && !jsonPathResult.error && jsonPathResult.matched
-        ? jsonPathResult.formatted
-        : formattedBody
-    ).toLowerCase();
-    let count = 0;
-    let pos = 0;
-    while ((pos = source.indexOf(q, pos)) !== -1) {
-      count += 1;
-      pos += q.length;
+  const searchMatchCount = searchMatches.length;
+  const safeActiveMatchIndex =
+    searchMatchCount > 0 ? Math.min(Math.max(activeMatchIndex, 0), searchMatchCount - 1) : -1;
+
+  function handleStepMatch(delta: 1 | -1) {
+    if (searchMatchCount === 0) return;
+    setActiveMatchIndex((prev) => stepMatchIndex(prev, searchMatchCount, delta));
+    setScrollTrigger((n) => n + 1);
+  }
+
+  function handleClearSearch() {
+    setSearchQuery("");
+    setFilterLinesOnly(false);
+    setActiveMatchIndex(0);
+  }
+
+  const rawBodyNodes = useMemo<ReactNode>(() => {
+    if (prettyMode || searchMatches.length === 0) return effectiveBody;
+
+    const maxWindowHalf = 1000;
+    const total = searchMatches.length;
+    const anchor = safeActiveMatchIndex >= 0 ? safeActiveMatchIndex : 0;
+    const startIdx = total <= maxWindowHalf * 2 ? 0 : Math.max(0, anchor - maxWindowHalf);
+    const endIdx = total <= maxWindowHalf * 2 ? total : Math.min(total, anchor + maxWindowHalf);
+
+    const nodes: ReactNode[] = [];
+    let cursor = 0;
+
+    for (let i = startIdx; i < endIdx; i += 1) {
+      const match = searchMatches[i];
+      if (match.from > cursor) {
+        nodes.push(effectiveBody.slice(cursor, match.from));
+      }
+      const isActive = i === safeActiveMatchIndex;
+      nodes.push(
+        <mark
+          key={`${i}-${match.from}`}
+          ref={isActive ? activeRawMatchRef : undefined}
+          data-search-match={isActive ? "active" : "match"}
+          className={isActive ? "koda-raw-search-match-active" : "koda-raw-search-match"}
+        >
+          {effectiveBody.slice(match.from, match.to)}
+        </mark>
+      );
+      cursor = match.to;
     }
-    return count;
-  }, [formattedBody, jsonPathResult, searchQuery]);
+
+    if (cursor < effectiveBody.length) {
+      nodes.push(effectiveBody.slice(cursor));
+    }
+
+    return nodes;
+  }, [prettyMode, effectiveBody, searchMatches, safeActiveMatchIndex]);
+
+  useEffect(() => {
+    if (prettyMode || activeTab !== "body" || safeActiveMatchIndex < 0) return;
+    activeRawMatchRef.current?.scrollIntoView?.({ block: "center", inline: "nearest" });
+  }, [prettyMode, activeTab, safeActiveMatchIndex, scrollTrigger, effectiveBody]);
 
   async function handleCopyBody() {
     if (!response) return;
@@ -409,7 +479,16 @@ export function ResponsePane({
 
       {/* Body Tab */}
       {activeTab === "body" && !response.is_error && (
-        <div className="flex min-h-0 flex-1 flex-col p-3">
+        <div
+          className="flex min-h-0 flex-1 flex-col p-3"
+          onKeyDownCapture={(e) => {
+            if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") {
+              e.preventDefault();
+              searchInputRef.current?.focus();
+              searchInputRef.current?.select();
+            }
+          }}
+        >
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900 p-0.5">
@@ -437,9 +516,23 @@ export function ResponsePane({
               <div className="flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900/90 px-2 py-0.5 focus-within:border-emerald-500/60">
                 <Search className="h-3 w-3 shrink-0 text-slate-500" />
                 <input
+                  ref={searchInputRef}
                   type="text"
                   value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setActiveMatchIndex(0);
+                    setScrollTrigger((n) => n + 1);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleStepMatch(e.shiftKey ? -1 : 1);
+                    } else if (e.key === "Escape" && searchQuery) {
+                      e.preventDefault();
+                      handleClearSearch();
+                    }
+                  }}
                   placeholder="Find in body…"
                   aria-label="Find in response body"
                   className="w-28 bg-transparent font-mono text-[11px] text-slate-200 placeholder-slate-500 focus:outline-none sm:w-36"
@@ -447,11 +540,38 @@ export function ResponsePane({
                 {searchQuery && (
                   <>
                     <span
-                      className="font-mono text-[10px] text-slate-400"
+                      className={`select-none font-mono text-[10px] ${
+                        searchMatchCount > 0 ? "text-slate-300" : "text-rose-400"
+                      }`}
                       title={`${searchMatchCount} text ${searchMatchCount === 1 ? "match" : "matches"}`}
+                      aria-live="polite"
                     >
-                      {searchMatchCount}
+                      {searchMatchCount > 0
+                        ? `${safeActiveMatchIndex + 1}/${searchMatchCount}`
+                        : "0/0"}
                     </span>
+                    <div className="flex items-center border-l border-slate-800 pl-1">
+                      <button
+                        type="button"
+                        onClick={() => handleStepMatch(-1)}
+                        disabled={searchMatchCount === 0}
+                        title="Previous match (Shift+Enter)"
+                        aria-label="Previous match"
+                        className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-slate-400"
+                      >
+                        <ChevronUp className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleStepMatch(1)}
+                        disabled={searchMatchCount === 0}
+                        title="Next match (Enter)"
+                        aria-label="Next match"
+                        className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-slate-400"
+                      >
+                        <ChevronDown className="h-3 w-3" />
+                      </button>
+                    </div>
                     <button
                       type="button"
                       onClick={() => setFilterLinesOnly((v) => !v)}
@@ -466,10 +586,7 @@ export function ResponsePane({
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        setSearchQuery("");
-                        setFilterLinesOnly(false);
-                      }}
+                      onClick={handleClearSearch}
                       aria-label="Clear search"
                       className="text-slate-500 hover:text-slate-200"
                     >
@@ -532,10 +649,19 @@ export function ResponsePane({
 
           <div className="min-h-0 flex-1">
             {prettyMode ? (
-              <CodeEditor value={effectiveBody} language={lang} readOnly height="100%" />
+              <CodeEditor
+                value={effectiveBody}
+                language={lang}
+                readOnly
+                height="100%"
+                searchMatches={searchMatches}
+                activeMatchIndex={safeActiveMatchIndex}
+                scrollToActiveMatchKey={scrollTrigger}
+                disableBuiltInSearch
+              />
             ) : (
               <pre className="h-full overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-3 font-mono text-xs whitespace-pre-wrap break-all text-slate-200">
-                {effectiveBody}
+                {rawBodyNodes}
               </pre>
             )}
           </div>

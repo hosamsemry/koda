@@ -29,6 +29,11 @@
   --koda-editor-bg: #111317;
   --koda-editor-gutter: #111317;
   --koda-editor-active-line: rgba(255, 255, 255, 0.035);
+  --koda-search-match-bg: rgba(245, 158, 11, 0.24);
+  --koda-search-match-border: rgba(245, 158, 11, 0.45);
+  --koda-search-active-bg: #f59e0b;
+  --koda-search-active-text: #0a0b0d;
+  --koda-search-active-ring: #fde68a;
 }
 
 html.light {
@@ -40,6 +45,11 @@ html.light {
   --koda-editor-bg: #f4f3ef;
   --koda-editor-gutter: #eae8e2;
   --koda-editor-active-line: rgba(31, 31, 28, 0.045);
+  --koda-search-match-bg: rgba(245, 158, 11, 0.26);
+  --koda-search-match-border: rgba(180, 83, 9, 0.4);
+  --koda-search-active-bg: #f59e0b;
+  --koda-search-active-text: #141412;
+  --koda-search-active-ring: #b45309;
 
   /*
    * Calm Warm-Neutral Daylight (low blue-light, proper light hierarchy):
@@ -152,4 +162,27 @@ html.light .cm-editor .cm-gutters {
 
 .cm-scroller {
   overflow: auto !important;
+}
+
+/* In-body search highlights (Pretty CodeMirror & Raw view) */
+.cm-koda-search-match,
+.koda-raw-search-match {
+  background-color: var(--koda-search-match-bg);
+  box-shadow: inset 0 0 0 1px var(--koda-search-match-border);
+  border-radius: 2px;
+  color: inherit;
+}
+
+.cm-koda-search-match-active,
+.koda-raw-search-match-active {
+  background-color: var(--koda-search-active-bg);
+  color: var(--koda-search-active-text) !important;
+  box-shadow: 0 0 0 1px var(--koda-search-active-ring);
+  border-radius: 2px;
+  font-weight: 600;
+}
+
+.cm-koda-search-match-active *,
+.koda-raw-search-match-active * {
+  color: var(--koda-search-active-text) !important;
 }
