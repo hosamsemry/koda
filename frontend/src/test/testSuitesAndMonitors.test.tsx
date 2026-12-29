@@ -3,11 +3,15 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { MonitorsOverview } from "../components/monitoring/MonitorsOverview";
 import { MonitorsPanel } from "../components/monitoring/MonitorsPanel";
 import { MonitorWorkspace } from "../components/monitoring/MonitorWorkspace";
+import { TestSuitesOverview } from "../components/testing/TestSuitesOverview";
 import { TestSuitesPanel } from "../components/testing/TestSuitesPanel";
 import { TestSuiteWorkspace } from "../components/testing/TestSuiteWorkspace";
 import { apiClient } from "../lib/api";
+import { describeCron } from "../lib/cronDescribe";
+import type { CollectionTreeNode } from "../types/collections";
 import type { Monitor, MonitorAlert, MonitorCheck, MonitorMetricsData } from "../types/monitoring";
 import type { TestRunDetail, TestSuite } from "../types/testing";
 
@@ -381,5 +385,281 @@ describe("Phase 1 Test Suites & Monitors UX and Reliability Fixes", () => {
         { timeout: 130_000 }
       );
     });
+  });
+
+  it("describeCron formats valid cron schedules and flags invalid syntax", () => {
+    expect(describeCron("*/15 * * * *")).toEqual({
+      valid: true,
+      summary: "Every 15 minutes (UTC)",
+    });
+    expect(describeCron("0 9 * * 1-5")).toEqual({
+      valid: true,
+      summary: "Weekdays (Mon–Fri) at 09:00 UTC",
+    });
+    expect(describeCron("99 * * * *").valid).toBe(false);
+    expect(describeCron("bad").valid).toBe(false);
+  });
+
+  it("TestSuitesOverview displays suite KPIs and runs all runnable suites", async () => {
+    vi.spyOn(apiClient, "get").mockResolvedValue({ data: [BASE_SUITE] });
+    const postSpy = vi.spyOn(apiClient, "post").mockResolvedValue({ data: BASE_RUN_DETAIL });
+
+    renderWithQueryClient(
+      <TestSuitesOverview
+        workspaceId="ws-1"
+        onSelectSuite={() => {}}
+        onQuickRunComplete={() => {}}
+        onBackToBuilder={() => {}}
+      />
+    );
+
+    expect(await screen.findByText("Auth Regression")).toBeInTheDocument();
+    expect(screen.getByText("Every 10 minutes (UTC)")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Run All \(1\)/i }));
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith(
+        "/testing/suites/suite-1/run/",
+        {},
+        { timeout: 180_000 }
+      );
+    });
+  });
+
+  it("TestSuiteWorkspace bulk-imports a collection, shows chaining badges, and inspects step response history", async () => {
+    const collections: CollectionTreeNode[] = [
+      {
+        id: "col-1",
+        workspace: "ws-1",
+        name: "Core API",
+        description: "",
+        default_auth_type: "none",
+        default_auth_config: {},
+        position: 0,
+        created_at: "2026-12-29T09:00:00Z",
+        updated_at: "2026-12-29T09:00:00Z",
+        folders: [],
+        requests: [
+          {
+            id: "req-1",
+            collection: "col-1",
+            folder: null,
+            name: "Login",
+            description: "",
+            method: "POST",
+            url: "https://api.example.test/login",
+            position: 0,
+            updated_at: "2026-12-29T09:00:00Z",
+          },
+          {
+            id: "req-2",
+            collection: "col-1",
+            folder: null,
+            name: "Profile",
+            description: "",
+            method: "GET",
+            url: "https://api.example.test/users/{{user_id}}",
+            position: 1,
+            updated_at: "2026-12-29T09:00:00Z",
+          },
+        ],
+      },
+    ];
+    const chainedSuite: TestSuite = {
+      ...BASE_SUITE,
+      steps: [
+        {
+          ...BASE_SUITE.steps[0],
+          extractors: [
+            {
+              id: "ext-1",
+              source: "json_path",
+              expression: "$.id",
+              target_variable: "user_id",
+              is_secret: false,
+              enabled: true,
+            },
+          ],
+        },
+        {
+          id: "step-2",
+          request: "req-2",
+          request_name: "Profile",
+          request_method: "GET",
+          request_url: "https://api.example.test/users/{{user_id}}",
+          position: 1,
+          enabled: true,
+          continue_on_failure: false,
+          referenced_vars: ["user_id"],
+        },
+      ],
+    };
+    const runWithHistory: TestRunDetail = {
+      ...BASE_RUN_DETAIL,
+      step_results: [{ ...BASE_RUN_DETAIL.step_results[0], history: "hist-1" }],
+    };
+
+    vi.spyOn(apiClient, "get").mockImplementation(async (url) => {
+      if (url === "/collections/tree/") return { data: collections };
+      if (url === "/testing/runs/") return { data: { count: 1, results: [BASE_SUITE.latest_run] } };
+      if (url === "/testing/runs/run-1/") return { data: runWithHistory };
+      if (url === "/execution/history/hist-1/") {
+        return {
+          data: {
+            id: "hist-1",
+            response_body: '{"error":"bad_gateway"}',
+            response_headers: { "content-type": "application/json" },
+          },
+        };
+      }
+      return { data: [] };
+    });
+
+    renderWithQueryClient(
+      <TestSuiteWorkspace
+        workspaceId="ws-1"
+        suite={chainedSuite}
+        environments={[]}
+        onBackToBuilder={() => {}}
+      />
+    );
+
+    // Chained variable pill appears on downstream step
+    expect(screen.getByText(/← \{\{user_id\}\}/)).toBeInTheDocument();
+
+    // Inspect Response lazily loads linked RequestHistory body
+    const inspectBtn = await screen.findByRole("button", { name: /Inspect Response/i });
+    fireEvent.click(inspectBtn);
+    expect(await screen.findByText(/"bad_gateway"/)).toBeInTheDocument();
+
+    // Bulk import appends all requests from Core API collection
+    fireEvent.change(screen.getByLabelText("Import all requests from collection or folder"), {
+      target: { value: "col:col-1" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Import All/i }));
+    expect(screen.getByText("Sequential Steps (4/4 enabled)")).toBeInTheDocument();
+  });
+
+  it("MonitorsOverview renders heartbeat cards and global Workspace Alert Inbox", async () => {
+    const monWithHistory: Monitor = {
+      ...BASE_MONITOR,
+      recent_checks: [
+        {
+          checked_at: "2026-12-29T09:58:00Z",
+          status_code: 200,
+          response_time_ms: 85,
+          is_up: true,
+          is_degraded: false,
+          error_message: "",
+        },
+        {
+          checked_at: "2026-12-29T09:59:00Z",
+          status_code: 503,
+          response_time_ms: 140,
+          is_up: false,
+          is_degraded: false,
+          error_message: "HTTP 503",
+        },
+      ],
+    };
+    const workspaceAlerts: MonitorAlert[] = [
+      {
+        id: "al-global-1",
+        monitor: "mon-1",
+        monitor_name: "API Health",
+        alert_type: "down",
+        message: "Monitor 'API Health' is DOWN",
+        is_acknowledged: false,
+        triggered_at: "2026-12-29T09:59:00Z",
+        resolved_at: null,
+      },
+    ];
+    vi.spyOn(apiClient, "get").mockImplementation(async (url) => {
+      if (url === "/monitoring/monitors/") return { data: [monWithHistory] };
+      if (url === "/monitoring/alerts/") return { data: workspaceAlerts };
+      return { data: [] };
+    });
+    const onSelect = vi.fn();
+
+    renderWithQueryClient(
+      <MonitorsOverview
+        workspaceId="ws-1"
+        environments={[]}
+        onSelectMonitor={onSelect}
+        onBackToBuilder={() => {}}
+      />
+    );
+
+    expect(await screen.findByText("Workspace Alert Inbox (1)")).toBeInTheDocument();
+    expect(screen.getByLabelText("Heartbeat status across 2 recent checks")).toBeInTheDocument();
+
+    // Clicking monitor name inside the global inbox jumps straight to that monitor
+    fireEvent.click(screen.getByRole("button", { name: "API Health" }));
+    expect(onSelect).toHaveBeenCalledWith("mon-1");
+  });
+
+  it("MonitorWorkspace expands failed check row to show per-assertion breakdown", async () => {
+    const failedCheck: MonitorCheck = {
+      id: "chk-fail",
+      monitor: "mon-1",
+      status_code: 200,
+      response_time_ms: 113,
+      is_up: false,
+      is_degraded: false,
+      assertions_passed: false,
+      assertion_results: [
+        {
+          target: "json_path",
+          property: "$.healthy",
+          operator: "eq",
+          expected: "true",
+          actual: "false",
+          passed: false,
+          message: "Expected 'true', got 'false'.",
+        },
+      ],
+      error_message: "Expected 'true', got 'false'.",
+      checked_at: "2026-12-29T10:00:00Z",
+    };
+
+    vi.spyOn(apiClient, "get").mockImplementation(async (url) => {
+      if (url === "/collections/tree/") return { data: [] };
+      if (url === "/monitoring/monitors/mon-1/metrics/") {
+        return {
+          data: {
+            hours: 24,
+            stats: {
+              total_checks: 1,
+              up_checks: 0,
+              degraded_checks: 0,
+              down_checks: 1,
+              uptime_pct: 0,
+              avg_response_time_ms: 110,
+              p95_response_time_ms: 110,
+              max_response_time_ms: 110,
+            },
+            points: [],
+          },
+        };
+      }
+      if (url === "/monitoring/monitors/mon-1/checks/") {
+        return { data: [failedCheck], headers: { "x-total-count": "1" } };
+      }
+      if (url === "/monitoring/alerts/") return { data: [] };
+      return { data: [] };
+    });
+
+    renderWithQueryClient(
+      <MonitorWorkspace
+        workspaceId="ws-1"
+        monitor={BASE_MONITOR}
+        environments={[]}
+        onBackToBuilder={() => {}}
+      />
+    );
+
+    const checkCell = await screen.findByText("113 ms");
+    fireEvent.click(checkCell.closest("tr")!);
+    expect(await screen.findByText(/json_path\(\$\.healthy\) eq true/)).toBeInTheDocument();
   });
 });
