@@ -25,9 +25,11 @@ import { DocsPanel } from "../docs/DocsPanel";
 import { DocsViewer } from "../docs/DocsViewer";
 import { EnvironmentsPanel } from "../environments/EnvironmentsPanel";
 import { HistoryPanel } from "../history/HistoryPanel";
+import { MonitorsOverview } from "../monitoring/MonitorsOverview";
 import { MonitorsPanel } from "../monitoring/MonitorsPanel";
 import { MonitorWorkspace } from "../monitoring/MonitorWorkspace";
 import { RequestBuilder } from "../request/RequestBuilder";
+import { TestSuitesOverview } from "../testing/TestSuitesOverview";
 import { TestSuitesPanel } from "../testing/TestSuitesPanel";
 import { TestSuiteWorkspace } from "../testing/TestSuiteWorkspace";
 import { WorkspaceModal } from "../workspaces/WorkspaceModal";
@@ -394,43 +396,72 @@ export function AppShell() {
             <AnalyticsDashboard workspaceId={activeWorkspace?.id ?? null} />
           ) : activeNavSection === "docs" ? (
             <DocsViewer collectionId={effectiveDocCollectionId} />
-          ) : activeNavSection === "monitors" && selectedMonitor && activeWorkspace ? (
-            <MonitorWorkspace
-              key={selectedMonitor.id}
-              workspaceId={activeWorkspace.id}
-              monitor={selectedMonitor}
-              environments={environments}
-              onBackToBuilder={() => {
-                setSelectedMonitorId(null);
-                setMonitorDirty(false);
-                setActiveNavSection("collections");
-              }}
-              onOpenRequest={(requestId) =>
-                guardDirtyNavigation("open the request in Builder", () =>
-                  openSavedRequestInBuilder(requestId)
-                )
-              }
-              onDirtyChange={setMonitorDirty}
-            />
-          ) : activeNavSection === "tests" && selectedSuite && activeWorkspace ? (
-            <TestSuiteWorkspace
-              key={selectedSuite.id}
-              workspaceId={activeWorkspace.id}
-              suite={selectedSuite}
-              environments={environments}
-              initialRun={quickSuiteRun}
-              onBackToBuilder={() => {
-                setSelectedSuiteId(null);
-                setSuiteDirty(false);
-                setActiveNavSection("collections");
-              }}
-              onOpenRequest={(requestId) =>
-                guardDirtyNavigation("open the request in Builder", () =>
-                  openSavedRequestInBuilder(requestId)
-                )
-              }
-              onDirtyChange={setSuiteDirty}
-            />
+          ) : activeNavSection === "monitors" && activeWorkspace ? (
+            selectedMonitor ? (
+              <MonitorWorkspace
+                key={selectedMonitor.id}
+                workspaceId={activeWorkspace.id}
+                monitor={selectedMonitor}
+                environments={environments}
+                onBackToBuilder={() => {
+                  setSelectedMonitorId(null);
+                  setMonitorDirty(false);
+                  setActiveNavSection("collections");
+                }}
+                onOpenRequest={(requestId) =>
+                  guardDirtyNavigation("open the request in Builder", () =>
+                    openSavedRequestInBuilder(requestId)
+                  )
+                }
+                onDirtyChange={setMonitorDirty}
+              />
+            ) : (
+              <MonitorsOverview
+                workspaceId={activeWorkspace.id}
+                environments={environments}
+                onSelectMonitor={(id) => setSelectedMonitorId(id)}
+                onBackToBuilder={() => setActiveNavSection("collections")}
+              />
+            )
+          ) : activeNavSection === "tests" && activeWorkspace ? (
+            selectedSuite ? (
+              <TestSuiteWorkspace
+                key={selectedSuite.id}
+                workspaceId={activeWorkspace.id}
+                suite={selectedSuite}
+                environments={environments}
+                initialRun={quickSuiteRun}
+                onBackToBuilder={() => {
+                  setSelectedSuiteId(null);
+                  setSuiteDirty(false);
+                  setActiveNavSection("collections");
+                }}
+                onSelectSuite={(id) => {
+                  setQuickSuiteRun(null);
+                  setSuiteDirty(false);
+                  setSelectedSuiteId(id);
+                }}
+                onOpenRequest={(requestId) =>
+                  guardDirtyNavigation("open the request in Builder", () =>
+                    openSavedRequestInBuilder(requestId)
+                  )
+                }
+                onDirtyChange={setSuiteDirty}
+              />
+            ) : (
+              <TestSuitesOverview
+                workspaceId={activeWorkspace.id}
+                onSelectSuite={(id) => {
+                  setQuickSuiteRun(null);
+                  setSelectedSuiteId(id);
+                }}
+                onQuickRunComplete={(suiteId, run) => {
+                  setSelectedSuiteId(suiteId);
+                  setQuickSuiteRun(run);
+                }}
+                onBackToBuilder={() => setActiveNavSection("collections")}
+              />
+            )
           ) : (
             <RequestBuilder
               workspaceId={activeWorkspace?.id ?? null}
