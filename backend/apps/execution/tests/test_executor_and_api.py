@@ -369,6 +369,38 @@ class TestExecutionAndHistoryAPI:
         assert body["error"]["code"] == "invalid_header"
         assert "héllo-secret" not in body["error"]["message"]
 
+    def test_duplicate_set_cookie_headers_preserved_individually(self):
+        cookie1 = "sid=abc; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Path=/"
+        cookie2 = "csrf=xyz; Path=/"
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                headers=[
+                    ("Content-Type", "application/json"),
+                    ("Set-Cookie", cookie1),
+                    ("Set-Cookie", cookie2),
+                ],
+                text='{"ok": true}',
+            )
+
+        result = RequestExecutionService.execute(
+            ExecutionRequest(
+                workspace=self.workspace,
+                method=HttpMethod.GET,
+                url="https://api.example.test/cookies",
+                save_history=False,
+            ),
+            transport=httpx.MockTransport(handler),
+        )
+        set_cookie_rows = [
+            h["value"]
+            for h in result.response_headers_list
+            if h["key"].lower() == "set-cookie"
+        ]
+        assert set_cookie_rows == [cookie1, cookie2]
+        assert result.response_headers["set-cookie"] == f"{cookie1}\n{cookie2}"
+
     def test_zstd_decompression_and_unsupported_content_encoding_error(self):
         from compression import zstd
 

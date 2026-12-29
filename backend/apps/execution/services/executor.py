@@ -182,6 +182,7 @@ class ExecutionResponse:
     resolved_variables_count: int = 0
     unresolved_variables: list[str] = field(default_factory=list)
     assertion_results: list[dict[str, Any]] = field(default_factory=list)
+    response_headers_list: list[dict[str, str]] = field(default_factory=list)
 
 
 class RequestExecutionService:
@@ -464,6 +465,7 @@ class RequestExecutionService:
         status_code: int | None = None
         status_text = ""
         response_headers: dict[str, str] = {}
+        response_headers_list: list[dict[str, str]] = []
         response_body = ""
         truncated = False
         content_type = ""
@@ -493,13 +495,27 @@ class RequestExecutionService:
                     status_text = (resp.reason_phrase or "").replace("\x00", "\ufffd")[:120]
                     final_url = str(resp.url)
                     redirect_count = len(resp.history)
-                    response_headers = dict(resp.headers)
+                    raw_header_pairs = list(resp.headers.multi_items())
+                    response_headers_list = [
+                        {"key": k, "value": v} for k, v in raw_header_pairs
+                    ]
+                    response_headers = {}
+                    seen_header_keys: dict[str, str] = {}
+                    for k, v in raw_header_pairs:
+                        lower_k = k.lower()
+                        if lower_k in seen_header_keys:
+                            existing_key = seen_header_keys[lower_k]
+                            sep = "\n" if lower_k == "set-cookie" else ", "
+                            response_headers[existing_key] = f"{response_headers[existing_key]}{sep}{v}"
+                        else:
+                            seen_header_keys[lower_k] = k
+                            response_headers[k] = v
                     content_type = (
                         (resp.headers.get("content-type", "") or "").replace("\x00", "\ufffd")[:255]
                     )
                     headers_size = sum(
                         len(k.encode("utf-8")) + len(v.encode("utf-8")) + 4
-                        for k, v in resp.headers.items()
+                        for k, v in raw_header_pairs
                     )
 
                     raw_bytes, truncated = read_bounded_response_body(
@@ -592,6 +608,7 @@ class RequestExecutionService:
             status_code=status_code,
             status_text=status_text,
             response_headers=response_headers,
+            response_headers_list=response_headers_list,
             response_body=response_body,
             response_body_truncated=truncated,
             response_content_type=content_type,

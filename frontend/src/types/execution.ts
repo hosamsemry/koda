@@ -57,6 +57,7 @@ export interface ExecutionResponse {
   status_code: number | null;
   status_text: string;
   response_headers: Record<string, string>;
+  response_headers_list?: { key: string; value: string }[];
   response_body: string;
   response_body_truncated: boolean;
   response_content_type: string;

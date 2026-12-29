@@ -314,7 +314,10 @@ export function ResponsePane({
     );
   }
 
-  const headerEntries = Object.entries(response.response_headers || {});
+  const headerEntries: [string, string][] =
+    response.response_headers_list && response.response_headers_list.length > 0
+      ? response.response_headers_list.map((h) => [h.key, h.value])
+      : Object.entries(response.response_headers || {});
   const assertionResults = response.assertion_results ?? [];
   const passedTests = assertionResults.filter((r) => r.passed).length;
   const failedTests = assertionResults.length - passedTests;
@@ -775,8 +778,8 @@ export function ResponsePane({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
-                {headerEntries.map(([key, value]) => (
-                  <tr key={key} className="hover:bg-slate-900/40">
+                {headerEntries.map(([key, value], idx) => (
+                  <tr key={`${key}-${idx}`} className="hover:bg-slate-900/40">
                     <td className="px-3 py-1.5 font-semibold text-emerald-300/90">{key}</td>
                     <td className="break-all px-3 py-1.5 text-slate-300">{value}</td>
                   </tr>

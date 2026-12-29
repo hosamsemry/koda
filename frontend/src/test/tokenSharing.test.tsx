@@ -883,5 +883,24 @@ describe("Collection-wide token auto-sync, exclusions & session inheritance", ()
     fireEvent.click(screen.getByRole("button", { name: /Re-link/i }));
     expect(onRelink).toHaveBeenCalledTimes(1);
   });
+
+
+  it("ResponsePane renders duplicate Set-Cookie headers as separate rows when response_headers_list is present", () => {
+    const resp = makeResponse({
+      response_headers: {
+        "set-cookie": "sid=abc; Expires=Wed, 21 Oct 2026 07:28:00 GMT\ncsrf=xyz",
+      },
+      response_headers_list: [
+        { key: "Set-Cookie", value: "sid=abc; Expires=Wed, 21 Oct 2026 07:28:00 GMT" },
+        { key: "Set-Cookie", value: "csrf=xyz" },
+      ],
+    });
+    render(<ResponsePane response={resp} isLoading={false} requestError={null} />);
+    fireEvent.click(screen.getByRole("button", { name: /headers/i }));
+    expect(
+      screen.getByText("sid=abc; Expires=Wed, 21 Oct 2026 07:28:00 GMT")
+    ).toBeInTheDocument();
+    expect(screen.getByText("csrf=xyz")).toBeInTheDocument();
+  });
 });
 
