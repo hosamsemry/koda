@@ -62,6 +62,7 @@ export function CreateMonitorModal({
   const [intervalSeconds, setIntervalSeconds] = useState(60);
   const [failureThreshold, setFailureThreshold] = useState("2");
   const [latencyThreshold, setLatencyThreshold] = useState("");
+  const [webhookUrl, setWebhookUrl] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -73,6 +74,7 @@ export function CreateMonitorModal({
     setIntervalSeconds(60);
     setFailureThreshold("2");
     setLatencyThreshold("");
+    setWebhookUrl("");
     // Reset only when modal opens; do not wipe form on background collection refetches
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -130,6 +132,7 @@ export function CreateMonitorModal({
         is_active: true,
         failure_threshold: parsedFail,
         latency_threshold_ms: parsedLatency,
+        webhook_url: webhookUrl.trim(),
       });
       onCreated(created);
       onClose();
@@ -271,6 +274,19 @@ export function CreateMonitorModal({
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-600 focus:border-emerald-500 focus:outline-none"
               />
             </div>
+          </div>
+
+          <div>
+            <label className="mb-1.5 block font-medium text-slate-300">
+              Alert Webhook URL <span className="font-normal text-slate-500">(optional)</span>
+            </label>
+            <input
+              type="url"
+              value={webhookUrl}
+              onChange={(e) => setWebhookUrl(e.target.value)}
+              placeholder="https://hooks.slack.com/services/..."
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-600 focus:border-emerald-500 focus:outline-none"
+            />
           </div>
 
           <div className="flex justify-end gap-2 border-t border-slate-800 pt-4">

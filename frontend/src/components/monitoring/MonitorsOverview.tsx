@@ -4,10 +4,12 @@ import {
   Bell,
   Check,
   CheckCheck,
+  Copy,
   Loader2,
   Pause,
   Play,
   Plus,
+  Radio,
   RefreshCw,
   Search,
 } from "lucide-react";
@@ -16,6 +18,7 @@ import { useMemo, useState } from "react";
 import {
   useAcknowledgeAlert,
   useAcknowledgeAllAlerts,
+  useDuplicateMonitor,
   useMonitorAlerts,
   useMonitors,
   useRunMonitorCheck,
@@ -36,6 +39,7 @@ interface MonitorsOverviewProps {
 }
 
 type StatusFilter = "all" | "up" | "degraded" | "down" | "paused";
+type LiveRefreshOption = 10_000 | 30_000 | false;
 
 function statusPillClass(status: MonitorStatus): string {
   switch (status) {
@@ -73,10 +77,17 @@ export function MonitorsOverview({
   onSelectMonitor,
   onBackToBuilder,
 }: MonitorsOverviewProps) {
-  const { data: monitors = [], isLoading } = useMonitors(workspaceId);
-  const { data: alerts = [] } = useMonitorAlerts({ workspaceId });
+  const [liveRefreshMs, setLiveRefreshMs] = useState<LiveRefreshOption>(30_000);
+  const { data: monitors = [], isLoading } = useMonitors(workspaceId, {
+    refetchInterval: liveRefreshMs,
+  });
+  const { data: alerts = [] } = useMonitorAlerts({
+    workspaceId,
+    refetchInterval: liveRefreshMs,
+  });
   const runCheck = useRunMonitorCheck();
   const updateMonitor = useUpdateMonitor();
+  const duplicateMonitor = useDuplicateMonitor();
   const ackAlert = useAcknowledgeAlert();
   const ackAll = useAcknowledgeAllAlerts();
 
@@ -184,7 +195,29 @@ export function MonitorsOverview({
           <h1 className="text-sm font-semibold text-slate-100">Monitors Status Dashboard</h1>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() =>
+              setLiveRefreshMs((prev) =>
+                prev === 10_000 ? 30_000 : prev === 30_000 ? false : 10_000
+              )
+            }
+            title="Cycle live auto-refresh cadence (10s / 30s / Off)"
+            aria-label="Toggle live auto-refresh"
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              liveRefreshMs
+                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
+                : "border-slate-700 bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+            }`}
+          >
+            <Radio className={`h-3.5 w-3.5 ${liveRefreshMs ? "animate-pulse" : ""}`} />
+            {liveRefreshMs === 10_000
+              ? "Live 10s"
+              : liveRefreshMs === 30_000
+                ? "Live 30s"
+                : "Live Off"}
+          </button>
           <button
             type="button"
             onClick={handleCheckAllActive}
@@ -520,6 +553,23 @@ export function MonitorsOverview({
                     </div>
 
                     <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={duplicateMonitor.isPending}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setError(null);
+                          duplicateMonitor.mutate(mon.id, {
+                            onSuccess: (cloned) => onSelectMonitor(cloned.id),
+                            onError: (err) => setError(extractApiError(err)),
+                          });
+                        }}
+                        title="Duplicate monitor"
+                        aria-label={`Duplicate ${mon.name}`}
+                        className="rounded border border-slate-800 bg-slate-950 p-1 text-slate-400 hover:text-slate-200 disabled:opacity-40"
+                      >
+                        <Copy className="h-3 w-3" />
+                      </button>
                       <button
                         type="button"
                         onClick={(e) => {

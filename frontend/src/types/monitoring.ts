@@ -37,6 +37,7 @@ export interface Monitor {
   is_active: boolean;
   failure_threshold: number;
   latency_threshold_ms: number | null;
+  webhook_url?: string;
   consecutive_failures: number;
   current_status: MonitorStatus;
   last_checked_at: string | null;
@@ -47,6 +48,13 @@ export interface Monitor {
   recent_checks?: MonitorHeartbeatTick[];
   created_at: string;
   updated_at: string;
+}
+
+export interface WebhookTestResult {
+  delivered: boolean;
+  status_code: number | null;
+  response_time_ms: number;
+  error_message: string;
 }
 
 export interface MonitorCheck {

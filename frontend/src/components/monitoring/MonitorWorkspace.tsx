@@ -7,12 +7,17 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Copy,
+  Download,
   ExternalLink,
   Loader2,
   Pause,
   Play,
+  Radio,
   RefreshCw,
   Save,
+  Send,
+  Webhook,
 } from "lucide-react";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -28,18 +33,25 @@ import {
 
 import { useCollectionsTree } from "../../hooks/useCollections";
 import {
+  downloadMonitorChecks,
   useAcknowledgeAlert,
   useAcknowledgeAllAlerts,
+  useDuplicateMonitor,
   useMonitorAlerts,
   useMonitorChecks,
   useMonitorMetrics,
   useRunMonitorCheck,
+  useTestMonitorWebhook,
   useUpdateMonitor,
 } from "../../hooks/useMonitoring";
 import { extractApiError } from "../../lib/api";
 import { formatDuration, statusBadgeClass } from "../../lib/format";
 import type { CollectionTreeNode, Environment, FolderTreeNode } from "../../types/collections";
-import type { Monitor, MonitorCheckStatusFilter } from "../../types/monitoring";
+import type {
+  Monitor,
+  MonitorCheckStatusFilter,
+  WebhookTestResult,
+} from "../../types/monitoring";
 import { ConfirmModal } from "../common/Dialogs";
 import { HeartbeatBar } from "./HeartbeatBar";
 
@@ -48,9 +60,12 @@ interface MonitorWorkspaceProps {
   monitor: Monitor;
   environments: Environment[];
   onBackToBuilder: () => void;
+  onSelectMonitor?: (monitorId: string | null) => void;
   onOpenRequest?: (requestId: string) => void;
   onDirtyChange?: (dirty: boolean) => void;
 }
+
+type LiveRefreshOption = 10_000 | 30_000 | false;
 
 const INTERVAL_OPTIONS = [
   { value: 30, label: "30s" },
@@ -166,21 +181,28 @@ export function MonitorWorkspace({
   monitor,
   environments,
   onBackToBuilder,
+  onSelectMonitor,
   onOpenRequest,
   onDirtyChange,
 }: MonitorWorkspaceProps) {
   const [hours, setHours] = useState(24);
+  const [liveRefreshMs, setLiveRefreshMs] = useState<LiveRefreshOption>(30_000);
   const [checkStatusFilter, setCheckStatusFilter] = useState<MonitorCheckStatusFilter>("all");
   const [checksPage, setChecksPage] = useState(0);
   const [alertsUnreadOnly, setAlertsUnreadOnly] = useState(false);
   const [expandedChecks, setExpandedChecks] = useState<Record<string, boolean>>({});
+  const [exportingFormat, setExportingFormat] = useState<"csv" | "json" | null>(null);
+  const [webhookTestResult, setWebhookTestResult] = useState<WebhookTestResult | null>(null);
 
   const { data: collections = [] } = useCollectionsTree(workspaceId);
-  const { data: metrics } = useMonitorMetrics(monitor.id, hours);
+  const { data: metrics } = useMonitorMetrics(monitor.id, hours, 120, {
+    refetchInterval: liveRefreshMs,
+  });
   const { data: checksResult } = useMonitorChecks(monitor.id, hours, {
     limit: CHECKS_PAGE_SIZE,
     offset: checksPage * CHECKS_PAGE_SIZE,
     status: checkStatusFilter,
+    refetchInterval: liveRefreshMs,
   });
   const checks = checksResult?.items ?? [];
   const totalChecksInTable = checksResult?.total ?? checks.length;
@@ -188,9 +210,12 @@ export function MonitorWorkspace({
   const { data: alerts = [] } = useMonitorAlerts({
     workspaceId,
     monitorId: monitor.id,
+    refetchInterval: liveRefreshMs,
   });
 
   const updateMonitor = useUpdateMonitor();
+  const duplicateMonitor = useDuplicateMonitor();
+  const testWebhook = useTestMonitorWebhook();
   const runCheck = useRunMonitorCheck();
   const ackAlert = useAcknowledgeAlert();
   const ackAll = useAcknowledgeAllAlerts();
@@ -205,6 +230,7 @@ export function MonitorWorkspace({
   const [latencyThreshold, setLatencyThreshold] = useState(
     monitor.latency_threshold_ms ? String(monitor.latency_threshold_ms) : ""
   );
+  const [webhookUrl, setWebhookUrl] = useState(monitor.webhook_url ?? "");
   const [isActive, setIsActive] = useState(monitor.is_active);
   const [error, setError] = useState<string | null>(null);
   const [savedToast, setSavedToast] = useState(false);
@@ -230,10 +256,12 @@ export function MonitorWorkspace({
     setIntervalSeconds(monitor.interval_seconds);
     setFailureThresholdInput(String(monitor.failure_threshold));
     setLatencyThreshold(monitor.latency_threshold_ms ? String(monitor.latency_threshold_ms) : "");
+    setWebhookUrl(monitor.webhook_url ?? "");
     setIsActive(monitor.is_active);
     setChecksPage(0);
     setCheckStatusFilter("all");
     setExpandedChecks({});
+    setWebhookTestResult(null);
     setError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [monitor.id]);
@@ -261,7 +289,8 @@ export function MonitorWorkspace({
       environmentId !== (monitor.environment ?? "") ||
       intervalSeconds !== monitor.interval_seconds ||
       failureThresholdInput.trim() !== String(monitor.failure_threshold) ||
-      latencyThreshold.trim() !== savedLatency
+      latencyThreshold.trim() !== savedLatency ||
+      webhookUrl.trim() !== (monitor.webhook_url ?? "").trim()
     );
   }, [
     name,
@@ -270,6 +299,7 @@ export function MonitorWorkspace({
     intervalSeconds,
     failureThresholdInput,
     latencyThreshold,
+    webhookUrl,
     monitor,
   ]);
 
@@ -346,6 +376,7 @@ export function MonitorWorkspace({
       interval_seconds: intervalSeconds,
       failure_threshold: parsedFail,
       latency_threshold_ms: parsedLatency,
+      webhook_url: webhookUrl.trim(),
       is_active: isActive,
     };
   }
@@ -394,6 +425,44 @@ export function MonitorWorkspace({
       await runCheck.mutateAsync(monitor.id);
     } catch (err) {
       setError(extractApiError(err));
+    }
+  }
+
+  async function handleTestWebhook() {
+    setError(null);
+    setWebhookTestResult(null);
+    if (isDirty) {
+      const saved = await persistMonitor();
+      if (!saved) return;
+    }
+    try {
+      const res = await testWebhook.mutateAsync(monitor.id);
+      setWebhookTestResult(res);
+    } catch (err) {
+      setError(extractApiError(err));
+    }
+  }
+
+  async function handleDuplicate() {
+    setError(null);
+    try {
+      const cloned = await duplicateMonitor.mutateAsync(monitor.id);
+      onSelectMonitor?.(cloned.id);
+    } catch (err) {
+      setError(extractApiError(err));
+    }
+  }
+
+  async function handleExportChecks(format: "csv" | "json") {
+    if (exportingFormat) return;
+    setError(null);
+    setExportingFormat(format);
+    try {
+      await downloadMonitorChecks(monitor.id, monitor.name, hours, format);
+    } catch (err) {
+      setError(extractApiError(err));
+    } finally {
+      setExportingFormat(null);
     }
   }
 
@@ -479,7 +548,40 @@ export function MonitorWorkspace({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() =>
+              setLiveRefreshMs((prev) =>
+                prev === 10_000 ? 30_000 : prev === 30_000 ? false : 10_000
+              )
+            }
+            title="Cycle live auto-refresh cadence (10s / 30s / Off)"
+            aria-label="Toggle live auto-refresh"
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              liveRefreshMs
+                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
+                : "border-slate-700 bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+            }`}
+          >
+            <Radio className={`h-3.5 w-3.5 ${liveRefreshMs ? "animate-pulse" : ""}`} />
+            {liveRefreshMs === 10_000
+              ? "Live 10s"
+              : liveRefreshMs === 30_000
+                ? "Live 30s"
+                : "Live Off"}
+          </button>
+          <button
+            type="button"
+            onClick={handleDuplicate}
+            disabled={duplicateMonitor.isPending}
+            title="Duplicate this monitor"
+            aria-label="Duplicate monitor"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+          >
+            <Copy className="h-3.5 w-3.5" />
+            Duplicate
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -657,6 +759,60 @@ export function MonitorWorkspace({
                 </option>
               ))}
             </select>
+          </div>
+
+          {/* Alert Webhook Configuration */}
+          <div className="border-t border-slate-800/80 pt-3 sm:col-span-2 lg:col-span-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="flex items-center gap-1.5 text-[11px] font-medium text-slate-400">
+                <Webhook className="h-3.5 w-3.5 text-emerald-400" />
+                Alert Webhook URL
+                <span className="font-normal text-slate-500">
+                  (receives JSON POST on down, high latency, and recovery)
+                </span>
+              </label>
+              {webhookTestResult && (
+                <span
+                  className={`rounded border px-2 py-0.5 font-mono text-[10px] ${
+                    webhookTestResult.delivered
+                      ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
+                      : "border-rose-500/30 bg-rose-500/15 text-rose-300"
+                  }`}
+                >
+                  {webhookTestResult.delivered
+                    ? `Delivered · HTTP ${webhookTestResult.status_code} (${webhookTestResult.response_time_ms} ms)`
+                    : `Failed${webhookTestResult.status_code ? ` · HTTP ${webhookTestResult.status_code}` : ""}${webhookTestResult.error_message ? `: ${webhookTestResult.error_message}` : ""}`}
+                </span>
+              )}
+            </div>
+            <div className="mt-1.5 flex items-center gap-2">
+              <input
+                type="url"
+                value={webhookUrl}
+                onChange={(e) => {
+                  setWebhookUrl(e.target.value);
+                  setWebhookTestResult(null);
+                }}
+                aria-label="Alert webhook URL"
+                placeholder="https://hooks.slack.com/services/... or custom webhook endpoint"
+                className="min-w-0 flex-1 rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 placeholder-slate-600 focus:border-emerald-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleTestWebhook}
+                disabled={
+                  !webhookUrl.trim() || testWebhook.isPending || updateMonitor.isPending
+                }
+                className="inline-flex shrink-0 items-center gap-1.5 rounded border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-emerald-500/40 hover:text-emerald-300 disabled:opacity-40"
+              >
+                {testWebhook.isPending ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Send className="h-3.5 w-3.5" />
+                )}
+                Test Webhook
+              </button>
+            </div>
           </div>
         </div>
 
@@ -986,24 +1142,46 @@ export function MonitorWorkspace({
               <h3 className="text-xs font-semibold text-slate-200">
                 Health Checks ({totalChecksInTable})
               </h3>
-              <div className="flex items-center gap-0.5 rounded-md border border-slate-800 bg-slate-950 p-0.5 text-[10px]">
-                {(["all", "failed", "degraded"] as const).map((st) => (
-                  <button
-                    key={st}
-                    type="button"
-                    onClick={() => {
-                      setCheckStatusFilter(st);
-                      setChecksPage(0);
-                    }}
-                    className={`rounded px-1.5 py-0.5 capitalize ${
-                      checkStatusFilter === st
-                        ? "bg-slate-800 text-emerald-300"
-                        : "text-slate-400 hover:text-slate-200"
-                    }`}
-                  >
-                    {st}
-                  </button>
-                ))}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex items-center gap-0.5 rounded-md border border-slate-800 bg-slate-950 p-0.5 text-[10px]">
+                  {(["all", "failed", "degraded"] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => {
+                        setCheckStatusFilter(st);
+                        setChecksPage(0);
+                      }}
+                      className={`rounded px-1.5 py-0.5 capitalize ${
+                        checkStatusFilter === st
+                          ? "bg-slate-800 text-emerald-300"
+                          : "text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      {st}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleExportChecks("csv")}
+                  disabled={exportingFormat !== null}
+                  title={`Export ${rangeLabel} checks as CSV`}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-950 px-2 py-0.5 text-[10px] font-medium text-slate-300 hover:border-emerald-500/40 hover:text-emerald-300 disabled:opacity-40"
+                >
+                  <Download className="h-3 w-3" />
+                  {exportingFormat === "csv" ? "..." : "CSV"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleExportChecks("json")}
+                  disabled={exportingFormat !== null}
+                  title={`Export ${rangeLabel} checks as JSON`}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-950 px-2 py-0.5 text-[10px] font-medium text-slate-300 hover:border-emerald-500/40 hover:text-emerald-300 disabled:opacity-40"
+                >
+                  <Download className="h-3 w-3" />
+                  {exportingFormat === "json" ? "..." : "JSON"}
+                </button>
               </div>
             </div>
 

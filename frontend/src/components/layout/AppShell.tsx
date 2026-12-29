@@ -408,6 +408,10 @@ export function AppShell() {
                   setMonitorDirty(false);
                   setActiveNavSection("collections");
                 }}
+                onSelectMonitor={(id) => {
+                  setMonitorDirty(false);
+                  setSelectedMonitorId(id);
+                }}
                 onOpenRequest={(requestId) =>
                   guardDirtyNavigation("open the request in Builder", () =>
                     openSavedRequestInBuilder(requestId)

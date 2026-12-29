@@ -2,6 +2,7 @@ import {
   Activity,
   Bell,
   CheckCheck,
+  Copy,
   LayoutGrid,
   Pause,
   Play,
@@ -15,6 +16,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   useAcknowledgeAllAlerts,
   useDeleteMonitor,
+  useDuplicateMonitor,
   useMonitors,
   useRunMonitorCheck,
   useUpdateMonitor,
@@ -64,6 +66,7 @@ export function MonitorsPanel({
   const { data: monitors = [], isLoading } = useMonitors(workspaceId);
   const updateMonitor = useUpdateMonitor();
   const deleteMonitor = useDeleteMonitor();
+  const duplicateMonitor = useDuplicateMonitor();
   const runCheck = useRunMonitorCheck();
   const ackAll = useAcknowledgeAllAlerts();
 
@@ -323,6 +326,23 @@ export function MonitorsPanel({
                     <RefreshCw
                       className={`h-3.5 w-3.5 ${checkingId === mon.id ? "animate-spin" : ""}`}
                     />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={duplicateMonitor.isPending}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPanelError(null);
+                      duplicateMonitor.mutate(mon.id, {
+                        onSuccess: (cloned) => onSelectMonitor(cloned.id),
+                        onError: (err) => setPanelError(extractApiError(err)),
+                      });
+                    }}
+                    title="Duplicate monitor"
+                    aria-label={`Duplicate ${mon.name}`}
+                    className="rounded p-1 text-slate-400 opacity-0 transition-opacity hover:bg-slate-700 hover:text-slate-100 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 disabled:opacity-40"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
                   </button>
                   <button
                     type="button"
