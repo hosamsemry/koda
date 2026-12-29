@@ -129,6 +129,12 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
         TestSuiteService.delete_suite(instance)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
+    @action(detail=True, methods=["post"], url_path="duplicate")
+    def duplicate(self, request: Request, pk: str | None = None) -> Response:
+        suite: TestSuite = self.get_object()
+        cloned = TestSuiteService.duplicate_suite(suite)
+        return Response(self.get_serializer(cloned).data, status=status.HTTP_201_CREATED)
+
     @action(detail=True, methods=["post"], url_path="run")
     def run(self, request: Request, pk: str | None = None) -> Response:
         suite: TestSuite = self.get_object()

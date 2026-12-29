@@ -241,6 +241,13 @@ class TestStepResult(TimeStampedModel):
         blank=True,
         related_name="results",
     )
+    history = models.ForeignKey(
+        "execution.RequestHistory",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="test_step_results",
+    )
     request_name = models.CharField(max_length=200)
     method = models.CharField(max_length=10)
     resolved_url = models.TextField(blank=True, default="")

@@ -286,3 +286,68 @@ class TestChainedSuitesAndScheduling:
         assert run.status == TestRunStatus.SKIPPED
         assert run.passed_steps == 0
         assert run.skipped_steps == 1
+
+    def test_step_result_links_history_exposes_rules_and_duplicates_suite(self):
+        req1 = ApiRequest.objects.create(
+            collection=self.col,
+            name="Login",
+            method=HttpMethod.POST,
+            url="https://api.example.test/login",
+        )
+        VariableExtractor.objects.create(
+            request=req1,
+            source=ExtractorSource.JSON_PATH,
+            expression="$.id",
+            target_variable="user_id",
+        )
+        req2 = ApiRequest.objects.create(
+            collection=self.col,
+            name="Get User",
+            method=HttpMethod.GET,
+            url="https://api.example.test/users/{{user_id}}",
+        )
+        Assertion.objects.create(
+            request=req2,
+            target=AssertionTarget.STATUS_CODE,
+            operator=AssertionOperator.EQ,
+            expected_value="200",
+        )
+        suite = TestSuite.objects.create(
+            workspace=self.ws,
+            name="User Flow",
+            schedule_enabled=True,
+            cron_expression="*/15 * * * *",
+        )
+        TestSuiteStep.objects.create(test_suite=suite, request=req1, position=0)
+        TestSuiteStep.objects.create(test_suite=suite, request=req2, position=1)
+
+        # Suite detail exposes rules and referenced_vars for chaining UI
+        suite_resp = self.client.get(f"/api/v1/testing/suites/{suite.id}/")
+        assert suite_resp.status_code == 200
+        steps_data = suite_resp.json()["steps"]
+        assert len(steps_data[0]["extractors"]) == 1
+        assert steps_data[1]["referenced_vars"] == ["user_id"]
+        assert len(steps_data[1]["assertions"]) == 1
+
+        # Running suite links TestStepResult.history to RequestHistory
+        run = TestSuiteRunnerService.run_suite(
+            suite,
+            transport=httpx.MockTransport(
+                lambda r: httpx.Response(200, json={"id": 42})
+                if r.url.path == "/login"
+                else httpx.Response(200, json={"ok": True})
+            ),
+        )
+        run_resp = self.client.get(f"/api/v1/testing/runs/{run.id}/")
+        assert run_resp.status_code == 200
+        step_results = run_resp.json()["step_results"]
+        assert step_results[0]["history"] is not None
+        assert RequestHistory.objects.filter(id=step_results[0]["history"]).exists()
+
+        # Duplicate suite clones steps with scheduling disabled
+        dup_resp = self.client.post(f"/api/v1/testing/suites/{suite.id}/duplicate/")
+        assert dup_resp.status_code == 201
+        dup = dup_resp.json()
+        assert dup["name"] == "User Flow (Copy)"
+        assert dup["schedule_enabled"] is False
+        assert len(dup["steps"]) == 2

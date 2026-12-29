@@ -197,6 +197,31 @@ class TestSuiteService:
         if periodic_id is not None:
             PeriodicTask.objects.filter(pk=periodic_id).delete()
 
+    @classmethod
+    @transaction.atomic
+    def duplicate_suite(cls, suite: TestSuite) -> TestSuite:
+        """Clone a TestSuite and its ordered steps (with scheduling initially disabled)."""
+        copy_name = f"{suite.name} (Copy)"[:160]
+        cloned = TestSuite.objects.create(
+            workspace=suite.workspace,
+            environment=suite.environment,
+            name=copy_name,
+            description=suite.description,
+            stop_on_failure=suite.stop_on_failure,
+            schedule_enabled=False,
+            cron_expression=suite.cron_expression,
+        )
+        steps = list(suite.steps.select_related("request").order_by("position", "created_at"))
+        for idx, step in enumerate(steps):
+            TestSuiteStep.objects.create(
+                test_suite=cloned,
+                request=step.request,
+                position=idx,
+                enabled=step.enabled,
+                continue_on_failure=step.continue_on_failure,
+            )
+        return cloned
+
     @staticmethod
     def _sync_steps(suite: TestSuite, steps_data: list[dict[str, Any]]) -> None:
         existing_by_id = {
@@ -607,6 +632,7 @@ class TestSuiteRunnerService:
                 TestStepResult.objects.create(
                     test_run=test_run,
                     step=step,
+                    history_id=exec_resp.history_id,
                     request_name=req_obj.name,
                     method=req_obj.method,
                     resolved_url=exec_resp.url,

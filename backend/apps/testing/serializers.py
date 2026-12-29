@@ -70,6 +70,9 @@ class TestSuiteStepReadSerializer(serializers.ModelSerializer):
     request_url = serializers.CharField(source="request.url", read_only=True)
     assertion_count = serializers.SerializerMethodField()
     extractor_count = serializers.SerializerMethodField()
+    assertions = serializers.SerializerMethodField()
+    extractors = serializers.SerializerMethodField()
+    referenced_vars = serializers.SerializerMethodField()
 
     class Meta:
         model = TestSuiteStep
@@ -84,6 +87,9 @@ class TestSuiteStepReadSerializer(serializers.ModelSerializer):
             "continue_on_failure",
             "assertion_count",
             "extractor_count",
+            "assertions",
+            "extractors",
+            "referenced_vars",
         ]
 
     def get_assertion_count(self, obj: TestSuiteStep) -> int:
@@ -91,6 +97,32 @@ class TestSuiteStepReadSerializer(serializers.ModelSerializer):
 
     def get_extractor_count(self, obj: TestSuiteStep) -> int:
         return sum(1 for a in obj.request.extractors.all() if a.enabled)
+
+    def get_assertions(self, obj: TestSuiteStep) -> list[dict]:
+        return AssertionSerializer(obj.request.assertions.all(), many=True).data
+
+    def get_extractors(self, obj: TestSuiteStep) -> list[dict]:
+        return VariableExtractorSerializer(obj.request.extractors.all(), many=True).data
+
+    def get_referenced_vars(self, obj: TestSuiteStep) -> list[str]:
+        from apps.environments.services.resolver import VAR_PATTERN
+
+        req = obj.request
+        texts: list[str] = [req.url or "", req.body_raw or ""]
+        for item in (req.query_params or []) + (req.headers or []) + (req.body_form or []):
+            if isinstance(item, dict) and item.get("enabled", True):
+                texts.append(str(item.get("key", "")))
+                texts.append(str(item.get("value", "")))
+        for assertion in req.assertions.all():
+            if assertion.enabled and assertion.expected_value:
+                texts.append(assertion.expected_value)
+        seen: list[str] = []
+        for txt in texts:
+            for match in VAR_PATTERN.finditer(txt):
+                var_name = match.group(1)
+                if var_name not in seen:
+                    seen.append(var_name)
+        return seen
 
 
 class TestRunSummarySerializer(serializers.ModelSerializer):
@@ -126,6 +158,7 @@ class TestStepResultSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "step",
+            "history",
             "request_name",
             "method",
             "resolved_url",
