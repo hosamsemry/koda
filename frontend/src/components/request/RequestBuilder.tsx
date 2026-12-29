@@ -257,6 +257,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
       sourceTabTitle: otherTabSyncRule.sourceTabTitle,
       candidatePath: otherTabSyncRule.candidatePath,
       prefix: otherTabSyncRule.prefix,
+      hasSessionToken: Boolean(otherTabSyncRule.lastToken),
     };
   }, [otherTabSyncRule, activeTab]);
 

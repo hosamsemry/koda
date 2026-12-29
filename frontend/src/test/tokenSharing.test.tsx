@@ -616,6 +616,73 @@ describe("Collection-wide token auto-sync, exclusions & session inheritance", ()
     ).toBe(REFRESH_JWT);
   });
 
+  it("inherits collection session token when a new (+) unsaved tab is saved into that collection, without overwriting explicit auth", () => {
+    const store = useRequestStore.getState();
+    store.setWorkspace("ws-auto-sync-save-into");
+
+    const loginTabId = store.createTab({
+      title: "Auth",
+      collectionId: "col-save",
+      savedRequestId: "req-auth-save",
+      isDirty: false,
+    });
+
+    useRequestStore.getState().setTokenSyncRule({
+      sourceTabId: loginTabId,
+      candidateId: "json:$.access_token",
+      candidatePath: "$.access_token",
+      prefix: "Bearer",
+      lastToken: SAMPLE_JWT,
+    });
+
+    // Created via + button (unsaved, no collection yet)
+    const draftTabId = useRequestStore.getState().createTab();
+    expect(useRequestStore.getState().tabs.find((t) => t.id === draftTabId)?.authType).toBe("none");
+
+    // Saved into the synced collection -> inherits token
+    useRequestStore.getState().markTabSaved(
+      draftTabId,
+      makeSavedRequest({
+        id: "req-draft-saved",
+        collection: "col-save",
+        name: "Get Profile",
+      })
+    );
+    const savedDraft = useRequestStore.getState().tabs.find((t) => t.id === draftTabId)!;
+    expect(savedDraft.authType).toBe("bearer");
+    expect(savedDraft.authConfig).toEqual({ token: SAMPLE_JWT, prefix: "Bearer" });
+
+    // Unsaved tab with explicit auth saved into the same collection -> keeps its own auth
+    const customAuthTabId = useRequestStore.getState().createTab({
+      authType: "bearer",
+      authConfig: { token: "custom-manual-token", prefix: "Token" },
+    });
+    useRequestStore.getState().markTabSaved(
+      customAuthTabId,
+      makeSavedRequest({
+        id: "req-custom-auth",
+        collection: "col-save",
+        name: "Custom Auth Request",
+        auth_type: "bearer",
+        auth_config: { token: "custom-manual-token", prefix: "Token" },
+      })
+    );
+    const savedCustom = useRequestStore.getState().tabs.find((t) => t.id === customAuthTabId)!;
+    expect(savedCustom.authConfig).toEqual({ token: "custom-manual-token", prefix: "Token" });
+
+    // Clearing auth on an already-saved tab and re-saving in the same collection does not re-inject
+    useRequestStore.getState().updateTab(draftTabId, { authType: "none", authConfig: {} });
+    useRequestStore.getState().markTabSaved(
+      draftTabId,
+      makeSavedRequest({
+        id: "req-draft-saved",
+        collection: "col-save",
+        name: "Get Profile",
+      })
+    );
+    expect(useRequestStore.getState().tabs.find((t) => t.id === draftTabId)?.authType).toBe("none");
+  });
+
   it("supports unlinking and re-linking a tab, single-source replacement, and collection deletion cleanup", () => {
     const store = useRequestStore.getState();
     store.setWorkspace("ws-auto-sync-unlink");
@@ -658,8 +725,31 @@ describe("Collection-wide token auto-sync, exclusions & session inheritance", ()
     const appliedImmediately = useRequestStore.getState().includeTabInTokenSync(profileTabId);
     expect(appliedImmediately).toBe(true);
     const relinkedProfile = useRequestStore.getState().tabs.find((t) => t.id === profileTabId)!;
+    expect(relinkedProfile.authType).toBe("bearer");
     expect(relinkedProfile.authConfig.token).toBe(REFRESH_JWT);
     expect(relinkedProfile.isDirty).toBe(true);
+
+    // Unlink Profile after it holds the synced token -> clears auth back to none
+    useRequestStore.getState().excludeTabFromTokenSync(profileTabId);
+    const unlinkedProfile = useRequestStore.getState().tabs.find((t) => t.id === profileTabId)!;
+    expect(unlinkedProfile.authType).toBe("none");
+    expect(unlinkedProfile.authConfig).toEqual({});
+
+    // Re-link again -> restores synced token immediately
+    expect(useRequestStore.getState().includeTabInTokenSync(profileTabId)).toBe(true);
+    expect(
+      useRequestStore.getState().tabs.find((t) => t.id === profileTabId)?.authConfig.token
+    ).toBe(REFRESH_JWT);
+
+    // Unlink a tab whose token was manually replaced with a different value -> preserves custom token
+    useRequestStore.getState().updateTab(profileTabId, {
+      authType: "bearer",
+      authConfig: { token: "manual-override-token", prefix: "Bearer" },
+    });
+    useRequestStore.getState().excludeTabFromTokenSync(profileTabId);
+    expect(
+      useRequestStore.getState().tabs.find((t) => t.id === profileTabId)?.authConfig.token
+    ).toBe("manual-override-token");
 
     // Setting Refresh as the new source cleanly replaces Login for this collection
     useRequestStore.getState().setTokenSyncRule({
@@ -882,8 +972,35 @@ describe("Collection-wide token auto-sync, exclusions & session inheritance", ()
     expect(screen.getByText(/Excluded from/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Re-link/i }));
     expect(onRelink).toHaveBeenCalledTimes(1);
-  });
 
+    // Linked tab without an applied token (e.g. after reload before re-running auth) shows waiting notice
+    rerenderAuth(
+      <QueryClientProvider client={qc}>
+        <AuthPanel
+          tabId="tab-a"
+          workspaceId="ws-1"
+          savedRequestId={null}
+          collectionId="col-1"
+          activeEnvironmentId={null}
+          authType="none"
+          authConfig={{}}
+          onChangeType={vi.fn()}
+          onChangeConfig={vi.fn()}
+          onPatchTabAuthConfig={vi.fn()}
+          tokenSyncStatus={{
+            state: "linked",
+            sourceTabTitle: "Login",
+            candidatePath: "$.access_token",
+            prefix: "Bearer",
+            hasSessionToken: false,
+          }}
+          onUnlinkTokenSync={onUnlink}
+          onRelinkTokenSync={onRelink}
+        />
+      </QueryClientProvider>
+    );
+    expect(screen.getByText(/send Login to populate token/i)).toBeInTheDocument();
+  });
 
   it("ResponsePane renders duplicate Set-Cookie headers as separate rows when response_headers_list is present", () => {
     const resp = makeResponse({

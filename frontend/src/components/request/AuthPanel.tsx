@@ -12,6 +12,7 @@ export interface TargetTokenSyncStatus {
   sourceTabTitle: string;
   candidatePath: string;
   prefix: string;
+  hasSessionToken?: boolean;
 }
 
 interface AuthPanelProps {
@@ -111,19 +112,51 @@ export function AuthPanel({
   const inputClass =
     "w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-emerald-500 focus:outline-none";
 
+  const hasAppliedToken =
+    (authType === "bearer" && Boolean((authConfig.token ?? "").trim())) ||
+    (authType === "oauth2" && Boolean((authConfig.access_token ?? "").trim()));
+  const isWaitingForToken = tokenSyncStatus?.state === "linked" && !hasAppliedToken;
+
   return (
     <div className="space-y-4 p-4">
       {tokenSyncStatus?.state === "linked" && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+            isWaitingForToken
+              ? "border-amber-500/30 bg-amber-500/10 text-amber-200"
+              : "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
+          }`}
+        >
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <RefreshCw className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-            <span>
-              Token auto-synced from{" "}
-              <strong className="font-semibold text-emerald-100">
-                {tokenSyncStatus.sourceTabTitle}
-              </strong>
-            </span>
-            <span className="rounded bg-slate-950/60 px-1.5 py-0.5 font-mono text-[11px] text-emerald-300">
+            <RefreshCw
+              className={`h-3.5 w-3.5 shrink-0 ${
+                isWaitingForToken ? "text-amber-400" : "text-emerald-400"
+              }`}
+            />
+            {isWaitingForToken ? (
+              <span>
+                Linked to{" "}
+                <strong className="font-semibold text-amber-100">
+                  {tokenSyncStatus.sourceTabTitle}
+                </strong>{" "}
+                token auto-sync —{" "}
+                {tokenSyncStatus.hasSessionToken === false
+                  ? `send ${tokenSyncStatus.sourceTabTitle} to populate token`
+                  : "no token applied yet"}
+              </span>
+            ) : (
+              <span>
+                Token auto-synced from{" "}
+                <strong className="font-semibold text-emerald-100">
+                  {tokenSyncStatus.sourceTabTitle}
+                </strong>
+              </span>
+            )}
+            <span
+              className={`rounded bg-slate-950/60 px-1.5 py-0.5 font-mono text-[11px] ${
+                isWaitingForToken ? "text-amber-300" : "text-emerald-300"
+              }`}
+            >
               {tokenSyncStatus.candidatePath}
             </span>
           </div>
@@ -131,7 +164,11 @@ export function AuthPanel({
             <button
               type="button"
               onClick={onUnlinkTokenSync}
-              className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-slate-950/60 px-2 py-1 text-[11px] font-medium text-emerald-200 hover:bg-emerald-500/20"
+              className={`inline-flex items-center gap-1 rounded-md border bg-slate-950/60 px-2 py-1 text-[11px] font-medium ${
+                isWaitingForToken
+                  ? "border-amber-500/30 text-amber-200 hover:bg-amber-500/20"
+                  : "border-emerald-500/30 text-emerald-200 hover:bg-emerald-500/20"
+              }`}
             >
               <Unlink className="h-3 w-3" />
               Unlink

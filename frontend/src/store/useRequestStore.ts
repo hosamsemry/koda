@@ -981,7 +981,41 @@ export const useRequestStore = create<RequestBuilderState>((set, get) => ({
       const nextRulesByWs = curr.currentWorkspaceId
         ? { ...curr.tokenSyncRulesByWorkspace, [curr.currentWorkspaceId]: nextRules }
         : curr.tokenSyncRulesByWorkspace;
+
+      const syncedToken = rule.lastToken?.trim();
+      const tabUpdates = mapTabsEverywhere(curr, (tab) => {
+        if (tab.id !== target.id || (tab.collectionId ?? null) !== rule.collectionId) {
+          return tab;
+        }
+        if (tab.authType === "bearer") {
+          const currentToken = (tab.authConfig.token ?? "").trim();
+          if ((syncedToken && currentToken === syncedToken) || currentToken === "") {
+            return {
+              ...tab,
+              authType: "none",
+              authConfig: {},
+              ...(tab.savedRequestId ? { isDirty: true } : {}),
+            };
+          }
+        } else if (
+          tab.authType === "oauth2" &&
+          syncedToken &&
+          (tab.authConfig.access_token ?? "").trim() === syncedToken
+        ) {
+          return {
+            ...tab,
+            authConfig: {
+              ...tab.authConfig,
+              access_token: "",
+            },
+            ...(tab.savedRequestId ? { isDirty: true } : {}),
+          };
+        }
+        return tab;
+      });
+
       return {
+        ...tabUpdates,
         tokenSyncRules: nextRules,
         tokenSyncRulesByWorkspace: nextRulesByWs,
       };
@@ -1272,6 +1306,23 @@ export const useRequestStore = create<RequestBuilderState>((set, get) => ({
   markTabSaved: (tabId, saved, options) =>
     set((state) => {
       let prevCollectionId: string | null | undefined;
+      let ownerWorkspaceId: string | null = null;
+      if (state.tabs.some((t) => t.id === tabId)) {
+        ownerWorkspaceId = state.currentWorkspaceId;
+      } else {
+        for (const [wsId, wsTabs] of Object.entries(state.tabsByWorkspace)) {
+          if (wsTabs.some((t) => t.id === tabId)) {
+            ownerWorkspaceId = wsId;
+            break;
+          }
+        }
+      }
+      const ownerRules =
+        ownerWorkspaceId && ownerWorkspaceId !== state.currentWorkspaceId
+          ? state.tokenSyncRulesByWorkspace[ownerWorkspaceId] ?? {}
+          : state.tokenSyncRules;
+      const targetScopeRule = ownerRules[getTokenScopeKey(saved.collection)];
+
       const tabUpdates = mapTabsEverywhere(state, (tab) => {
         if (tab.id !== tabId) return tab;
         prevCollectionId = tab.collectionId ?? null;
@@ -1282,7 +1333,7 @@ export const useRequestStore = create<RequestBuilderState>((set, get) => ({
             mergedAuth[key] = currentVal;
           }
         }
-        return {
+        let updated: RequestTab = {
           ...tab,
           savedRequestId: saved.id,
           collectionId: saved.collection,
@@ -1293,6 +1344,24 @@ export const useRequestStore = create<RequestBuilderState>((set, get) => ({
           isDirty: options?.keepDirty ? true : false,
           authConfig: mergedAuth,
         };
+
+        const movedIntoCollection = prevCollectionId !== saved.collection;
+        const hasExplicitAuth =
+          (updated.authType !== "none" &&
+            !(updated.authType === "bearer" && !(updated.authConfig.token ?? "").trim())) ||
+          updated.headers.some((h) => h.enabled && h.key.trim().toLowerCase() === "authorization");
+
+        if (
+          movedIntoCollection &&
+          !hasExplicitAuth &&
+          targetScopeRule?.lastToken &&
+          !isRuleSourceTab(targetScopeRule, updated) &&
+          !isTabExcludedFromRule(targetScopeRule, updated)
+        ) {
+          updated = applyTokenToTab(updated, targetScopeRule.lastToken, targetScopeRule.prefix);
+        }
+
+        return updated;
       });
 
       const ruleUpdates = mapRulesEverywhere(state, (rules) => {
