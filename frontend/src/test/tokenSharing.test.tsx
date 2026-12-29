@@ -1,10 +1,17 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { ApplyTokenModal } from "../components/request/ApplyTokenModal";
+import { AuthPanel } from "../components/request/AuthPanel";
 import { ResponsePane } from "../components/request/ResponsePane";
 import { detectResponseTokens, maskTokenPreview } from "../lib/tokenDetector";
-import { createDefaultTab, useRequestStore } from "../store/useRequestStore";
+import {
+  createDefaultTab,
+  getTokenScopeKey,
+  useRequestStore,
+} from "../store/useRequestStore";
+import type { SavedApiRequest } from "../types/collections";
 import type { ExecutionResponse } from "../types/execution";
 
 const SAMPLE_JWT =
@@ -381,3 +388,500 @@ describe("ResponsePane & ApplyTokenModal opt-in UX", () => {
     expect(onCreateTabWithToken).toHaveBeenCalledWith("tok_custom_1234567890", "Bearer");
   });
 });
+
+function makeSavedRequest(overrides: Partial<SavedApiRequest>): SavedApiRequest {
+  return {
+    id: "req-default",
+    collection: "col-auto",
+    folder: null,
+    name: "Saved Endpoint",
+    description: "",
+    method: "GET",
+    url: "https://api.example.com/resource",
+    query_params: [],
+    headers: [],
+    body_type: "none",
+    body_raw: "",
+    body_form: [],
+    body_raw_content_type: "text/plain",
+    auth_type: "none",
+    auth_config: {},
+    timeout_ms: null,
+    follow_redirects: true,
+    verify_ssl: true,
+    position: 0,
+    created_at: "2026-12-29T00:00:00Z",
+    updated_at: "2026-12-29T00:00:00Z",
+    ...overrides,
+  };
+}
+
+describe("Collection-wide token auto-sync, exclusions & session inheritance", () => {
+  it("auto-syncs new responses across same collection, respects exclusions, marks saved tabs dirty, and enforces isolation", () => {
+    const store = useRequestStore.getState();
+    store.setWorkspace("ws-auto-sync-1");
+
+    const loginTabId = store.createTab({
+      title: "Login",
+      collectionId: "col-auto",
+      savedRequestId: "req-login",
+      isDirty: false,
+    });
+    const ordersTabId = store.createTab({
+      title: "Get Orders",
+      collectionId: "col-auto",
+      savedRequestId: "req-orders",
+      isDirty: false,
+      headers: [
+        { id: "h-auth-1", key: "Authorization", value: "Bearer stale", enabled: true },
+      ],
+    });
+    const healthTabId = store.createTab({
+      title: "Public Health",
+      collectionId: "col-auto",
+      savedRequestId: "req-health",
+      isDirty: false,
+    });
+    const otherColTabId = store.createTab({
+      title: "Other Collection Tab",
+      collectionId: "col-other",
+      savedRequestId: "req-other",
+      isDirty: false,
+    });
+
+    // Save collection-wide rule from Login excluding Public Health
+    const rule = useRequestStore.getState().setTokenSyncRule({
+      sourceTabId: loginTabId,
+      candidateId: "json:$.access_token",
+      candidatePath: "$.access_token",
+      prefix: "Bearer",
+      excludedTabIds: [healthTabId],
+      lastToken: SAMPLE_JWT,
+    });
+    expect(rule).not.toBeNull();
+    expect(rule?.excludedSavedRequestIds).toEqual(["req-health"]);
+
+    // Verify localStorage persists rule metadata without the secret token
+    const rawStorage = window.localStorage.getItem("koda-request-tabs-v1") ?? "";
+    expect(rawStorage).toContain("json:$.access_token");
+    expect(rawStorage).toContain("req-health");
+    expect(rawStorage).not.toContain(SAMPLE_JWT);
+
+    // Simulate a fresh login response with a new token
+    const newAccessToken =
+      "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI5OTk5OSJ9.fresh_signature_abcdef123456";
+    const freshDetected = detectResponseTokens(
+      makeResponse({
+        response_body: JSON.stringify({
+          access_token: newAccessToken,
+          refresh_token: REFRESH_JWT,
+        }),
+      })
+    );
+
+    const result = useRequestStore
+      .getState()
+      .syncTokenFromSourceResponse(loginTabId, freshDetected);
+
+    expect(result.appliedCount).toBe(1);
+    expect(result.matchedCandidate?.token).toBe(newAccessToken);
+
+    const tabs = useRequestStore.getState().tabs;
+    const ordersTab = tabs.find((t) => t.id === ordersTabId)!;
+    expect(ordersTab.authType).toBe("bearer");
+    expect(ordersTab.authConfig).toEqual({ token: newAccessToken, prefix: "Bearer" });
+    expect(ordersTab.isDirty).toBe(true);
+    expect(ordersTab.headers.find((h) => h.id === "h-auth-1")?.enabled).toBe(false);
+
+    // Excluded tab and other collection tab remain untouched
+    const healthTab = tabs.find((t) => t.id === healthTabId)!;
+    expect(healthTab.authType).toBe("none");
+    expect(healthTab.isDirty).toBe(false);
+
+    const otherColTab = tabs.find((t) => t.id === otherColTabId)!;
+    expect(otherColTab.authType).toBe("none");
+    expect(otherColTab.isDirty).toBe(false);
+
+    // Response missing the remembered candidateId does not overwrite targets
+    const onlyRefresh = detectResponseTokens(
+      makeResponse({
+        response_body: JSON.stringify({ refresh_token: REFRESH_JWT }),
+      })
+    );
+    const missResult = useRequestStore
+      .getState()
+      .syncTokenFromSourceResponse(loginTabId, onlyRefresh);
+    expect(missResult.appliedCount).toBe(0);
+    expect(missResult.matchedCandidate).toBeNull();
+    expect(
+      useRequestStore.getState().tabs.find((t) => t.id === ordersTabId)?.authConfig.token
+    ).toBe(newAccessToken);
+  });
+
+  it("inherits in-memory session token on newly opened saved requests, respects saved exclusions, and reconnects reopened source tab", () => {
+    const store = useRequestStore.getState();
+    store.setWorkspace("ws-auto-sync-inherit");
+
+    const loginTabId = store.createTab({
+      title: "Login",
+      collectionId: "col-inherit",
+      savedRequestId: "req-login-inherit",
+      isDirty: false,
+    });
+    const publicTabId = store.createTab({
+      title: "Public Docs",
+      collectionId: "col-inherit",
+      savedRequestId: "req-public-inherit",
+      isDirty: false,
+    });
+
+    useRequestStore.getState().setTokenSyncRule({
+      sourceTabId: loginTabId,
+      candidateId: "json:$.access_token",
+      candidatePath: "$.access_token",
+      prefix: "JWT",
+      excludedTabIds: [publicTabId],
+      lastToken: SAMPLE_JWT,
+    });
+
+    // Open a brand-new saved request in the same collection -> inherits token & is marked dirty
+    useRequestStore.getState().openSavedRequest(
+      makeSavedRequest({
+        id: "req-invoices",
+        collection: "col-inherit",
+        name: "List Invoices",
+      })
+    );
+    const invoicesTab = useRequestStore
+      .getState()
+      .tabs.find((t) => t.savedRequestId === "req-invoices")!;
+    expect(invoicesTab.authType).toBe("bearer");
+    expect(invoicesTab.authConfig).toEqual({ token: SAMPLE_JWT, prefix: "JWT" });
+    expect(invoicesTab.isDirty).toBe(true);
+
+    // Close and reopen the excluded saved tab -> stays excluded & does not inherit
+    useRequestStore.getState().closeTab(publicTabId);
+    useRequestStore.getState().openSavedRequest(
+      makeSavedRequest({
+        id: "req-public-inherit",
+        collection: "col-inherit",
+        name: "Public Docs",
+      })
+    );
+    const reopenedPublic = useRequestStore
+      .getState()
+      .tabs.find((t) => t.savedRequestId === "req-public-inherit")!;
+    expect(reopenedPublic.authType).toBe("none");
+    expect(reopenedPublic.isDirty).toBe(false);
+
+    // Open a saved request in a different collection -> does NOT inherit
+    useRequestStore.getState().openSavedRequest(
+      makeSavedRequest({
+        id: "req-foreign",
+        collection: "col-foreign",
+        name: "Foreign Request",
+      })
+    );
+    const foreignTab = useRequestStore
+      .getState()
+      .tabs.find((t) => t.savedRequestId === "req-foreign")!;
+    expect(foreignTab.authType).toBe("none");
+
+    // Close and reopen the saved Login source tab -> rule reconnects to the new tab ID
+    useRequestStore.getState().closeTab(loginTabId);
+    useRequestStore.getState().openSavedRequest(
+      makeSavedRequest({
+        id: "req-login-inherit",
+        collection: "col-inherit",
+        name: "Login",
+      })
+    );
+    const reopenedLogin = useRequestStore
+      .getState()
+      .tabs.find((t) => t.savedRequestId === "req-login-inherit")!;
+    expect(reopenedLogin.authType).toBe("none");
+
+    const refreshedDetected = detectResponseTokens(
+      makeResponse({
+        response_body: JSON.stringify({ access_token: REFRESH_JWT }),
+      })
+    );
+    const syncAfterReopen = useRequestStore
+      .getState()
+      .syncTokenFromSourceResponse(reopenedLogin.id, refreshedDetected);
+    expect(syncAfterReopen.appliedCount).toBe(1);
+    expect(
+      useRequestStore.getState().tabs.find((t) => t.savedRequestId === "req-invoices")?.authConfig
+        .token
+    ).toBe(REFRESH_JWT);
+  });
+
+  it("supports unlinking and re-linking a tab, single-source replacement, and collection deletion cleanup", () => {
+    const store = useRequestStore.getState();
+    store.setWorkspace("ws-auto-sync-unlink");
+
+    const loginTabId = store.createTab({
+      title: "Login",
+      collectionId: "col-u",
+      savedRequestId: "req-login-u",
+    });
+    const refreshTabId = store.createTab({
+      title: "Refresh",
+      collectionId: "col-u",
+      savedRequestId: "req-refresh-u",
+    });
+    const profileTabId = store.createTab({
+      title: "Profile",
+      collectionId: "col-u",
+      savedRequestId: "req-profile-u",
+      isDirty: false,
+    });
+
+    useRequestStore.getState().setTokenSyncRule({
+      sourceTabId: loginTabId,
+      candidateId: "json:$.access_token",
+      candidatePath: "$.access_token",
+      prefix: "Bearer",
+      lastToken: SAMPLE_JWT,
+    });
+
+    // Unlink Profile -> future sync skips it
+    useRequestStore.getState().excludeTabFromTokenSync(profileTabId);
+    const sync1 = useRequestStore.getState().syncTokenFromSourceResponse(
+      loginTabId,
+      detectResponseTokens(makeResponse({ response_body: JSON.stringify({ access_token: REFRESH_JWT }) }))
+    );
+    expect(sync1.appliedCount).toBe(1); // Only Refresh updated, Profile excluded
+    expect(useRequestStore.getState().tabs.find((t) => t.id === profileTabId)?.authType).toBe("none");
+
+    // Re-link Profile -> immediately receives in-memory session token and marks dirty
+    const appliedImmediately = useRequestStore.getState().includeTabInTokenSync(profileTabId);
+    expect(appliedImmediately).toBe(true);
+    const relinkedProfile = useRequestStore.getState().tabs.find((t) => t.id === profileTabId)!;
+    expect(relinkedProfile.authConfig.token).toBe(REFRESH_JWT);
+    expect(relinkedProfile.isDirty).toBe(true);
+
+    // Setting Refresh as the new source cleanly replaces Login for this collection
+    useRequestStore.getState().setTokenSyncRule({
+      sourceTabId: refreshTabId,
+      candidateId: "json:$.access_token",
+      candidatePath: "$.access_token",
+      prefix: "Bearer",
+      lastToken: SAMPLE_JWT,
+    });
+    const scopeRule = useRequestStore.getState().tokenSyncRules[getTokenScopeKey("col-u")];
+    expect(scopeRule?.sourceTabId).toBe(refreshTabId);
+
+    // Deleting the collection cleans up its sync rule
+    useRequestStore.getState().unlinkDeletedCollection("col-u");
+    expect(useRequestStore.getState().tokenSyncRules[getTokenScopeKey("col-u")]).toBeUndefined();
+  });
+
+  it("renders auto-sync controls in ApplyTokenModal, ResponsePane, and AuthPanel", () => {
+    const resp = makeResponse({
+      response_body: JSON.stringify({
+        access_token: SAMPLE_JWT,
+        refresh_token: REFRESH_JWT,
+      }),
+    });
+    const detected = detectResponseTokens(resp);
+    const tabA = createDefaultTab({ id: "tab-a", title: "List Orders", url: "https://api.test/orders" });
+    const tabB = createDefaultTab({ id: "tab-b", title: "Public Health", url: "https://api.test/health" });
+
+    const onApply = vi.fn();
+    const onConfigureSync = vi.fn();
+    const onStopSync = vi.fn();
+    const onClose = vi.fn();
+
+    // 1. ApplyTokenModal: Remember & auto-sync checked by default, unchecking a tab records it as excluded
+    const { rerender, unmount: unmountModal } = render(
+      <ApplyTokenModal
+        open
+        detectedTokens={detected}
+        otherTabs={[tabA, tabB]}
+        scopeLabel="Collection: Billing API"
+        otherSourceRule={{
+          collectionId: "col-1",
+          sourceTabId: "tab-old",
+          sourceSavedRequestId: null,
+          sourceTabTitle: "Old Login",
+          candidateId: "json:$.access_token",
+          candidatePath: "$.access_token",
+          prefix: "Bearer",
+          excludedTabIds: [],
+          excludedSavedRequestIds: [],
+        }}
+        onClose={onClose}
+        onApply={onApply}
+        onConfigureSync={onConfigureSync}
+        onStopSync={onStopSync}
+      />
+    );
+
+    const rememberCheckbox = screen.getByLabelText(/Remember & auto-sync future tokens/i);
+    expect(rememberCheckbox).toBeChecked();
+    expect(screen.getByText(/This will replace/i)).toBeInTheDocument();
+
+    // Uncheck Public Health -> excludedTabIds should include "tab-b"
+    fireEvent.click(screen.getByText("Public Health"));
+    fireEvent.click(screen.getByRole("button", { name: "Apply to 1 Tab" }));
+
+    expect(onApply).toHaveBeenCalledWith(["tab-a"], SAMPLE_JWT, "Bearer");
+    expect(onConfigureSync).toHaveBeenCalledWith({
+      candidateId: "json:$.access_token",
+      candidatePath: "$.access_token",
+      prefix: "Bearer",
+      excludedTabIds: ["tab-b"],
+      token: SAMPLE_JWT,
+    });
+
+    // Reopen modal with activeSyncRule -> pre-unchecks excluded tab and shows Stop auto-sync button
+    rerender(
+      <ApplyTokenModal
+        open={false}
+        detectedTokens={detected}
+        otherTabs={[tabA, tabB]}
+        onClose={onClose}
+        onApply={onApply}
+        onConfigureSync={onConfigureSync}
+        onStopSync={onStopSync}
+      />
+    );
+    rerender(
+      <ApplyTokenModal
+        open
+        detectedTokens={detected}
+        otherTabs={[tabA, tabB]}
+        activeSyncRule={{
+          collectionId: "col-1",
+          sourceTabId: "tab-login",
+          sourceSavedRequestId: null,
+          sourceTabTitle: "Login",
+          candidateId: "json:$.access_token",
+          candidatePath: "$.access_token",
+          prefix: "JWT",
+          excludedTabIds: ["tab-b"],
+          excludedSavedRequestIds: [],
+        }}
+        onClose={onClose}
+        onApply={onApply}
+        onConfigureSync={onConfigureSync}
+        onStopSync={onStopSync}
+      />
+    );
+
+    expect(screen.getByRole("button", { name: "Apply to 1 Tab" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Stop auto-sync/i }));
+    expect(onStopSync).toHaveBeenCalledTimes(1);
+
+    // Manually editing token disables auto-sync checkbox
+    fireEvent.change(screen.getByLabelText(/^Token/i), { target: { value: "manual_override_token" } });
+    expect(screen.getByLabelText(/Remember & auto-sync future tokens/i)).toBeDisabled();
+    unmountModal();
+
+    // 2. ResponsePane shows Manage sync and Stop auto-sync when activeTokenSync is provided
+    const onStopPaneSync = vi.fn();
+    const { rerender: rerenderPane, unmount: unmountPane } = render(
+      <ResponsePane
+        response={resp}
+        isLoading={false}
+        requestError={null}
+        detectedTokens={detected}
+        appliedTokenMessage="Auto-synced $.access_token to 2 tabs"
+        onUseTokenInTabs={vi.fn()}
+        activeTokenSync={{
+          candidatePath: "$.access_token",
+          prefix: "Bearer",
+          scopeLabel: "Collection: Billing API",
+        }}
+        onStopTokenSync={onStopPaneSync}
+      />
+    );
+    expect(screen.getByText("Auto-synced $.access_token to 2 tabs")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Manage sync/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Stop auto-sync/i }));
+    expect(onStopPaneSync).toHaveBeenCalledTimes(1);
+
+    // Empty state still shows remembered auto-sync indicator
+    rerenderPane(
+      <ResponsePane
+        response={null}
+        isLoading={false}
+        requestError={null}
+        activeTokenSync={{
+          candidatePath: "$.access_token",
+          prefix: "Bearer",
+          scopeLabel: "Collection: Billing API",
+        }}
+        onStopTokenSync={onStopPaneSync}
+      />
+    );
+    expect(screen.getByText(/Auto-sync active for/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Stop$/i }));
+    expect(onStopPaneSync).toHaveBeenCalledTimes(2);
+    unmountPane();
+
+    // 3. AuthPanel shows linked banner with Unlink and excluded banner with Re-link
+    const qc = new QueryClient();
+    const onUnlink = vi.fn();
+    const onRelink = vi.fn();
+    const { rerender: rerenderAuth } = render(
+      <QueryClientProvider client={qc}>
+        <AuthPanel
+          tabId="tab-a"
+          workspaceId="ws-1"
+          savedRequestId={null}
+          collectionId="col-1"
+          activeEnvironmentId={null}
+          authType="bearer"
+          authConfig={{ token: SAMPLE_JWT, prefix: "Bearer" }}
+          onChangeType={vi.fn()}
+          onChangeConfig={vi.fn()}
+          onPatchTabAuthConfig={vi.fn()}
+          tokenSyncStatus={{
+            state: "linked",
+            sourceTabTitle: "Login",
+            candidatePath: "$.access_token",
+            prefix: "Bearer",
+          }}
+          onUnlinkTokenSync={onUnlink}
+          onRelinkTokenSync={onRelink}
+        />
+      </QueryClientProvider>
+    );
+
+    expect(screen.getByText(/Token auto-synced from/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Unlink/i }));
+    expect(onUnlink).toHaveBeenCalledTimes(1);
+
+    rerenderAuth(
+      <QueryClientProvider client={qc}>
+        <AuthPanel
+          tabId="tab-a"
+          workspaceId="ws-1"
+          savedRequestId={null}
+          collectionId="col-1"
+          activeEnvironmentId={null}
+          authType="none"
+          authConfig={{}}
+          onChangeType={vi.fn()}
+          onChangeConfig={vi.fn()}
+          onPatchTabAuthConfig={vi.fn()}
+          tokenSyncStatus={{
+            state: "excluded",
+            sourceTabTitle: "Login",
+            candidatePath: "$.access_token",
+            prefix: "Bearer",
+          }}
+          onUnlinkTokenSync={onUnlink}
+          onRelinkTokenSync={onRelink}
+        />
+      </QueryClientProvider>
+    );
+
+    expect(screen.getByText(/Excluded from/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Re-link/i }));
+    expect(onRelink).toHaveBeenCalledTimes(1);
+  });
+});
+
