@@ -19,13 +19,15 @@ export interface SecretHostRequest {
 export interface PendingSecretHostPrompt extends SecretHostRequest {
   id: number;
   resolve: (approved: boolean) => void;
+  cleanup?: () => void;
 }
 
 interface PromptState {
   queue: PendingSecretHostPrompt[];
   pending: PendingSecretHostPrompt | null;
-  ask: (request: SecretHostRequest) => Promise<boolean>;
+  ask: (request: SecretHostRequest, signal?: AbortSignal) => Promise<boolean>;
   answer: (approved: boolean, promptId?: number) => void;
+  cancel: (promptId: number) => void;
 }
 
 let nextPromptId = 1;
@@ -33,14 +35,26 @@ let nextPromptId = 1;
 export const useSecretHostPrompt = create<PromptState>((set, get) => ({
   queue: [],
   pending: null,
-  ask: (request) =>
-    new Promise<boolean>((resolve) => {
-      const entry: PendingSecretHostPrompt = { ...request, id: nextPromptId++, resolve };
+  ask: (request, signal) => {
+    if (signal?.aborted) {
+      return Promise.resolve(false);
+    }
+    return new Promise<boolean>((resolve) => {
+      const id = nextPromptId++;
+      const onAbort = () => {
+        get().cancel(id);
+      };
+      const cleanup = signal ? () => signal.removeEventListener("abort", onAbort) : undefined;
+      const entry: PendingSecretHostPrompt = { ...request, id, resolve, cleanup };
       set((state) => {
         const queue = [...state.queue, entry];
         return { queue, pending: queue[0] ?? null };
       });
-    }),
+      if (signal) {
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+    });
+  },
   answer: (approved, promptId) => {
     const state = get();
     const current = state.queue[0];
@@ -48,7 +62,17 @@ export const useSecretHostPrompt = create<PromptState>((set, get) => ({
     if (promptId !== undefined && current.id !== promptId) return;
     const rest = state.queue.slice(1);
     set({ queue: rest, pending: rest[0] ?? null });
+    current.cleanup?.();
     current.resolve(approved);
+  },
+  cancel: (promptId) => {
+    const state = get();
+    const entry = state.queue.find((item) => item.id === promptId);
+    if (!entry) return;
+    const rest = state.queue.filter((item) => item.id !== promptId);
+    set({ queue: rest, pending: rest[0] ?? null });
+    entry.cleanup?.();
+    entry.resolve(false);
   },
 }));
 
@@ -92,7 +116,7 @@ export async function postWithSecretHostConfirmation<T>(
       if (signal?.aborted || axios.isCancel(error)) throw error;
       const request = getSecretHostRequest(error);
       if (!request || attempt >= MAX_CONFIRMATIONS || allowed.includes(request.host)) throw error;
-      const approved = await useSecretHostPrompt.getState().ask(request);
+      const approved = await useSecretHostPrompt.getState().ask(request, signal);
       if (signal?.aborted) {
         throw new axios.CanceledError("Request canceled");
       }

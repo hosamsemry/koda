@@ -159,6 +159,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
   const splitContainerRef = useRef<HTMLDivElement>(null);
   const urlInputRef = useRef<HTMLInputElement>(null);
   const abortControllersRef = useRef<Record<string, AbortController>>({});
+  const sendGenerationRef = useRef<Record<string, number>>({});
   const closedNoticeTimerRef = useRef<number | null>(null);
   const timersRef = useRef<number[]>([]);
 
@@ -427,6 +428,8 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
     }
 
     const controller = new AbortController();
+    const sendGen = (sendGenerationRef.current[targetTabId] ?? 0) + 1;
+    sendGenerationRef.current[targetTabId] = sendGen;
     abortControllersRef.current[targetTabId] = controller;
     setPendingTabIds((prev) => ({ ...prev, [targetTabId]: true }));
     try {
@@ -475,7 +478,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
         },
         { timeout: 130_000, signal: controller.signal }
       );
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || sendGenerationRef.current[targetTabId] !== sendGen) return;
       setTabResponse(targetTabId, response);
       const freshTokens = detectResponseTokens(response);
       if (freshTokens.length > 0) {
@@ -499,6 +502,9 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
       queryClient.invalidateQueries({ queryKey: HISTORY_KEY });
       queryClient.invalidateQueries({ queryKey: ANALYTICS_KEY });
     } catch (err) {
+      if (sendGenerationRef.current[targetTabId] !== sendGen) {
+        return;
+      }
       const isCanceled =
         controller.signal.aborted ||
         axios.isCancel(err) ||

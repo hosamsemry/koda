@@ -239,4 +239,25 @@ describe("Pass-2 Full Audit Frontend Regressions", () => {
     expect(updated.savedRequestId).toBe("req-1");
     expect(updated.isDirty).toBe(true);
   });
+
+  it("Canceling AbortSignal dismisses a pending SecretHostPrompt and aborts postWithSecretHostConfirmation", async () => {
+    vi.spyOn(apiClient, "post").mockRejectedValueOnce(confirmationError("new.example.com"));
+
+    const controller = new AbortController();
+    const promise = postWithSecretHostConfirmation(
+      "/execution/send/",
+      { url: "https://new.example.com" },
+      { signal: controller.signal }
+    );
+
+    await waitFor(() => {
+      expect(useSecretHostPrompt.getState().pending?.host).toBe("new.example.com");
+    });
+
+    controller.abort();
+
+    await expect(promise).rejects.toMatchObject({ name: "CanceledError" });
+    expect(useSecretHostPrompt.getState().pending).toBeNull();
+    expect(useSecretHostPrompt.getState().queue).toHaveLength(0);
+  });
 });
