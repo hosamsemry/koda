@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import logging
 from datetime import timedelta
@@ -37,8 +39,16 @@ from apps.workspaces.models import Workspace
 logger = logging.getLogger(__name__)
 
 
+def _sanitize_csv_cell(value: Any) -> str:
+    """Neutralize spreadsheet formula injection on exported CSV text cells."""
+    text = "" if value is None else str(value)
+    if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + text
+    return text
+
+
 class MonitorService:
-    """CRUD, Celery Beat IntervalSchedule sync, uptime stats, and alert acknowledgements."""
+    """CRUD, Celery Beat IntervalSchedule sync, uptime stats, exports, and webhook alerts."""
 
     @classmethod
     @transaction.atomic
@@ -66,6 +76,7 @@ class MonitorService:
             is_active=bool(validated_data.get("is_active", True)),
             failure_threshold=validated_data.get("failure_threshold", 2),
             latency_threshold_ms=validated_data.get("latency_threshold_ms"),
+            webhook_url=str(validated_data.get("webhook_url") or "").strip(),
         )
         cls._sync_periodic_task(monitor)
         return monitor
@@ -118,12 +129,128 @@ class MonitorService:
         if "latency_threshold_ms" in validated_data:
             monitor.latency_threshold_ms = validated_data["latency_threshold_ms"]
             update_fields.append("latency_threshold_ms")
+        if "webhook_url" in validated_data:
+            monitor.webhook_url = str(validated_data["webhook_url"] or "").strip()
+            update_fields.append("webhook_url")
 
         if update_fields:
             update_fields.append("updated_at")
             monitor.save(update_fields=update_fields)
         cls._sync_periodic_task(monitor)
         return monitor
+
+    @classmethod
+    @transaction.atomic
+    def duplicate_monitor(cls, monitor: Monitor) -> Monitor:
+        """Clone a monitor configuration in paused state so copies don't immediately poll."""
+        base_name = f"{monitor.name} (Copy)"
+        if len(base_name) > 160:
+            base_name = f"{monitor.name[:153]} (Copy)"
+        return Monitor.objects.create(
+            workspace=monitor.workspace,
+            request=monitor.request,
+            environment=monitor.environment,
+            name=base_name,
+            interval_seconds=monitor.interval_seconds,
+            is_active=False,
+            failure_threshold=monitor.failure_threshold,
+            latency_threshold_ms=monitor.latency_threshold_ms,
+            webhook_url=monitor.webhook_url,
+            current_status=MonitorStatus.UNKNOWN,
+            consecutive_failures=0,
+        )
+
+    @staticmethod
+    def export_checks_csv(monitor: Monitor, *, hours: int = 24, max_rows: int = 5000) -> str:
+        """Export time-windowed MonitorCheck history as RFC 4180 CSV."""
+        cutoff = timezone.now() - timedelta(hours=hours)
+        rows = (
+            MonitorCheck.objects.filter(monitor=monitor, checked_at__gte=cutoff)
+            .order_by("-checked_at")[:max_rows]
+        )
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(
+            [
+                "checked_at",
+                "status_code",
+                "response_time_ms",
+                "is_up",
+                "is_degraded",
+                "assertions_passed",
+                "error_message",
+            ]
+        )
+        for chk in rows:
+            writer.writerow(
+                [
+                    chk.checked_at.isoformat(),
+                    "" if chk.status_code is None else chk.status_code,
+                    chk.response_time_ms,
+                    chk.is_up,
+                    chk.is_degraded,
+                    chk.assertions_passed,
+                    _sanitize_csv_cell(chk.error_message),
+                ]
+            )
+        return buf.getvalue()
+
+    @staticmethod
+    def send_webhook_notification(
+        monitor: Monitor,
+        *,
+        alert_type: str,
+        message: str,
+        status_code: int | None = None,
+        response_time_ms: int | None = None,
+        transport: httpx.BaseTransport | None = None,
+    ) -> dict[str, Any]:
+        """Deliver an SSRF-guarded JSON webhook payload for a monitor alert or test ping."""
+        url = (monitor.webhook_url or "").strip()
+        if not url:
+            raise DomainError(
+                "Monitor has no webhook URL configured.",
+                code="missing_webhook_url",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        payload = {
+            "event": "monitor.alert" if alert_type != "test" else "monitor.webhook_test",
+            "alert_type": alert_type,
+            "monitor_id": str(monitor.id),
+            "monitor_name": monitor.name,
+            "current_status": monitor.current_status,
+            "status_code": status_code,
+            "response_time_ms": response_time_ms,
+            "message": message,
+            "text": f"[Koda Monitor · {alert_type.upper()}] {message}",
+            "timestamp": timezone.now().isoformat(),
+        }
+
+        exec_req = ExecutionRequest(
+            workspace=monitor.workspace,
+            method="POST",
+            url=url,
+            headers=[KeyValueItem(key="Content-Type", value="application/json")],
+            body_type="json",
+            body_raw=json.dumps(payload),
+            timeout_ms=5000,
+            follow_redirects=False,
+            verify_ssl=True,
+            save_history=False,
+        )
+        resp = RequestExecutionService.execute(exec_req, transport=transport)
+        delivered = (
+            not resp.is_error
+            and resp.status_code is not None
+            and 200 <= resp.status_code < 300
+        )
+        return {
+            "delivered": delivered,
+            "status_code": resp.status_code,
+            "response_time_ms": resp.response_time_ms,
+            "error_message": resp.error_message,
+        }
 
     @staticmethod
     @transaction.atomic
@@ -427,6 +554,7 @@ class MonitorRunnerService:
         monitor: Monitor,
         *,
         transport: httpx.BaseTransport | None = None,
+        webhook_transport: httpx.BaseTransport | None = None,
     ) -> MonitorCheck:
         from apps.core.services.crypto import redact_secrets_in_text, scrub_urls_in_text
         from apps.testing.services.runner import (
@@ -619,6 +747,9 @@ class MonitorRunnerService:
                 alert_type=AlertType.HIGH_LATENCY,
             ).exists()
 
+            triggered_alerts: list[MonitorAlert] = []
+            webhook_url = (locked.webhook_url or "").strip()
+
             if not is_up:
                 locked.consecutive_failures += 1
                 if locked.consecutive_failures >= locked.failure_threshold:
@@ -630,14 +761,16 @@ class MonitorRunnerService:
                             alert_type=AlertType.HIGH_LATENCY,
                         ).update(resolved_at=now)
                     if not has_open_down:
-                        MonitorAlert.objects.create(
-                            monitor=locked,
-                            alert_type=AlertType.DOWN,
-                            message=(
-                                f"Monitor '{locked.name}' is DOWN after "
-                                f"{locked.consecutive_failures} consecutive failure(s): "
-                                f"{safe_error_message or 'check failed'}"
-                            ),
+                        triggered_alerts.append(
+                            MonitorAlert.objects.create(
+                                monitor=locked,
+                                alert_type=AlertType.DOWN,
+                                message=(
+                                    f"Monitor '{locked.name}' is DOWN after "
+                                    f"{locked.consecutive_failures} consecutive failure(s): "
+                                    f"{safe_error_message or 'check failed'}"
+                                ),
+                            )
                         )
                 elif locked.current_status == MonitorStatus.UNKNOWN:
                     locked.current_status = MonitorStatus.DEGRADED
@@ -652,13 +785,15 @@ class MonitorRunnerService:
                 if is_degraded:
                     locked.current_status = MonitorStatus.DEGRADED
                     if not has_open_latency:
-                        MonitorAlert.objects.create(
-                            monitor=locked,
-                            alert_type=AlertType.HIGH_LATENCY,
-                            message=(
-                                f"Monitor '{locked.name}' latency ({response_time_ms} ms) "
-                                f"exceeded threshold ({locked.latency_threshold_ms} ms)."
-                            ),
+                        triggered_alerts.append(
+                            MonitorAlert.objects.create(
+                                monitor=locked,
+                                alert_type=AlertType.HIGH_LATENCY,
+                                message=(
+                                    f"Monitor '{locked.name}' latency ({response_time_ms} ms) "
+                                    f"exceeded threshold ({locked.latency_threshold_ms} ms)."
+                                ),
+                            )
                         )
                 else:
                     locked.current_status = MonitorStatus.UP
@@ -668,14 +803,16 @@ class MonitorRunnerService:
                             resolved_at__isnull=True,
                             alert_type__in=[AlertType.DOWN, AlertType.HIGH_LATENCY],
                         ).update(resolved_at=now)
-                        MonitorAlert.objects.create(
-                            monitor=locked,
-                            alert_type=AlertType.RECOVERED,
-                            message=(
-                                f"Monitor '{locked.name}' recovered (HTTP {status_code}, "
-                                f"{response_time_ms} ms)."
-                            ),
-                            resolved_at=now,
+                        triggered_alerts.append(
+                            MonitorAlert.objects.create(
+                                monitor=locked,
+                                alert_type=AlertType.RECOVERED,
+                                message=(
+                                    f"Monitor '{locked.name}' recovered (HTTP {status_code}, "
+                                    f"{response_time_ms} ms)."
+                                ),
+                                resolved_at=now,
+                            )
                         )
 
             locked.save(
@@ -695,6 +832,25 @@ class MonitorRunnerService:
             monitor.last_checked_at = locked.last_checked_at
             monitor.last_response_time_ms = locked.last_response_time_ms
             monitor.last_status_code = locked.last_status_code
+            monitor.webhook_url = webhook_url
+
+        if webhook_url and triggered_alerts:
+            for alert in triggered_alerts:
+                try:
+                    MonitorService.send_webhook_notification(
+                        monitor,
+                        alert_type=alert.alert_type,
+                        message=alert.message,
+                        status_code=status_code,
+                        response_time_ms=response_time_ms,
+                        transport=webhook_transport,
+                    )
+                except Exception:
+                    logger.warning(
+                        "Failed to deliver monitor alert webhook",
+                        extra={"monitor_id": str(monitor.id), "alert_type": alert.alert_type},
+                        exc_info=True,
+                    )
 
         logger.info(
             "Executed monitor health check",

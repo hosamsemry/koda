@@ -1,6 +1,8 @@
+import json
 from datetime import timedelta
 from typing import Any
 
+from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
@@ -146,6 +148,75 @@ class MonitorViewSet(viewsets.ModelViewSet):
             max_points=max_points,
         )
         return Response(payload)
+
+    @action(detail=True, methods=["post"], url_path="duplicate")
+    def duplicate(self, request: Request, pk: str | None = None) -> Response:
+        monitor: Monitor = self.get_object()
+        cloned = MonitorService.duplicate_monitor(monitor)
+        return Response(self.get_serializer(cloned).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"], url_path="test-webhook")
+    def test_webhook(self, request: Request, pk: str | None = None) -> Response:
+        monitor: Monitor = self.get_object()
+        result = MonitorService.send_webhook_notification(
+            monitor,
+            alert_type="test",
+            message=f"Test webhook notification from Koda monitor '{monitor.name}'.",
+            status_code=monitor.last_status_code,
+            response_time_ms=monitor.last_response_time_ms,
+        )
+        return Response(result, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["get"], url_path="export")
+    def export_checks(self, request: Request, pk: str | None = None) -> HttpResponse:
+        monitor: Monitor = self.get_object()
+        try:
+            hours = max(1, min(720, int(request.query_params.get("hours", "24"))))
+        except ValueError:
+            hours = 24
+        export_format = (request.query_params.get("export_format") or "csv").strip().lower()
+        short_id = str(monitor.id)[:8]
+
+        if export_format == "csv":
+            csv_payload = MonitorService.export_checks_csv(monitor, hours=hours)
+            resp = HttpResponse(csv_payload, content_type="text/csv; charset=utf-8")
+            resp["Content-Disposition"] = (
+                f'attachment; filename="monitor-{short_id}-checks-{hours}h.csv"'
+            )
+            return resp
+
+        if export_format == "json":
+            cutoff = timezone.now() - timedelta(hours=hours)
+            rows = list(
+                MonitorCheck.objects.filter(monitor=monitor, checked_at__gte=cutoff).order_by(
+                    "-checked_at"
+                )[:5000]
+            )
+            payload = {
+                "monitor": {
+                    "id": str(monitor.id),
+                    "name": monitor.name,
+                    "request_method": monitor.request.method,
+                    "request_url": monitor.request.url,
+                    "current_status": monitor.current_status,
+                },
+                "hours": hours,
+                "checks": MonitorCheckSerializer(rows, many=True).data,
+            }
+            resp = HttpResponse(
+                json.dumps(payload, indent=2, default=str),
+                content_type="application/json; charset=utf-8",
+            )
+            resp["Content-Disposition"] = (
+                f'attachment; filename="monitor-{short_id}-checks-{hours}h.json"'
+            )
+            return resp
+
+        raise DomainError(
+            f"Unsupported export_format '{export_format}'. Use 'csv' or 'json'.",
+            code="invalid_export_format",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
 
 
 class MonitorAlertViewSet(

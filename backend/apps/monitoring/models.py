@@ -56,6 +56,7 @@ class Monitor(TimeStampedModel):
         blank=True,
         validators=[MinValueValidator(50), MaxValueValidator(120_000)],
     )
+    webhook_url = models.URLField(max_length=1000, blank=True, default="")
     consecutive_failures = models.PositiveIntegerField(default=0)
     current_status = models.CharField(
         max_length=20,

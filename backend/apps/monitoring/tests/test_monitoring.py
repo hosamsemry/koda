@@ -353,3 +353,108 @@ class TestMonitoringAndAlerts:
         assert len(recent) == 2
         assert recent[0]["is_up"] is True
         assert recent[1]["is_up"] is False
+
+    def test_monitor_duplicate_export_and_webhook_alerts(self):
+        import json as pyjson
+        from unittest.mock import patch
+
+        from apps.monitoring.models import MonitorCheck
+
+        # Reject unsafe webhook scheme at validation time
+        bad_resp = self.client.post(
+            "/api/v1/monitoring/monitors/",
+            {
+                "workspace": str(self.ws.id),
+                "request": str(self.req.id),
+                "name": "Bad Webhook Monitor",
+                "webhook_url": "javascript:alert(1)",
+            },
+            format="json",
+        )
+        assert bad_resp.status_code == 400
+
+        monitor = Monitor.objects.create(
+            workspace=self.ws,
+            request=self.req,
+            name="Webhook Monitor",
+            failure_threshold=1,
+            is_active=True,
+            webhook_url="https://hooks.example.test/alerts",
+        )
+
+        # Duplicate clones configuration in paused state
+        dup_resp = self.client.post(f"/api/v1/monitoring/monitors/{monitor.id}/duplicate/")
+        assert dup_resp.status_code == 201
+        dup_data = dup_resp.json()
+        assert dup_data["name"] == "Webhook Monitor (Copy)"
+        assert dup_data["is_active"] is False
+        assert dup_data["webhook_url"] == "https://hooks.example.test/alerts"
+
+        # Alert webhook fires on DOWN and RECOVERED transitions
+        received_payloads: list[dict] = []
+
+        def webhook_handler(req: httpx.Request) -> httpx.Response:
+            received_payloads.append(pyjson.loads(req.content.decode("utf-8")))
+            return httpx.Response(200, json={"ok": True})
+
+        webhook_transport = httpx.MockTransport(webhook_handler)
+        MonitorRunnerService.execute_check(
+            monitor,
+            transport=httpx.MockTransport(lambda r: httpx.Response(503, text="unavailable")),
+            webhook_transport=webhook_transport,
+        )
+        MonitorRunnerService.execute_check(
+            monitor,
+            transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"ok": True})),
+            webhook_transport=webhook_transport,
+        )
+        assert [p["alert_type"] for p in received_payloads] == ["down", "recovered"]
+        assert received_payloads[0]["monitor_name"] == "Webhook Monitor"
+
+        # Test-webhook endpoint delegates to MonitorService.send_webhook_notification
+        with patch(
+            "apps.monitoring.views.MonitorService.send_webhook_notification",
+            return_value={
+                "delivered": True,
+                "status_code": 200,
+                "response_time_ms": 42,
+                "error_message": "",
+            },
+        ) as mock_send:
+            test_resp = self.client.post(f"/api/v1/monitoring/monitors/{monitor.id}/test-webhook/")
+        assert test_resp.status_code == 200
+        assert test_resp.json()["delivered"] is True
+        mock_send.assert_called_once()
+
+        # Blank webhook returns 400 on test-webhook
+        no_hook = Monitor.objects.create(
+            workspace=self.ws, request=self.req, name="No Hook", is_active=False
+        )
+        missing_resp = self.client.post(f"/api/v1/monitoring/monitors/{no_hook.id}/test-webhook/")
+        assert missing_resp.status_code == 400
+
+        # CSV & JSON check history export (including formula neutralization)
+        MonitorCheck.objects.create(
+            monitor=monitor,
+            status_code=500,
+            response_time_ms=99,
+            is_up=False,
+            error_message="=CMD('bad')",
+        )
+        csv_resp = self.client.get(
+            f"/api/v1/monitoring/monitors/{monitor.id}/export/",
+            {"hours": 24, "export_format": "csv"},
+        )
+        assert csv_resp.status_code == 200
+        assert "text/csv" in csv_resp["Content-Type"]
+        csv_text = csv_resp.content.decode("utf-8")
+        assert "checked_at,status_code,response_time_ms" in csv_text
+        assert "'=CMD('bad')" in csv_text
+
+        json_resp = self.client.get(
+            f"/api/v1/monitoring/monitors/{monitor.id}/export/",
+            {"hours": 24, "export_format": "json"},
+        )
+        assert json_resp.status_code == 200
+        assert "application/json" in json_resp["Content-Type"]
+        assert len(json_resp.json()["checks"]) == 3

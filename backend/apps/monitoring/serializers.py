@@ -1,5 +1,6 @@
 from rest_framework import serializers
 
+from apps.execution.services.url_guard import UrlSafetyError, UrlSafetyService
 from apps.monitoring.models import Monitor, MonitorAlert, MonitorCheck
 from apps.monitoring.services.monitoring import MonitorService
 from apps.workspaces.models import Workspace
@@ -41,6 +42,13 @@ class MonitorAlertSerializer(serializers.ModelSerializer):
 
 class MonitorSerializer(serializers.ModelSerializer):
     name = serializers.CharField(max_length=160, trim_whitespace=True)
+    webhook_url = serializers.CharField(
+        max_length=1000,
+        required=False,
+        allow_blank=True,
+        default="",
+        trim_whitespace=True,
+    )
     request_name = serializers.CharField(source="request.name", read_only=True)
     request_method = serializers.CharField(source="request.method", read_only=True)
     request_url = serializers.CharField(source="request.url", read_only=True)
@@ -67,6 +75,7 @@ class MonitorSerializer(serializers.ModelSerializer):
             "is_active",
             "failure_threshold",
             "latency_threshold_ms",
+            "webhook_url",
             "consecutive_failures",
             "current_status",
             "last_checked_at",
@@ -93,6 +102,16 @@ class MonitorSerializer(serializers.ModelSerializer):
         if not value.strip():
             raise serializers.ValidationError("Monitor name cannot be blank.")
         return value.strip()
+
+    def validate_webhook_url(self, value: str) -> str:
+        cleaned = (value or "").strip()
+        if not cleaned:
+            return ""
+        try:
+            UrlSafetyService.validate_and_prepare(cleaned)
+        except UrlSafetyError as exc:
+            raise serializers.ValidationError(exc.message) from exc
+        return cleaned
 
     def get_assertion_count(self, obj: Monitor) -> int:
         return sum(1 for a in obj.request.assertions.all() if a.enabled)
