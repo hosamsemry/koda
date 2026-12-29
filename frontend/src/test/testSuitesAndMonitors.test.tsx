@@ -662,4 +662,283 @@ describe("Phase 1 Test Suites & Monitors UX and Reliability Fixes", () => {
     fireEvent.click(checkCell.closest("tr")!);
     expect(await screen.findByText(/json_path\(\$\.healthy\) eq true/)).toBeInTheDocument();
   });
+
+  it("TestSuiteWorkspace shows suite stability trend, compares runs with regression diff, filters steps, and exports JUnit/JSON", async () => {
+    const runNew: TestRunDetail = {
+      id: "run-new",
+      test_suite: "suite-1",
+      test_suite_name: "Auth Smoke",
+      environment: null,
+      environment_name: null,
+      trigger: "manual",
+      status: "failed",
+      total_steps: 2,
+      passed_steps: 1,
+      failed_steps: 1,
+      skipped_steps: 0,
+      total_duration_ms: 210,
+      started_at: "2026-12-29T10:05:00Z",
+      finished_at: "2026-12-29T10:05:01Z",
+      created_at: "2026-12-29T10:05:00Z",
+      step_results: [
+        {
+          id: "sr-1",
+          step: "step-1",
+          request_name: "Health",
+          method: "GET",
+          resolved_url: "https://api.example.test/health",
+          status: "passed",
+          status_code: 200,
+          response_time_ms: 60,
+          assertion_results: [],
+          extracted_var_names: [],
+          error_message: "",
+          position: 0,
+        },
+        {
+          id: "sr-2",
+          step: "step-2",
+          request_name: "Checkout",
+          method: "POST",
+          resolved_url: "https://api.example.test/checkout",
+          status: "failed",
+          status_code: 500,
+          response_time_ms: 150,
+          assertion_results: [],
+          extracted_var_names: [],
+          error_message: "HTTP 500",
+          position: 1,
+        },
+      ],
+    };
+
+    const runOld: TestRunDetail = {
+      ...runNew,
+      id: "run-old",
+      status: "passed",
+      passed_steps: 2,
+      failed_steps: 0,
+      total_duration_ms: 150,
+      started_at: "2026-12-29T09:50:00Z",
+      step_results: [
+        { ...runNew.step_results[0], id: "sr-old-1", response_time_ms: 50 },
+        {
+          ...runNew.step_results[1],
+          id: "sr-old-2",
+          status: "passed",
+          status_code: 200,
+          response_time_ms: 100,
+          error_message: "",
+        },
+      ],
+    };
+
+    const exportedUrls: string[] = [];
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:mock-report");
+    URL.revokeObjectURL = vi.fn();
+
+    vi.spyOn(apiClient, "get").mockImplementation(async (url, config) => {
+      if (url === "/collections/tree/") return { data: [] };
+      if (url === "/testing/runs/") {
+        return { data: { results: [runNew, runOld], count: 2, next: null, previous: null } };
+      }
+      if (url === "/testing/suites/suite-1/stats/") {
+        return {
+          data: {
+            total_runs: 2,
+            passed_runs: 1,
+            failed_runs: 1,
+            pass_rate_pct: 50.0,
+            avg_duration_ms: 180,
+            flaky_steps: [
+              {
+                method: "POST",
+                request_name: "Checkout",
+                passed_count: 1,
+                failed_count: 1,
+                pass_rate_pct: 50.0,
+              },
+            ],
+            runs: [
+              {
+                id: "run-old",
+                status: "passed",
+                trigger: "manual",
+                total_steps: 2,
+                passed_steps: 2,
+                failed_steps: 0,
+                skipped_steps: 0,
+                total_duration_ms: 150,
+                started_at: "2026-12-29T09:50:00Z",
+                created_at: "2026-12-29T09:50:00Z",
+              },
+              {
+                id: "run-new",
+                status: "failed",
+                trigger: "manual",
+                total_steps: 2,
+                passed_steps: 1,
+                failed_steps: 1,
+                skipped_steps: 0,
+                total_duration_ms: 210,
+                started_at: "2026-12-29T10:05:00Z",
+                created_at: "2026-12-29T10:05:00Z",
+              },
+            ],
+          },
+        };
+      }
+      if (url === "/testing/runs/run-old/") return { data: runOld };
+      if (url === "/testing/runs/run-new/export/") {
+        const params = (config?.params ?? {}) as Record<string, unknown>;
+        exportedUrls.push(String(params.export_format));
+        return { data: "<testsuite/>" };
+      }
+      return { data: [] };
+    });
+
+    try {
+      renderWithQueryClient(
+        <TestSuiteWorkspace
+          workspaceId="ws-1"
+          suite={BASE_SUITE}
+          environments={[]}
+          initialRun={runNew}
+          onBackToBuilder={() => {}}
+        />
+      );
+
+      // Suite Trend & flaky badge
+      expect(await screen.findByText(/50% pass/)).toBeInTheDocument();
+      expect(screen.getByText(/1 flaky step/)).toBeInTheDocument();
+
+      // Compare with previous run reveals regression badge & duration delta
+      const compareSelect = await screen.findByLabelText("Compare with baseline run");
+      fireEvent.change(compareSelect, { target: { value: "run-old" } });
+      expect(await screen.findByText(/1 regression/)).toBeInTheDocument();
+      expect(screen.getByText("Regression")).toBeInTheDocument();
+      expect(screen.getByText(/Duration: \+60 ms/)).toBeInTheDocument();
+
+      // Filter step results to Failed only
+      fireEvent.click(screen.getByRole("button", { name: "Failed (1)" }));
+      expect(screen.queryByText("Health")).not.toBeInTheDocument();
+      expect(screen.getByText("Checkout")).toBeInTheDocument();
+
+      // Export JUnit & JSON
+      fireEvent.click(screen.getByRole("button", { name: "JUnit" }));
+      await waitFor(() => expect(exportedUrls).toEqual(["junit"]));
+      fireEvent.click(screen.getByRole("button", { name: "JSON" }));
+      await waitFor(() => expect(exportedUrls).toEqual(["junit", "json"]));
+    } finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
+  });
+
+  it("MonitorWorkspace duplicates monitor, tests webhook URL, exports CSV/JSON, and cycles live auto-refresh", async () => {
+    const onSelectMonitor = vi.fn();
+    const exportedFormats: string[] = [];
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:mock-checks");
+    URL.revokeObjectURL = vi.fn();
+
+    vi.spyOn(apiClient, "get").mockImplementation(async (url, config) => {
+      if (url === "/collections/tree/") return { data: [] };
+      if (url === "/monitoring/monitors/mon-1/metrics/") {
+        return {
+          data: {
+            hours: 24,
+            stats: {
+              total_checks: 1,
+              up_checks: 1,
+              degraded_checks: 0,
+              down_checks: 0,
+              uptime_pct: 100,
+              avg_response_time_ms: 80,
+              p95_response_time_ms: 80,
+              max_response_time_ms: 80,
+            },
+            points: [],
+          },
+        };
+      }
+      if (url === "/monitoring/monitors/mon-1/checks/") {
+        return { data: [], headers: { "x-total-count": "0" } };
+      }
+      if (url === "/monitoring/monitors/mon-1/export/") {
+        const params = (config?.params ?? {}) as Record<string, unknown>;
+        exportedFormats.push(String(params.export_format));
+        return { data: "checked_at,status_code\n" };
+      }
+      if (url === "/monitoring/alerts/") return { data: [] };
+      return { data: [] };
+    });
+
+    const patchSpy = vi.spyOn(apiClient, "patch").mockResolvedValue({
+      data: { ...BASE_MONITOR, webhook_url: "https://hooks.example.test/slack" },
+    });
+    const postSpy = vi.spyOn(apiClient, "post").mockImplementation(async (url) => {
+      if (url === "/monitoring/monitors/mon-1/test-webhook/") {
+        return {
+          data: { delivered: true, status_code: 200, response_time_ms: 35, error_message: "" },
+        };
+      }
+      if (url === "/monitoring/monitors/mon-1/duplicate/") {
+        return { data: { ...BASE_MONITOR, id: "mon-copy", name: "API Health (Copy)" } };
+      }
+      return { data: {} };
+    });
+
+    try {
+      renderWithQueryClient(
+        <MonitorWorkspace
+          workspaceId="ws-1"
+          monitor={BASE_MONITOR}
+          environments={[]}
+          onBackToBuilder={() => {}}
+          onSelectMonitor={onSelectMonitor}
+        />
+      );
+
+      // Cycle live polling toggle: Live 30s -> Live Off -> Live 10s
+      const liveBtn = screen.getByLabelText("Toggle live auto-refresh");
+      expect(liveBtn).toHaveTextContent("Live 30s");
+      fireEvent.click(liveBtn);
+      expect(liveBtn).toHaveTextContent("Live Off");
+      fireEvent.click(liveBtn);
+      expect(liveBtn).toHaveTextContent("Live 10s");
+
+      // Enter webhook URL and click Test Webhook (auto-saves then sends test ping)
+      const webhookInput = screen.getByLabelText("Alert webhook URL");
+      fireEvent.change(webhookInput, { target: { value: "https://hooks.example.test/slack" } });
+      fireEvent.click(screen.getByRole("button", { name: /Test Webhook/i }));
+
+      expect(await screen.findByText(/Delivered · HTTP 200 \(35 ms\)/)).toBeInTheDocument();
+      expect(patchSpy).toHaveBeenCalledWith(
+        "/monitoring/monitors/mon-1/",
+        expect.objectContaining({ webhook_url: "https://hooks.example.test/slack" })
+      );
+      expect(postSpy).toHaveBeenCalledWith(
+        "/monitoring/monitors/mon-1/test-webhook/",
+        {},
+        expect.any(Object)
+      );
+
+      // Duplicate monitor selects cloned monitor ID
+      fireEvent.click(screen.getByLabelText("Duplicate monitor"));
+      await waitFor(() => expect(onSelectMonitor).toHaveBeenCalledWith("mon-copy"));
+
+      // Export checks CSV & JSON
+      fireEvent.click(screen.getByRole("button", { name: "CSV" }));
+      await waitFor(() => expect(exportedFormats).toEqual(["csv"]));
+      fireEvent.click(screen.getByRole("button", { name: "JSON" }));
+      await waitFor(() => expect(exportedFormats).toEqual(["csv", "json"]));
+    } finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
+  });
 });
