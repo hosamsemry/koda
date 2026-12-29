@@ -1,9 +1,20 @@
-import { Clock, FlaskConical, Loader2, Play, Plus, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import {
+  Clock,
+  Copy,
+  FlaskConical,
+  LayoutGrid,
+  Loader2,
+  Play,
+  Plus,
+  Search,
+  Trash2,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   useCreateTestSuite,
   useDeleteTestSuite,
+  useDuplicateTestSuite,
   useRunTestSuite,
   useTestSuites,
 } from "../../hooks/useTesting";
@@ -17,6 +28,8 @@ interface TestSuitesPanelProps {
   onSelectSuite: (id: string | null) => void;
   onQuickRunComplete: (suiteId: string, run: TestRunDetail) => void;
 }
+
+type SuiteFilter = "all" | "passing" | "failing" | "scheduled";
 
 function statusDotClass(status?: string): string {
   if (status === "passed") return "bg-emerald-400";
@@ -35,18 +48,38 @@ export function TestSuitesPanel({
   const { data: suites = [], isLoading } = useTestSuites(workspaceId);
   const createSuite = useCreateTestSuite();
   const deleteSuite = useDeleteTestSuite();
+  const duplicateSuite = useDuplicateTestSuite();
   const runSuite = useRunTestSuite();
 
   const [createOpen, setCreateOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<TestSuite | null>(null);
   const [runningSuiteId, setRunningSuiteId] = useState<string | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<SuiteFilter>("all");
   const activeWorkspaceIdRef = useRef(workspaceId);
   activeWorkspaceIdRef.current = workspaceId;
 
   useEffect(() => {
     setRunError(null);
+    setSearch("");
+    setFilter("all");
   }, [workspaceId]);
+
+  const filteredSuites = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return suites.filter((s) => {
+      if (q && !s.name.toLowerCase().includes(q) && !s.description.toLowerCase().includes(q)) {
+        return false;
+      }
+      if (filter === "passing") return s.latest_run?.status === "passed";
+      if (filter === "failing") {
+        return s.latest_run?.status === "failed" || s.latest_run?.status === "error";
+      }
+      if (filter === "scheduled") return s.schedule_enabled;
+      return true;
+    });
+  }, [suites, search, filter]);
 
   async function handleQuickRun(suite: TestSuite) {
     if (runningSuiteId !== null) return;
@@ -71,15 +104,63 @@ export function TestSuitesPanel({
 
   return (
     <div className="flex h-full flex-col">
-      <div className="border-b border-slate-800 p-2.5">
-        <button
-          type="button"
-          onClick={() => setCreateOpen(true)}
-          className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-500/15 px-2.5 py-1.5 text-xs font-medium text-emerald-300 ring-1 ring-emerald-500/30 hover:bg-emerald-500/25"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          New Test Suite
-        </button>
+      <div className="space-y-2 border-b border-slate-800 p-2.5">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setCreateOpen(true)}
+            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-500/15 px-2.5 py-1.5 text-xs font-medium text-emerald-300 ring-1 ring-emerald-500/30 hover:bg-emerald-500/25"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            New Test Suite
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectSuite(null)}
+            title="Test Suites Overview"
+            aria-label="Test Suites Overview"
+            className={`rounded-lg border px-2 py-1.5 text-xs transition-colors ${
+              selectedSuiteId === null
+                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                : "border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <LayoutGrid className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        {suites.length > 0 && (
+          <>
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Filter suites..."
+                aria-label="Filter test suites"
+                className="w-full rounded-lg border border-slate-800 bg-slate-950 py-1 pr-2.5 pl-8 text-xs text-slate-100 placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+
+            <div className="flex items-center gap-1 text-[10px]">
+              {(["all", "passing", "failing", "scheduled"] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setFilter(tab)}
+                  className={`flex-1 rounded px-1.5 py-0.5 capitalize transition-colors ${
+                    filter === tab
+                      ? "bg-slate-800 font-medium text-emerald-300"
+                      : "text-slate-500 hover:text-slate-300"
+                  }`}
+                >
+                  {tab}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
       </div>
 
       {runError && (
@@ -102,8 +183,12 @@ export function TestSuitesPanel({
               Chain saved requests sequentially with assertions & schedules.
             </p>
           </div>
+        ) : filteredSuites.length === 0 ? (
+          <div className="p-6 text-center text-xs text-slate-500">
+            No suites match the current filter.
+          </div>
         ) : (
-          suites.map((suite) => {
+          filteredSuites.map((suite) => {
             const active = suite.id === selectedSuiteId;
             const enabledCount = suite.steps.filter((s) => s.enabled).length;
             const isRunningThis = runningSuiteId === suite.id;
@@ -187,6 +272,23 @@ export function TestSuitesPanel({
                     ) : (
                       <Play className="h-3.5 w-3.5" />
                     )}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={duplicateSuite.isPending}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setRunError(null);
+                      duplicateSuite.mutate(suite.id, {
+                        onSuccess: (cloned) => onSelectSuite(cloned.id),
+                        onError: (err) => setRunError(extractApiError(err)),
+                      });
+                    }}
+                    title="Duplicate suite"
+                    aria-label={`Duplicate ${suite.name}`}
+                    className="rounded p-1 text-slate-500 opacity-0 transition-opacity hover:bg-slate-700 hover:text-sky-300 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
                   </button>
                   <button
                     type="button"

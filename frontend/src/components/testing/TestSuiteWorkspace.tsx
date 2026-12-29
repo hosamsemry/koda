@@ -2,15 +2,24 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowLeft,
+  ArrowRight,
   ArrowUp,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
+  Copy,
   ExternalLink,
+  FileCode2,
   FlaskConical,
+  FolderPlus,
+  GripVertical,
   Loader2,
   Play,
   Plus,
   Save,
+  Search,
   SkipForward,
   Trash2,
   XCircle,
@@ -18,21 +27,31 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useCollectionsTree } from "../../hooks/useCollections";
+import { fetchHistoryDetail } from "../../hooks/useExecution";
 import {
   useDeleteTestRun,
+  useDuplicateTestSuite,
   useRunTestSuite,
   useTestRunDetail,
   useTestRuns,
   useUpdateTestSuite,
 } from "../../hooks/useTesting";
 import { extractApiError } from "../../lib/api";
-import { formatDuration, methodTextClass, statusBadgeClass } from "../../lib/format";
+import { describeCron } from "../../lib/cronDescribe";
+import {
+  copyToClipboard,
+  formatDuration,
+  methodTextClass,
+  statusBadgeClass,
+  tryFormatJson,
+} from "../../lib/format";
 import type {
   CollectionTreeNode,
   Environment,
   FolderTreeNode,
   SavedRequestSummary,
 } from "../../types/collections";
+import type { HistoryDetailItem } from "../../types/execution";
 import type { TestRunDetail, TestRunStatus, TestSuite, TestSuiteStep } from "../../types/testing";
 import { ConfirmModal } from "../common/Dialogs";
 
@@ -42,19 +61,36 @@ interface TestSuiteWorkspaceProps {
   environments: Environment[];
   initialRun?: TestRunDetail | null;
   onBackToBuilder: () => void;
+  onSelectSuite?: (suiteId: string | null) => void;
   onOpenRequest?: (requestId: string) => void;
   onDirtyChange?: (dirty: boolean) => void;
 }
 
-function flattenRequests(
-  collections: CollectionTreeNode[]
-): { id: string; label: string; summary: SavedRequestSummary }[] {
-  const out: { id: string; label: string; summary: SavedRequestSummary }[] = [];
+interface FlattenedRequest {
+  id: string;
+  group: string;
+  label: string;
+  summary: SavedRequestSummary;
+}
+
+interface CollectionImportGroup {
+  id: string;
+  label: string;
+  requests: SavedRequestSummary[];
+}
+
+function flattenRequests(collections: CollectionTreeNode[]): FlattenedRequest[] {
+  const out: FlattenedRequest[] = [];
 
   function walkFolder(folder: FolderTreeNode, prefix: string) {
     const nextPrefix = `${prefix} / ${folder.name}`;
     for (const req of folder.requests) {
-      out.push({ id: req.id, label: `${nextPrefix} / [${req.method}] ${req.name}`, summary: req });
+      out.push({
+        id: req.id,
+        group: nextPrefix,
+        label: `${nextPrefix} / [${req.method}] ${req.name}`,
+        summary: req,
+      });
     }
     for (const sub of folder.subfolders) {
       walkFolder(sub, nextPrefix);
@@ -63,13 +99,51 @@ function flattenRequests(
 
   for (const col of collections) {
     for (const req of col.requests) {
-      out.push({ id: req.id, label: `${col.name} / [${req.method}] ${req.name}`, summary: req });
+      out.push({
+        id: req.id,
+        group: col.name,
+        label: `${col.name} / [${req.method}] ${req.name}`,
+        summary: req,
+      });
     }
     for (const fld of col.folders) {
       walkFolder(fld, col.name);
     }
   }
   return out;
+}
+
+function buildImportGroups(collections: CollectionTreeNode[]): CollectionImportGroup[] {
+  const groups: CollectionImportGroup[] = [];
+
+  function gatherFolderRequests(folder: FolderTreeNode): SavedRequestSummary[] {
+    return [
+      ...folder.requests,
+      ...folder.subfolders.flatMap((sub) => gatherFolderRequests(sub)),
+    ];
+  }
+
+  function walkFolder(folder: FolderTreeNode, prefix: string) {
+    const label = `${prefix} / ${folder.name}`;
+    const allReqs = gatherFolderRequests(folder);
+    if (allReqs.length > 0) {
+      groups.push({ id: `fld:${folder.id}`, label, requests: allReqs });
+    }
+    for (const sub of folder.subfolders) {
+      walkFolder(sub, label);
+    }
+  }
+
+  for (const col of collections) {
+    const colAll = [...col.requests, ...col.folders.flatMap((f) => gatherFolderRequests(f))];
+    if (colAll.length > 0) {
+      groups.push({ id: `col:${col.id}`, label: col.name, requests: colAll });
+    }
+    for (const fld of col.folders) {
+      walkFolder(fld, col.name);
+    }
+  }
+  return groups;
 }
 
 const CRON_PRESETS = [
@@ -97,18 +171,132 @@ function serializeStepSignature(stepList: TestSuiteStep[]): string {
   );
 }
 
+function StepResponseInspector({ historyId }: { historyId: string }) {
+  const [detail, setDetail] = useState<HistoryDetailItem | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [tab, setTab] = useState<"body" | "headers">("body");
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setLoadError(null);
+    void fetchHistoryDetail(historyId)
+      .then((res) => {
+        if (!cancelled) setDetail(res);
+      })
+      .catch((err) => {
+        if (!cancelled) setLoadError(extractApiError(err));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [historyId]);
+
+  if (loading) {
+    return (
+      <div className="mt-2.5 flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 text-[11px] text-slate-400">
+        <Loader2 className="h-3 w-3 animate-spin" />
+        Loading response payload...
+      </div>
+    );
+  }
+
+  if (loadError || !detail) {
+    return (
+      <div className="mt-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-300">
+        {loadError || "Response history entry is no longer available."}
+      </div>
+    );
+  }
+
+  const formattedBody = detail.response_body
+    ? tryFormatJson(detail.response_body).formatted
+    : "";
+  const headerEntries = Object.entries(detail.response_headers ?? {});
+
+  return (
+    <div className="mt-2.5 overflow-hidden rounded-lg border border-slate-800 bg-slate-950/90">
+      <div className="flex items-center justify-between border-b border-slate-800 px-2.5 py-1.5 text-[10px]">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setTab("body")}
+            className={`rounded px-2 py-0.5 ${
+              tab === "body" ? "bg-slate-800 font-medium text-emerald-300" : "text-slate-400"
+            }`}
+          >
+            Response Body
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab("headers")}
+            className={`rounded px-2 py-0.5 ${
+              tab === "headers" ? "bg-slate-800 font-medium text-emerald-300" : "text-slate-400"
+            }`}
+          >
+            Headers ({headerEntries.length})
+          </button>
+        </div>
+        {tab === "body" && formattedBody && (
+          <button
+            type="button"
+            onClick={() => {
+              void copyToClipboard(formattedBody).then(() => {
+                setCopied(true);
+                window.setTimeout(() => setCopied(false), 1200);
+              });
+            }}
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+          >
+            {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+            {copied ? "Copied" : "Copy"}
+          </button>
+        )}
+      </div>
+
+      {tab === "body" ? (
+        formattedBody ? (
+          <pre className="max-h-56 overflow-auto p-2.5 font-mono text-[11px] whitespace-pre-wrap break-all text-slate-300">
+            {formattedBody}
+          </pre>
+        ) : (
+          <div className="p-3 text-center text-[11px] text-slate-500">Empty response body.</div>
+        )
+      ) : headerEntries.length === 0 ? (
+        <div className="p-3 text-center text-[11px] text-slate-500">No response headers.</div>
+      ) : (
+        <div className="max-h-48 divide-y divide-slate-800/60 overflow-auto font-mono text-[11px]">
+          {headerEntries.map(([k, v]) => (
+            <div key={k} className="grid grid-cols-[140px_1fr] gap-2 px-2.5 py-1">
+              <span className="truncate text-slate-400">{k}</span>
+              <span className="break-all text-slate-200">{String(v)}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function TestSuiteWorkspace({
   workspaceId,
   suite,
   environments,
   initialRun,
   onBackToBuilder,
+  onSelectSuite,
   onOpenRequest,
   onDirtyChange,
 }: TestSuiteWorkspaceProps) {
   const { data: collections = [] } = useCollectionsTree(workspaceId);
   const { data: runs = [] } = useTestRuns(suite.id);
   const updateSuite = useUpdateTestSuite();
+  const duplicateSuite = useDuplicateTestSuite();
   const runSuite = useRunTestSuite();
   const deleteTestRun = useDeleteTestRun();
 
@@ -119,7 +307,13 @@ export function TestSuiteWorkspace({
   const [scheduleEnabled, setScheduleEnabled] = useState(suite.schedule_enabled);
   const [cronExpression, setCronExpression] = useState(suite.cron_expression || "*/15 * * * *");
   const [steps, setSteps] = useState<TestSuiteStep[]>(suite.steps);
-  const [requestToAdd, setRequestToAdd] = useState("");
+  const [pickerSearch, setPickerSearch] = useState("");
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [importGroupId, setImportGroupId] = useState("");
+  const [expandedSteps, setExpandedSteps] = useState<Record<number, boolean>>({});
+  const [inspectedHistoryIds, setInspectedHistoryIds] = useState<Record<string, boolean>>({});
+  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(
     initialRun && initialRun.test_suite === suite.id
       ? initialRun.id
@@ -134,6 +328,7 @@ export function TestSuiteWorkspace({
   const [confirmDeleteRunOpen, setConfirmDeleteRunOpen] = useState(false);
   const activeSuiteIdRef = useRef(suite.id);
   const toastTimerRef = useRef<number | null>(null);
+  const pickerRef = useRef<HTMLDivElement>(null);
 
   activeSuiteIdRef.current = suite.id;
 
@@ -146,7 +341,40 @@ export function TestSuiteWorkspace({
     };
   }, [onDirtyChange]);
 
+  useEffect(() => {
+    function handleOutsideClick(e: MouseEvent) {
+      if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
+        setPickerOpen(false);
+      }
+    }
+    if (pickerOpen) {
+      document.addEventListener("mousedown", handleOutsideClick);
+      return () => document.removeEventListener("mousedown", handleOutsideClick);
+    }
+  }, [pickerOpen]);
+
   const allRequests = useMemo(() => flattenRequests(collections), [collections]);
+  const importGroups = useMemo(() => buildImportGroups(collections), [collections]);
+
+  const groupedPickerResults = useMemo(() => {
+    const q = pickerSearch.trim().toLowerCase();
+    const matched = q
+      ? allRequests.filter(
+          (r) =>
+            r.summary.name.toLowerCase().includes(q) ||
+            r.summary.method.toLowerCase().includes(q) ||
+            r.summary.url.toLowerCase().includes(q) ||
+            r.group.toLowerCase().includes(q)
+        )
+      : allRequests;
+    const map = new Map<string, FlattenedRequest[]>();
+    for (const item of matched) {
+      const list = map.get(item.group) ?? [];
+      list.push(item);
+      map.set(item.group, list);
+    }
+    return Array.from(map.entries());
+  }, [allRequests, pickerSearch]);
 
   useEffect(() => {
     setName(suite.name);
@@ -156,6 +384,8 @@ export function TestSuiteWorkspace({
     setScheduleEnabled(suite.schedule_enabled);
     setCronExpression(suite.cron_expression || "*/15 * * * *");
     setSteps(suite.steps);
+    setExpandedSteps({});
+    setInspectedHistoryIds({});
     setError(null);
     setSavedToast(false);
     setLiveRun(null);
@@ -220,6 +450,24 @@ export function TestSuiteWorkspace({
   }, [isDirty, onDirtyChange]);
 
   const enabledStepCount = useMemo(() => steps.filter((s) => s.enabled).length, [steps]);
+  const cronPreview = useMemo(() => describeCron(cronExpression), [cronExpression]);
+
+  // Compute upstream extracted variables available to each step index for chaining visibility
+  const upstreamVarsByIndex = useMemo(() => {
+    const result: Set<string>[] = [];
+    const seen = new Set<string>();
+    for (const step of steps) {
+      result.push(new Set(seen));
+      if (step.enabled && step.extractors) {
+        for (const ext of step.extractors) {
+          if (ext.enabled && ext.target_variable.trim()) {
+            seen.add(ext.target_variable.trim());
+          }
+        }
+      }
+    }
+    return result;
+  }, [steps]);
 
   const matchingLiveRun =
     liveRun && liveRun.test_suite === suite.id && liveRun.id === selectedRunId ? liveRun : null;
@@ -229,22 +477,36 @@ export function TestSuiteWorkspace({
     matchingLiveRun ??
     (fetchedRunDetail && fetchedRunDetail.test_suite === suite.id ? fetchedRunDetail : null);
 
-  function handleAddStep() {
-    if (!requestToAdd) return;
-    const found = allRequests.find((r) => r.id === requestToAdd);
-    if (!found) return;
+  function appendRequestStep(summary: SavedRequestSummary) {
     setSteps((prev) => [
       ...prev,
       {
-        request: found.id,
-        request_name: found.summary.name,
-        request_method: found.summary.method,
-        request_url: found.summary.url,
+        request: summary.id,
+        request_name: summary.name,
+        request_method: summary.method,
+        request_url: summary.url,
         enabled: true,
         continue_on_failure: false,
       },
     ]);
-    setRequestToAdd("");
+  }
+
+  function handleImportGroup() {
+    if (!importGroupId) return;
+    const group = importGroups.find((g) => g.id === importGroupId);
+    if (!group) return;
+    setSteps((prev) => [
+      ...prev,
+      ...group.requests.map((req) => ({
+        request: req.id,
+        request_name: req.name,
+        request_method: req.method,
+        request_url: req.url,
+        enabled: true,
+        continue_on_failure: false,
+      })),
+    ]);
+    setImportGroupId("");
   }
 
   function moveStep(index: number, dir: -1 | 1) {
@@ -254,6 +516,31 @@ export function TestSuiteWorkspace({
       const next = [...prev];
       const [item] = next.splice(index, 1);
       next.splice(target, 0, item);
+      return next;
+    });
+  }
+
+  function reorderStep(fromIndex: number, toIndex: number) {
+    if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0) return;
+    setSteps((prev) => {
+      if (fromIndex >= prev.length || toIndex >= prev.length) return prev;
+      const next = [...prev];
+      const [item] = next.splice(fromIndex, 1);
+      next.splice(toIndex, 0, item);
+      return next;
+    });
+  }
+
+  function duplicateStep(index: number) {
+    setSteps((prev) => {
+      const source = prev[index];
+      if (!source) return prev;
+      const clone: TestSuiteStep = {
+        ...source,
+        id: undefined,
+      };
+      const next = [...prev];
+      next.splice(index + 1, 0, clone);
       return next;
     });
   }
@@ -270,7 +557,6 @@ export function TestSuiteWorkspace({
         environment: environmentId || null,
         stop_on_failure: stopOnFailure,
         schedule_enabled: scheduleEnabled,
-        // Preserve custom cron expression even when temporarily disabled
         cron_expression: cronExpression.trim(),
         steps: steps.map((s) => ({
           ...(s.id ? { id: s.id } : {}),
@@ -362,6 +648,22 @@ export function TestSuiteWorkspace({
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setError(null);
+              duplicateSuite.mutate(suite.id, {
+                onSuccess: (cloned) => onSelectSuite?.(cloned.id),
+                onError: (err) => setError(extractApiError(err)),
+              });
+            }}
+            disabled={duplicateSuite.isPending}
+            title="Duplicate test suite"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+          >
+            <Copy className="h-3.5 w-3.5" />
+            Duplicate
+          </button>
           <button
             type="button"
             onClick={handleSaveSuite}
@@ -472,6 +774,13 @@ export function TestSuiteWorkspace({
                     aria-label="Cron expression"
                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
                   />
+                  <div
+                    className={`text-[11px] ${
+                      cronPreview.valid ? "text-sky-300" : "text-rose-300"
+                    }`}
+                  >
+                    {cronPreview.summary}
+                  </div>
                   <div className="flex flex-wrap gap-1.5">
                     {CRON_PRESETS.map((p) => (
                       <button
@@ -497,150 +806,357 @@ export function TestSuiteWorkspace({
               </h3>
             </div>
 
-            <div className="mb-3 flex gap-2">
-              <select
-                value={requestToAdd}
-                onChange={(e) => setRequestToAdd(e.target.value)}
-                aria-label="Select saved request to add"
-                className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
-              >
-                <option value="">Select a saved request to append...</option>
-                {allRequests.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.label}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={handleAddStep}
-                disabled={!requestToAdd}
-                className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-300 ring-1 ring-emerald-500/30 hover:bg-emerald-500/25 disabled:opacity-40"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Add Step
-              </button>
+            {/* Searchable Grouped Step Picker */}
+            <div className="mb-2.5 space-y-2">
+              <div ref={pickerRef} className="relative">
+                <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+                <input
+                  type="text"
+                  value={pickerSearch}
+                  onFocus={() => setPickerOpen(true)}
+                  onChange={(e) => {
+                    setPickerSearch(e.target.value);
+                    setPickerOpen(true);
+                  }}
+                  placeholder="Search saved requests by name, method, URL, or collection to add..."
+                  aria-label="Search saved requests to add"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 py-1.5 pr-3 pl-8 text-xs text-slate-100 placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                />
+
+                {pickerOpen && (
+                  <div className="absolute right-0 left-0 z-20 mt-1 max-h-60 overflow-y-auto rounded-lg border border-slate-700 bg-slate-900 shadow-2xl">
+                    {groupedPickerResults.length === 0 ? (
+                      <div className="p-3 text-center text-xs text-slate-500">
+                        {allRequests.length === 0
+                          ? "No saved requests yet — save requests in a Collection first."
+                          : "No matching saved requests."}
+                      </div>
+                    ) : (
+                      groupedPickerResults.map(([groupName, groupItems]) => (
+                        <div key={groupName}>
+                          <div className="sticky top-0 bg-slate-950/95 px-2.5 py-1 text-[10px] font-semibold tracking-wide text-slate-400 uppercase">
+                            {groupName}
+                          </div>
+                          {groupItems.map((item) => (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => {
+                                appendRequestStep(item.summary);
+                                setPickerSearch("");
+                                setPickerOpen(false);
+                              }}
+                              className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-slate-200 hover:bg-emerald-500/15"
+                            >
+                              <div className="flex min-w-0 items-center gap-2">
+                                <span
+                                  className={`w-11 shrink-0 font-mono text-[10px] font-bold ${methodTextClass(
+                                    item.summary.method
+                                  )}`}
+                                >
+                                  {item.summary.method}
+                                </span>
+                                <span className="truncate font-medium">{item.summary.name}</span>
+                              </div>
+                              <Plus className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                            </button>
+                          ))}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Bulk Import Collection / Folder */}
+              {importGroups.length > 0 && (
+                <div className="flex gap-2">
+                  <select
+                    value={importGroupId}
+                    onChange={(e) => setImportGroupId(e.target.value)}
+                    aria-label="Import all requests from collection or folder"
+                    className="min-w-0 flex-1 rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1 text-[11px] text-slate-300 focus:border-emerald-500 focus:outline-none"
+                  >
+                    <option value="">Bulk import Collection or Folder...</option>
+                    {importGroups.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.label} ({g.requests.length} request{g.requests.length === 1 ? "" : "s"})
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={handleImportGroup}
+                    disabled={!importGroupId}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-sky-300 hover:bg-slate-800 disabled:opacity-40"
+                  >
+                    <FolderPlus className="h-3.5 w-3.5" />
+                    Import All
+                  </button>
+                </div>
+              )}
             </div>
 
             {steps.length === 0 ? (
               <div className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-xs text-slate-500">
-                Save requests into a Collection first, then add them here in execution order.
+                Save requests into a Collection first, then search above or bulk-import a Collection
+                to build your test sequence.
               </div>
             ) : (
               <div className="space-y-2">
-                {steps.map((step, idx) => (
-                  <div
-                    key={step.id ?? `${step.request}-${idx}`}
-                    className={`flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/50 px-3 py-2 text-xs ${
-                      step.enabled ? "" : "opacity-60"
-                    }`}
-                  >
-                    <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                      <span className="font-mono text-[10px] text-slate-500">#{idx + 1}</span>
-                      <input
-                        type="checkbox"
-                        checked={step.enabled}
-                        onChange={(e) =>
-                          setSteps((prev) =>
-                            prev.map((s, i) =>
-                              i === idx ? { ...s, enabled: e.target.checked } : s
-                            )
-                          )
-                        }
-                        className="h-3.5 w-3.5 accent-emerald-500"
-                        title="Enable step"
-                        aria-label={`Enable step ${step.request_name ?? idx + 1}`}
-                      />
-                      <span
-                        className={`font-mono text-[10px] font-bold ${
-                          step.request_method ? methodTextClass(step.request_method) : "text-slate-400"
-                        }`}
-                      >
-                        {step.request_method ?? "REQ"}
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate font-medium text-slate-200">
-                          {step.request_name ?? step.request}
-                        </div>
-                        <div className="flex items-center gap-2 font-mono text-[10px] text-slate-500">
-                          <span className="truncate">{step.request_url || "—"}</span>
-                          {step.assertion_count ? (
-                            <span className="shrink-0 text-emerald-400">
-                              {step.assertion_count} assert
-                            </span>
-                          ) : null}
-                          {step.extractor_count ? (
-                            <span className="shrink-0 text-sky-400">
-                              {step.extractor_count} extract
-                            </span>
-                          ) : null}
-                        </div>
-                      </div>
-                    </div>
+                {steps.map((step, idx) => {
+                  const isExpanded = Boolean(expandedSteps[idx]);
+                  const upstreamVars = upstreamVarsByIndex[idx] ?? new Set<string>();
+                  const stepExtracts = (step.extractors ?? []).filter(
+                    (e) => e.enabled && e.target_variable.trim()
+                  );
+                  const stepAssertions = step.assertions ?? [];
+                  const stepRefs = step.referenced_vars ?? [];
+                  const hasExpandableDetails =
+                    stepAssertions.length > 0 || stepExtracts.length > 0 || stepRefs.length > 0;
 
-                    <div className="flex shrink-0 items-center gap-1">
-                      {stopOnFailure && (
-                        <label
-                          className="mr-1 flex cursor-pointer items-center gap-1 text-[10px] text-slate-400"
-                          title="Continue suite even if this step fails"
-                        >
+                  return (
+                    <div
+                      key={step.id ?? `${step.request}-${idx}`}
+                      draggable
+                      onDragStart={() => setDragIndex(idx)}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        if (dragOverIndex !== idx) setDragOverIndex(idx);
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        if (dragIndex !== null) reorderStep(dragIndex, idx);
+                        setDragIndex(null);
+                        setDragOverIndex(null);
+                      }}
+                      onDragEnd={() => {
+                        setDragIndex(null);
+                        setDragOverIndex(null);
+                      }}
+                      className={`rounded-lg border bg-slate-900/50 text-xs transition-colors ${
+                        dragOverIndex === idx && dragIndex !== idx
+                          ? "border-emerald-400 bg-emerald-500/10"
+                          : "border-slate-800"
+                      } ${step.enabled ? "" : "opacity-60"}`}
+                    >
+                      <div className="flex items-center justify-between gap-2 px-3 py-2">
+                        <div className="flex min-w-0 flex-1 items-center gap-2">
+                          <GripVertical
+                            className="h-3.5 w-3.5 shrink-0 cursor-grab text-slate-600 hover:text-slate-400"
+                            aria-hidden="true"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedSteps((prev) => ({ ...prev, [idx]: !prev[idx] }))
+                            }
+                            aria-label={`Toggle details for step ${step.request_name ?? idx + 1}`}
+                            disabled={!hasExpandableDetails}
+                            className="rounded p-0.5 text-slate-500 hover:text-slate-200 disabled:opacity-25"
+                          >
+                            {isExpanded ? (
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            ) : (
+                              <ChevronRight className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                          <span className="font-mono text-[10px] text-slate-500">#{idx + 1}</span>
                           <input
                             type="checkbox"
-                            checked={step.continue_on_failure}
+                            checked={step.enabled}
                             onChange={(e) =>
                               setSteps((prev) =>
                                 prev.map((s, i) =>
-                                  i === idx
-                                    ? { ...s, continue_on_failure: e.target.checked }
-                                    : s
+                                  i === idx ? { ...s, enabled: e.target.checked } : s
                                 )
                               )
                             }
-                            className="h-3 w-3 accent-emerald-500"
+                            className="h-3.5 w-3.5 accent-emerald-500"
+                            title="Enable step"
+                            aria-label={`Enable step ${step.request_name ?? idx + 1}`}
                           />
-                          Continue
-                        </label>
+                          <span
+                            className={`font-mono text-[10px] font-bold ${
+                              step.request_method
+                                ? methodTextClass(step.request_method)
+                                : "text-slate-400"
+                            }`}
+                          >
+                            {step.request_method ?? "REQ"}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate font-medium text-slate-200">
+                              {step.request_name ?? step.request}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] text-slate-500">
+                              <span className="truncate">{step.request_url || "—"}</span>
+                              {step.assertion_count ? (
+                                <span className="shrink-0 text-emerald-400">
+                                  {step.assertion_count} assert
+                                </span>
+                              ) : null}
+                              {step.extractor_count ? (
+                                <span className="shrink-0 text-sky-400">
+                                  {step.extractor_count} extract
+                                </span>
+                              ) : null}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1">
+                          {stopOnFailure && (
+                            <label
+                              className="mr-1 flex cursor-pointer items-center gap-1 text-[10px] text-slate-400"
+                              title="Continue suite even if this step fails"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={step.continue_on_failure}
+                                onChange={(e) =>
+                                  setSteps((prev) =>
+                                    prev.map((s, i) =>
+                                      i === idx
+                                        ? { ...s, continue_on_failure: e.target.checked }
+                                        : s
+                                    )
+                                  )
+                                }
+                                className="h-3 w-3 accent-emerald-500"
+                              />
+                              Continue
+                            </label>
+                          )}
+                          {onOpenRequest && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenRequest(step.request)}
+                              title="Open request in Builder"
+                              aria-label={`Open ${step.request_name ?? "request"} in Builder`}
+                              className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-emerald-300"
+                            >
+                              <ExternalLink className="h-3 w-3" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => duplicateStep(idx)}
+                            title="Duplicate step"
+                            aria-label={`Duplicate step ${step.request_name ?? idx + 1}`}
+                            className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-sky-300"
+                          >
+                            <Copy className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => moveStep(idx, -1)}
+                            aria-label="Move step up"
+                            className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-slate-200 disabled:opacity-30"
+                          >
+                            <ArrowUp className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === steps.length - 1}
+                            onClick={() => moveStep(idx, 1)}
+                            aria-label="Move step down"
+                            className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-slate-200 disabled:opacity-30"
+                          >
+                            <ArrowDown className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSteps((prev) => prev.filter((_, i) => i !== idx))}
+                            aria-label="Remove step"
+                            className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Compact Chaining Strip */}
+                      {(stepRefs.length > 0 || stepExtracts.length > 0) && (
+                        <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-800/60 bg-slate-950/30 px-3 py-1.5 font-mono text-[10px]">
+                          {stepRefs.map((v) => {
+                            const chained = upstreamVars.has(v);
+                            return (
+                              <span
+                                key={`in-${v}`}
+                                title={
+                                  chained
+                                    ? `Chained from an earlier step in this suite`
+                                    : `Resolved from environment/collection/global variables`
+                                }
+                                className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 ${
+                                  chained
+                                    ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
+                                    : "bg-slate-800 text-slate-400"
+                                }`}
+                              >
+                                ← {`{{${v}}}`}
+                              </span>
+                            );
+                          })}
+                          {stepExtracts.map((ext) => (
+                            <span
+                              key={`out-${ext.id}`}
+                              title={`Extracted from ${ext.source}(${ext.expression || "—"})`}
+                              className="inline-flex items-center gap-0.5 rounded bg-sky-500/15 px-1.5 py-0.5 text-sky-300 ring-1 ring-sky-500/30"
+                            >
+                              <ArrowRight className="h-2.5 w-2.5" />
+                              {`{{${ext.target_variable}}}`}
+                            </span>
+                          ))}
+                        </div>
                       )}
-                      {onOpenRequest && (
-                        <button
-                          type="button"
-                          onClick={() => onOpenRequest(step.request)}
-                          title="Open request in Builder"
-                          aria-label={`Open ${step.request_name ?? "request"} in Builder`}
-                          className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-emerald-300"
-                        >
-                          <ExternalLink className="h-3 w-3" />
-                        </button>
+
+                      {/* Expanded Assertions & Extractors Details */}
+                      {isExpanded && hasExpandableDetails && (
+                        <div className="space-y-2 border-t border-slate-800/80 bg-slate-950/60 px-3 py-2.5 text-[11px]">
+                          {stepAssertions.length > 0 && (
+                            <div>
+                              <div className="mb-1 text-[10px] font-semibold text-slate-400 uppercase">
+                                Assertions ({stepAssertions.length})
+                              </div>
+                              <div className="space-y-0.5 font-mono">
+                                {stepAssertions.map((a) => (
+                                  <div
+                                    key={a.id}
+                                    className={`text-slate-300 ${a.enabled ? "" : "line-through opacity-50"}`}
+                                  >
+                                    • {a.target}
+                                    {a.property ? `(${a.property})` : ""} {a.operator}{" "}
+                                    {a.expected_value}
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                          {stepExtracts.length > 0 && (
+                            <div>
+                              <div className="mb-1 text-[10px] font-semibold text-slate-400 uppercase">
+                                Variable Extractors ({stepExtracts.length})
+                              </div>
+                              <div className="space-y-0.5 font-mono">
+                                {stepExtracts.map((ext) => (
+                                  <div key={ext.id} className="text-sky-300">
+                                    • {ext.source}
+                                    {ext.expression ? `(${ext.expression})` : ""} →{" "}
+                                    {`{{${ext.target_variable}}}`}
+                                    {ext.is_secret ? " [secret]" : ""}
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
                       )}
-                      <button
-                        type="button"
-                        disabled={idx === 0}
-                        onClick={() => moveStep(idx, -1)}
-                        aria-label="Move step up"
-                        className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-slate-200 disabled:opacity-30"
-                      >
-                        <ArrowUp className="h-3 w-3" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={idx === steps.length - 1}
-                        onClick={() => moveStep(idx, 1)}
-                        aria-label="Move step down"
-                        className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-slate-200 disabled:opacity-30"
-                      >
-                        <ArrowDown className="h-3 w-3" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setSteps((prev) => prev.filter((_, i) => i !== idx))}
-                        aria-label="Remove step"
-                        className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                      </button>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -656,7 +1172,10 @@ export function TestSuiteWorkspace({
               <div className="flex items-center gap-1.5">
                 <select
                   value={selectedRunId ?? ""}
-                  onChange={(e) => setSelectedRunId(e.target.value || null)}
+                  onChange={(e) => {
+                    setSelectedRunId(e.target.value || null);
+                    setInspectedHistoryIds({});
+                  }}
                   aria-label="Select historical test run"
                   className="rounded-md border border-slate-800 bg-slate-900 px-2 py-1 font-mono text-[11px] text-slate-300"
                 >
@@ -747,107 +1266,133 @@ export function TestSuiteWorkspace({
 
               {/* Per-Step Detailed Results */}
               <div className="space-y-2.5">
-                {activeRun.step_results.map((sr) => (
-                  <div
-                    key={sr.id}
-                    className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 text-xs"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        {sr.status === "passed" ? (
-                          <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                        ) : sr.status === "skipped" ? (
-                          <SkipForward className="h-4 w-4 text-slate-500" />
-                        ) : (
-                          <XCircle className="h-4 w-4 text-rose-400" />
-                        )}
-                        <span className={`font-mono text-[10px] font-bold ${methodTextClass(sr.method)}`}>
-                          {sr.method}
-                        </span>
-                        <span className="font-medium text-slate-100">{sr.request_name}</span>
-                      </div>
-
-                      <div className="flex items-center gap-2 font-mono text-[11px]">
-                        {sr.status !== "skipped" && (
-                          <>
-                            <span
-                              className={`rounded border px-1.5 py-0.2 ${statusBadgeClass(
-                                sr.status_code,
-                                sr.status === "error"
-                              )}`}
-                            >
-                              {sr.status_code ?? "ERR"}
-                            </span>
-                            <span className="text-slate-400">
-                              {formatDuration(sr.response_time_ms)}
-                            </span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-
-                    {sr.resolved_url && (
-                      <div className="mt-1 truncate font-mono text-[11px] text-slate-500">
-                        {sr.resolved_url}
-                      </div>
-                    )}
-
-                    {sr.error_message && (
-                      <div className="mt-2 rounded bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-300">
-                        {sr.error_message}
-                      </div>
-                    )}
-
-                    {sr.extracted_var_names.length > 0 && (
-                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                        <span className="text-[10px] text-slate-500">Extracted:</span>
-                        {sr.extracted_var_names.map((v) => (
+                {activeRun.step_results.map((sr) => {
+                  const inspecting = Boolean(sr.history && inspectedHistoryIds[sr.id]);
+                  return (
+                    <div
+                      key={sr.id}
+                      className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          {sr.status === "passed" ? (
+                            <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                          ) : sr.status === "skipped" ? (
+                            <SkipForward className="h-4 w-4 text-slate-500" />
+                          ) : (
+                            <XCircle className="h-4 w-4 text-rose-400" />
+                          )}
                           <span
-                            key={v}
-                            className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] text-sky-300"
+                            className={`font-mono text-[10px] font-bold ${methodTextClass(sr.method)}`}
                           >
-                            {`{{${v}}}`}
+                            {sr.method}
                           </span>
-                        ))}
-                      </div>
-                    )}
+                          <span className="font-medium text-slate-100">{sr.request_name}</span>
+                        </div>
 
-                    {sr.extraction_warnings && sr.extraction_warnings.length > 0 && (
-                      <div className="mt-2 space-y-1 rounded border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
-                        {sr.extraction_warnings.map((warn, wIdx) => (
-                          <div key={wIdx} className="flex items-start gap-1.5">
-                            <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-amber-400" />
-                            <span>{warn}</span>
-                          </div>
-                        ))}
+                        <div className="flex items-center gap-2 font-mono text-[11px]">
+                          {sr.status !== "skipped" && (
+                            <>
+                              <span
+                                className={`rounded border px-1.5 py-0.2 ${statusBadgeClass(
+                                  sr.status_code,
+                                  sr.status === "error"
+                                )}`}
+                              >
+                                {sr.status_code ?? "ERR"}
+                              </span>
+                              <span className="text-slate-400">
+                                {formatDuration(sr.response_time_ms)}
+                              </span>
+                            </>
+                          )}
+                          {sr.history && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setInspectedHistoryIds((prev) => ({
+                                  ...prev,
+                                  [sr.id]: !prev[sr.id],
+                                }))
+                              }
+                              className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-sans text-[10px] transition-colors ${
+                                inspecting
+                                  ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                                  : "border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800"
+                              }`}
+                            >
+                              <FileCode2 className="h-3 w-3" />
+                              {inspecting ? "Hide Response" : "Inspect Response"}
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    )}
 
-                    {sr.assertion_results.length > 0 && (
-                      <div className="mt-2.5 space-y-1.5 border-t border-slate-800/80 pt-2">
-                        {sr.assertion_results.map((ar, idx) => (
-                          <div key={idx} className="space-y-0.5 font-mono text-[11px]">
-                            <div className="flex items-start justify-between gap-2">
-                              <span className={ar.passed ? "text-emerald-300" : "text-rose-300"}>
-                                {ar.passed ? "✓" : "✗"} {ar.target}
-                                {ar.property ? `(${ar.property})` : ""} {ar.operator}{" "}
-                                {ar.expected}
-                              </span>
-                              <span className="shrink-0 text-slate-500">
-                                actual: {ar.actual}
-                              </span>
+                      {sr.resolved_url && (
+                        <div className="mt-1 truncate font-mono text-[11px] text-slate-500">
+                          {sr.resolved_url}
+                        </div>
+                      )}
+
+                      {sr.error_message && (
+                        <div className="mt-2 rounded bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-300">
+                          {sr.error_message}
+                        </div>
+                      )}
+
+                      {sr.extracted_var_names.length > 0 && (
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] text-slate-500">Extracted:</span>
+                          {sr.extracted_var_names.map((v) => (
+                            <span
+                              key={v}
+                              className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] text-sky-300"
+                            >
+                              {`{{${v}}}`}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {sr.extraction_warnings && sr.extraction_warnings.length > 0 && (
+                        <div className="mt-2 space-y-1 rounded border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
+                          {sr.extraction_warnings.map((warn, wIdx) => (
+                            <div key={wIdx} className="flex items-start gap-1.5">
+                              <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-amber-400" />
+                              <span>{warn}</span>
                             </div>
-                            {!ar.passed && ar.message && (
-                              <div className="pl-3 font-sans text-[11px] text-rose-300/90">
-                                {ar.message}
+                          ))}
+                        </div>
+                      )}
+
+                      {sr.assertion_results.length > 0 && (
+                        <div className="mt-2.5 space-y-1.5 border-t border-slate-800/80 pt-2">
+                          {sr.assertion_results.map((ar, idx) => (
+                            <div key={idx} className="space-y-0.5 font-mono text-[11px]">
+                              <div className="flex items-start justify-between gap-2">
+                                <span className={ar.passed ? "text-emerald-300" : "text-rose-300"}>
+                                  {ar.passed ? "✓" : "✗"} {ar.target}
+                                  {ar.property ? `(${ar.property})` : ""} {ar.operator}{" "}
+                                  {ar.expected}
+                                </span>
+                                <span className="shrink-0 text-slate-500">
+                                  actual: {ar.actual}
+                                </span>
                               </div>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                ))}
+                              {!ar.passed && ar.message && (
+                                <div className="pl-3 font-sans text-[11px] text-rose-300/90">
+                                  {ar.message}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {inspecting && sr.history && <StepResponseInspector historyId={sr.history} />}
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}

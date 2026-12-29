@@ -111,6 +111,20 @@ export function useDeleteTestSuite() {
   });
 }
 
+export function useDuplicateTestSuite() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: string) => {
+      const { data } = await apiClient.post<TestSuite>(`/testing/suites/${id}/duplicate/`);
+      return data;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: TEST_SUITES_KEY });
+      qc.invalidateQueries({ queryKey: ANALYTICS_KEY });
+    },
+  });
+}
+
 export function useRunTestSuite() {
   const qc = useQueryClient();
   return useMutation({

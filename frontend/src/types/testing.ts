@@ -62,6 +62,9 @@ export interface TestSuiteStep {
   continue_on_failure: boolean;
   assertion_count?: number;
   extractor_count?: number;
+  assertions?: AssertionRule[];
+  extractors?: VariableExtractorRule[];
+  referenced_vars?: string[];
 }
 
 export type TestRunStatus = "pending" | "running" | "passed" | "failed" | "error" | "skipped";
@@ -88,6 +91,7 @@ export interface TestRunSummary {
 export interface TestStepResult {
   id: string;
   step: string | null;
+  history?: string | null;
   request_name: string;
   method: HttpMethod;
   resolved_url: string;
