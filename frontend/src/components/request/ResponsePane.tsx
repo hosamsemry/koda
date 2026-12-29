@@ -10,8 +10,10 @@ import {
   Filter,
   KeyRound,
   Loader2,
+  RefreshCw,
   Search,
   Send,
+  Unlink,
   X,
   XCircle,
 } from "lucide-react";
@@ -30,6 +32,12 @@ import { maskTokenPreview, type DetectedToken } from "../../lib/tokenDetector";
 import type { ExecutionResponse } from "../../types/execution";
 import { CodeEditor } from "./CodeEditor";
 
+export interface ActiveTokenSyncInfo {
+  candidatePath: string;
+  prefix: string;
+  scopeLabel?: string;
+}
+
 interface ResponsePaneProps {
   response: ExecutionResponse | null;
   isLoading: boolean;
@@ -42,6 +50,8 @@ interface ResponsePaneProps {
   detectedTokens?: DetectedToken[];
   appliedTokenMessage?: string | null;
   onUseTokenInTabs?: () => void;
+  activeTokenSync?: ActiveTokenSyncInfo | null;
+  onStopTokenSync?: () => void;
 }
 
 type ResponseTab = "body" | "headers" | "tests" | "metrics";
@@ -79,6 +89,8 @@ export function ResponsePane({
   detectedTokens = [],
   appliedTokenMessage = null,
   onUseTokenInTabs,
+  activeTokenSync = null,
+  onStopTokenSync,
 }: ResponsePaneProps) {
   const [activeTab, setActiveTab] = useState<ResponseTab>("body");
   const [prettyMode, setPrettyMode] = useState(true);
@@ -276,6 +288,28 @@ export function ResponsePane({
         <p className="text-[11px] text-slate-600">
           Supports localhost, LAN IPs, and public HTTP/HTTPS endpoints.
         </p>
+        {activeTokenSync && (
+          <div className="mt-2 inline-flex flex-wrap items-center justify-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-[11px] text-emerald-200">
+            <RefreshCw className="h-3 w-3 shrink-0 text-emerald-400" />
+            <span>
+              Auto-sync active for{" "}
+              <code className="rounded bg-slate-950/60 px-1 py-0.5 font-mono text-emerald-300">
+                {activeTokenSync.candidatePath}
+              </code>
+              {activeTokenSync.scopeLabel ? ` (${activeTokenSync.scopeLabel})` : ""}
+            </span>
+            {onStopTokenSync && (
+              <button
+                type="button"
+                onClick={onStopTokenSync}
+                className="inline-flex items-center gap-1 rounded border border-emerald-500/30 bg-slate-950/60 px-1.5 py-0.5 text-[10px] font-medium text-emerald-200 hover:bg-emerald-500/20"
+              >
+                <Unlink className="h-2.5 w-2.5" />
+                Stop
+              </button>
+            )}
+          </div>
+        )}
       </div>
     );
   }
@@ -393,7 +427,7 @@ export function ResponsePane({
         </div>
       </div>
 
-      {/* Opt-in Auth Token Detection Banner */}
+      {/* Opt-in Auth Token Detection & Auto-Sync Banner */}
       {detectedTokens.length > 0 &&
         onUseTokenInTabs &&
         dismissedForResponse !== response && (
@@ -403,13 +437,21 @@ export function ResponsePane({
                 <>
                   <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
                   <span className="font-medium">{appliedTokenMessage}</span>
+                  {activeTokenSync && (
+                    <span className="inline-flex items-center gap-1 rounded border border-emerald-500/30 bg-slate-950/60 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+                      <RefreshCw className="h-2.5 w-2.5" />
+                      Auto-sync
+                    </span>
+                  )}
                 </>
               ) : (
                 <>
                   <KeyRound className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                  <span className="font-medium">Auth token detected</span>
+                  <span className="font-medium">
+                    {activeTokenSync ? "Auto-sync active" : "Auth token detected"}
+                  </span>
                   <span className="rounded bg-slate-950/60 px-1.5 py-0.5 font-mono text-[11px] text-emerald-300">
-                    {detectedTokens[0].path}
+                    {activeTokenSync?.candidatePath ?? detectedTokens[0].path}
                   </span>
                   <span className="font-mono text-[11px] text-slate-400">
                     {maskTokenPreview(detectedTokens[0].token)}
@@ -430,14 +472,67 @@ export function ResponsePane({
                 className="inline-flex items-center gap-1.5 rounded-md bg-emerald-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 hover:bg-emerald-400"
               >
                 <KeyRound className="h-3 w-3" />
-                {appliedTokenMessage ? "Apply to other tabs…" : "Use in other tabs…"}
+                {activeTokenSync
+                  ? "Manage sync…"
+                  : appliedTokenMessage
+                    ? "Apply to other tabs…"
+                    : "Use in other tabs…"}
               </button>
+              {activeTokenSync && onStopTokenSync && (
+                <button
+                  type="button"
+                  onClick={onStopTokenSync}
+                  className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-slate-950/60 px-2 py-1 text-[11px] font-medium text-emerald-200 hover:bg-emerald-500/20"
+                >
+                  <Unlink className="h-3 w-3" />
+                  Stop auto-sync
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setDismissedForResponse(response)}
                 aria-label="Dismiss token suggestion"
                 title="Dismiss"
                 className="rounded p-1 text-emerald-300/70 hover:bg-emerald-500/20 hover:text-emerald-200"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
+      {/* Active Auto-Sync Notice when response does not contain a matching token */}
+      {detectedTokens.length === 0 &&
+        activeTokenSync &&
+        dismissedForResponse !== response && (
+          <div className="mx-3 mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-1.5 text-xs text-slate-300">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <RefreshCw className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+              <span>
+                Auto-sync active for{" "}
+                <code className="rounded bg-slate-950 px-1.5 py-0.5 font-mono text-[11px] text-emerald-300">
+                  {activeTokenSync.candidatePath}
+                </code>{" "}
+                <span className="text-slate-500">(not found in this response)</span>
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {onStopTokenSync && (
+                <button
+                  type="button"
+                  onClick={onStopTokenSync}
+                  className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-[11px] text-slate-300 hover:border-rose-500/40 hover:text-rose-300"
+                >
+                  <Unlink className="h-3 w-3" />
+                  Stop auto-sync
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setDismissedForResponse(response)}
+                aria-label="Dismiss auto-sync notice"
+                title="Dismiss"
+                className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-slate-300"
               >
                 <X className="h-3.5 w-3.5" />
               </button>

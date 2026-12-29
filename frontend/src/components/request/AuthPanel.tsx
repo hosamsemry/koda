@@ -1,4 +1,4 @@
-import { Eye, EyeOff, KeyRound, Loader2 } from "lucide-react";
+import { Eye, EyeOff, KeyRound, Link2, Loader2, RefreshCw, Unlink } from "lucide-react";
 import { useState } from "react";
 
 import { useFetchOAuth2Token } from "../../hooks/useExecution";
@@ -6,6 +6,13 @@ import { extractApiError } from "../../lib/api";
 import type { AuthConfig, AuthType } from "../../types/execution";
 
 const MASKED_PLACEHOLDER = "••••••••";
+
+export interface TargetTokenSyncStatus {
+  state: "linked" | "excluded";
+  sourceTabTitle: string;
+  candidatePath: string;
+  prefix: string;
+}
 
 interface AuthPanelProps {
   tabId: string;
@@ -18,6 +25,9 @@ interface AuthPanelProps {
   onChangeType: (type: AuthType) => void;
   onChangeConfig: (config: AuthConfig) => void;
   onPatchTabAuthConfig: (tabId: string, patch: Partial<AuthConfig>) => void;
+  tokenSyncStatus?: TargetTokenSyncStatus | null;
+  onUnlinkTokenSync?: () => void;
+  onRelinkTokenSync?: () => void;
 }
 
 const AUTH_OPTIONS: { value: AuthType; label: string }[] = [
@@ -39,6 +49,9 @@ export function AuthPanel({
   onChangeType,
   onChangeConfig,
   onPatchTabAuthConfig,
+  tokenSyncStatus = null,
+  onUnlinkTokenSync,
+  onRelinkTokenSync,
 }: AuthPanelProps) {
   const [showSecret, setShowSecret] = useState(false);
   const [oauthMessage, setOauthMessage] = useState<string | null>(null);
@@ -100,6 +113,58 @@ export function AuthPanel({
 
   return (
     <div className="space-y-4 p-4">
+      {tokenSyncStatus?.state === "linked" && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <RefreshCw className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+            <span>
+              Token auto-synced from{" "}
+              <strong className="font-semibold text-emerald-100">
+                {tokenSyncStatus.sourceTabTitle}
+              </strong>
+            </span>
+            <span className="rounded bg-slate-950/60 px-1.5 py-0.5 font-mono text-[11px] text-emerald-300">
+              {tokenSyncStatus.candidatePath}
+            </span>
+          </div>
+          {onUnlinkTokenSync && (
+            <button
+              type="button"
+              onClick={onUnlinkTokenSync}
+              className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-slate-950/60 px-2 py-1 text-[11px] font-medium text-emerald-200 hover:bg-emerald-500/20"
+            >
+              <Unlink className="h-3 w-3" />
+              Unlink
+            </button>
+          )}
+        </div>
+      )}
+
+      {tokenSyncStatus?.state === "excluded" && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-2 text-xs text-slate-400">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <Unlink className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+            <span>
+              Excluded from{" "}
+              <strong className="font-medium text-slate-200">
+                {tokenSyncStatus.sourceTabTitle}
+              </strong>{" "}
+              token auto-sync
+            </span>
+          </div>
+          {onRelinkTokenSync && (
+            <button
+              type="button"
+              onClick={onRelinkTokenSync}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] font-medium text-emerald-300 hover:border-emerald-500/40 hover:bg-emerald-500/10"
+            >
+              <Link2 className="h-3 w-3" />
+              Re-link
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
         <div className="flex items-center gap-3">
           <label htmlFor="auth-type-select" className="text-xs font-medium text-slate-300">

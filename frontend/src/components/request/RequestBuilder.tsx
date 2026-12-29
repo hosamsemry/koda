@@ -51,7 +51,12 @@ import { detectResponseTokens } from "../../lib/tokenDetector";
 import { composeDisplayUrl, syncUrlToQueryParams } from "../../lib/urlParams";
 import { buildResolvedVariableMap } from "../../lib/variablePreview";
 import { DEFAULT_SPLIT_RATIO, useAppStore } from "../../store/useAppStore";
-import { useRequestStore } from "../../store/useRequestStore";
+import {
+  getTokenScopeKey,
+  isRuleSourceTab,
+  isTabExcludedFromRule,
+  useRequestStore,
+} from "../../store/useRequestStore";
 import {
   HTTP_METHODS,
   type BodyType,
@@ -63,7 +68,7 @@ import { SaveRequestModal } from "../collections/SaveRequestModal";
 import { TextInputModal } from "../common/Dialogs";
 import { ResizeHandle } from "../layout/ResizeHandle";
 import { ApplyTokenModal } from "./ApplyTokenModal";
-import { AuthPanel } from "./AuthPanel";
+import { AuthPanel, type TargetTokenSyncStatus } from "./AuthPanel";
 import { CodeEditor } from "./CodeEditor";
 import { CodeSnippetMenu } from "./CodeSnippetMenu";
 import { KeyValueEditor } from "./KeyValueEditor";
@@ -108,6 +113,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
   const {
     tabs,
     activeTabId,
+    tokenSyncRules,
     createTab,
     closeTab,
     reopenLastClosedTab,
@@ -116,6 +122,11 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
     updateTab,
     updateActiveTab,
     applyTokenToTabs,
+    setTokenSyncRule,
+    clearTokenSyncRule,
+    excludeTabFromTokenSync,
+    includeTabInTokenSync,
+    syncTokenFromSourceResponse,
     setTabResponse,
     markTabSaved,
   } = useRequestStore();
@@ -230,6 +241,23 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
     activeAppliedFeedback && activeAppliedFeedback.response === activeTab.response
       ? activeAppliedFeedback.message
       : null;
+
+  const activeScopeKey = getTokenScopeKey(activeCollectionId);
+  const scopeSyncRule = tokenSyncRules[activeScopeKey] ?? null;
+  const isActiveTabSyncSource = Boolean(
+    scopeSyncRule && isRuleSourceTab(scopeSyncRule, activeTab)
+  );
+  const activeTabSyncRule = isActiveTabSyncSource ? scopeSyncRule : null;
+  const otherTabSyncRule = scopeSyncRule && !isActiveTabSyncSource ? scopeSyncRule : null;
+  const targetTokenSyncStatus: TargetTokenSyncStatus | null = useMemo(() => {
+    if (!otherTabSyncRule) return null;
+    return {
+      state: isTabExcludedFromRule(otherTabSyncRule, activeTab) ? "excluded" : "linked",
+      sourceTabTitle: otherTabSyncRule.sourceTabTitle,
+      candidatePath: otherTabSyncRule.candidatePath,
+      prefix: otherTabSyncRule.prefix,
+    };
+  }, [otherTabSyncRule, activeTab]);
 
   const scheduleTimeout = useCallback((fn: () => void, ms: number) => {
     const id = window.setTimeout(() => {
@@ -449,6 +477,25 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
       );
       if (controller.signal.aborted) return;
       setTabResponse(targetTabId, response);
+      const freshTokens = detectResponseTokens(response);
+      if (freshTokens.length > 0) {
+        const syncResult = syncTokenFromSourceResponse(targetTabId, freshTokens);
+        if (syncResult.rule && syncResult.matchedCandidate) {
+          const syncMessage =
+            syncResult.appliedCount > 0
+              ? `Auto-synced ${syncResult.matchedCandidate.path} to ${syncResult.appliedCount} ${
+                  syncResult.appliedCount === 1 ? "tab" : "tabs"
+                }`
+              : `Auto-sync updated ${syncResult.matchedCandidate.path} for new tabs in this scope`;
+          setAppliedTokenFeedback((prev) => ({
+            ...prev,
+            [targetTabId]: {
+              response,
+              message: syncMessage,
+            },
+          }));
+        }
+      }
       queryClient.invalidateQueries({ queryKey: HISTORY_KEY });
       queryClient.invalidateQueries({ queryKey: ANALYTICS_KEY });
     } catch (err) {
@@ -1000,6 +1047,9 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
                     updateTab(targetTabId, { authConfig: { ...target.authConfig, ...patch } });
                   }
                 }}
+                tokenSyncStatus={targetTokenSyncStatus}
+                onUnlinkTokenSync={() => excludeTabFromTokenSync(activeTab.id)}
+                onRelinkTokenSync={() => includeTabInTokenSync(activeTab.id)}
               />
             )}
 
@@ -1216,6 +1266,24 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
             detectedTokens={detectedTokens}
             appliedTokenMessage={appliedTokenMessage}
             onUseTokenInTabs={() => setTokenModalOpen(true)}
+            activeTokenSync={
+              activeTabSyncRule
+                ? {
+                    candidatePath: activeTabSyncRule.candidatePath,
+                    prefix: activeTabSyncRule.prefix,
+                    scopeLabel: tokenScopeLabel,
+                  }
+                : null
+            }
+            onStopTokenSync={() => {
+              clearTokenSyncRule(activeCollectionId);
+              setAppliedTokenFeedback((prev) => {
+                if (!prev[activeTab.id]) return prev;
+                const next = { ...prev };
+                delete next[activeTab.id];
+                return next;
+              });
+            }}
           />
         </div>
       </div>
@@ -1226,6 +1294,8 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
         otherTabs={eligibleTokenTabs}
         scopeLabel={tokenScopeLabel}
         excludedOtherTabsCount={excludedTokenTabsCount}
+        activeSyncRule={activeTabSyncRule}
+        otherSourceRule={otherTabSyncRule}
         onClose={() => setTokenModalOpen(false)}
         onApply={(tabIds, token, prefix) => {
           const count = applyTokenToTabs(tabIds, token, {
@@ -1241,6 +1311,38 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
               },
             }));
           }
+        }}
+        onConfigureSync={(config) => {
+          if (!config) {
+            clearTokenSyncRule(activeCollectionId);
+            return;
+          }
+          setTokenSyncRule({
+            sourceTabId: activeTab.id,
+            candidateId: config.candidateId,
+            candidatePath: config.candidatePath,
+            prefix: config.prefix,
+            excludedTabIds: config.excludedTabIds,
+            lastToken: config.token,
+          });
+          if (eligibleTokenTabs.length === 0) {
+            setAppliedTokenFeedback((prev) => ({
+              ...prev,
+              [activeTab.id]: {
+                response: activeTab.response,
+                message: `Auto-sync saved for ${config.candidatePath} (new tabs will inherit token)`,
+              },
+            }));
+          }
+        }}
+        onStopSync={() => {
+          clearTokenSyncRule(activeCollectionId);
+          setAppliedTokenFeedback((prev) => {
+            if (!prev[activeTab.id]) return prev;
+            const next = { ...prev };
+            delete next[activeTab.id];
+            return next;
+          });
         }}
         onCreateTabWithToken={(token, prefix) => {
           createTab({

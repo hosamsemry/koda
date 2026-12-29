@@ -1,9 +1,18 @@
-import { Eye, EyeOff, KeyRound, Lock, Plus, X } from "lucide-react";
+import { Eye, EyeOff, KeyRound, Lock, Plus, RefreshCw, Unlink, X } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { methodTextClass } from "../../lib/format";
 import type { DetectedToken } from "../../lib/tokenDetector";
-import type { AuthType, RequestTab } from "../../types/execution";
+import { isTabExcludedFromRule } from "../../store/useRequestStore";
+import type { AuthType, RequestTab, TokenSyncRule } from "../../types/execution";
+
+export interface TokenSyncSelection {
+  candidateId: string;
+  candidatePath: string;
+  prefix: string;
+  excludedTabIds: string[];
+  token: string;
+}
 
 interface ApplyTokenModalProps {
   open: boolean;
@@ -11,8 +20,12 @@ interface ApplyTokenModalProps {
   otherTabs: RequestTab[];
   scopeLabel?: string;
   excludedOtherTabsCount?: number;
+  activeSyncRule?: TokenSyncRule | null;
+  otherSourceRule?: TokenSyncRule | null;
   onClose: () => void;
   onApply: (tabIds: string[], token: string, prefix: string) => void;
+  onConfigureSync?: (config: TokenSyncSelection | null) => void;
+  onStopSync?: () => void;
   onCreateTabWithToken?: (token: string, prefix: string) => void;
 }
 
@@ -30,8 +43,12 @@ export function ApplyTokenModal({
   otherTabs,
   scopeLabel,
   excludedOtherTabsCount = 0,
+  activeSyncRule = null,
+  otherSourceRule = null,
   onClose,
   onApply,
+  onConfigureSync,
+  onStopSync,
   onCreateTabWithToken,
 }: ApplyTokenModalProps) {
   const [selectedCandidateId, setSelectedCandidateId] = useState("");
@@ -39,6 +56,7 @@ export function ApplyTokenModal({
   const [prefix, setPrefix] = useState("Bearer");
   const [revealToken, setRevealToken] = useState(false);
   const [selectedTabIds, setSelectedTabIds] = useState<string[]>([]);
+  const [rememberAutoSync, setRememberAutoSync] = useState(true);
   const wasOpenRef = useRef(false);
 
   useEffect(() => {
@@ -48,14 +66,24 @@ export function ApplyTokenModal({
     }
     if (!wasOpenRef.current) {
       wasOpenRef.current = true;
-      const primary = detectedTokens[0];
+      const matchedRuleCandidate = activeSyncRule
+        ? detectedTokens.find((c) => c.id === activeSyncRule.candidateId)
+        : undefined;
+      const primary = matchedRuleCandidate ?? detectedTokens[0];
       setSelectedCandidateId(primary?.id ?? "");
       setTokenValue(primary?.token ?? "");
-      setPrefix(primary?.prefix ?? "Bearer");
+      setPrefix(activeSyncRule?.prefix ?? primary?.prefix ?? "Bearer");
       setRevealToken(false);
-      setSelectedTabIds(otherTabs.map((t) => t.id));
+      setRememberAutoSync(true);
+      if (activeSyncRule) {
+        setSelectedTabIds(
+          otherTabs.filter((t) => !isTabExcludedFromRule(activeSyncRule, t)).map((t) => t.id)
+        );
+      } else {
+        setSelectedTabIds(otherTabs.map((t) => t.id));
+      }
     }
-  }, [open, detectedTokens, otherTabs]);
+  }, [open, detectedTokens, otherTabs, activeSyncRule]);
 
   // While open, only prune IDs of tabs that were closed without overwriting user selections/edits
   useEffect(() => {
@@ -80,6 +108,12 @@ export function ApplyTokenModal({
 
   const allSelected =
     otherTabs.length > 0 && selectedTabIds.length === otherTabs.length;
+  const activeCandidate =
+    detectedTokens.find((cand) => cand.id === selectedCandidateId) ?? null;
+  const canAutoSync = Boolean(
+    activeCandidate && tokenValue.trim() === activeCandidate.token
+  );
+  const uncheckedCount = Math.max(0, otherTabs.length - selectedTabIds.length);
 
   function handleSelectCandidate(candidate: DetectedToken) {
     setSelectedCandidateId(candidate.id);
@@ -104,15 +138,48 @@ export function ApplyTokenModal({
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
     const cleanToken = tokenValue.trim();
-    if (!cleanToken || selectedTabIds.length === 0) return;
-    onApply(selectedTabIds, cleanToken, prefix.trim() || "Bearer");
+    const cleanPrefix = prefix.trim() || "Bearer";
+    if (!cleanToken) return;
+
+    if (otherTabs.length > 0) {
+      if (selectedTabIds.length === 0) return;
+      onApply(selectedTabIds, cleanToken, cleanPrefix);
+    }
+
+    if (onConfigureSync) {
+      if (rememberAutoSync && canAutoSync && activeCandidate) {
+        const excludedTabIds = otherTabs
+          .filter((t) => !selectedTabIds.includes(t.id))
+          .map((t) => t.id);
+        onConfigureSync({
+          candidateId: activeCandidate.id,
+          candidatePath: activeCandidate.path,
+          prefix: cleanPrefix,
+          excludedTabIds,
+          token: cleanToken,
+        });
+      } else if (activeSyncRule && !rememberAutoSync) {
+        onConfigureSync(null);
+      }
+    }
+
     onClose();
   }
 
   function handleCreateNewTab() {
     const cleanToken = tokenValue.trim();
+    const cleanPrefix = prefix.trim() || "Bearer";
     if (!cleanToken || !onCreateTabWithToken) return;
-    onCreateTabWithToken(cleanToken, prefix.trim() || "Bearer");
+    if (onConfigureSync && rememberAutoSync && canAutoSync && activeCandidate) {
+      onConfigureSync({
+        candidateId: activeCandidate.id,
+        candidatePath: activeCandidate.path,
+        prefix: cleanPrefix,
+        excludedTabIds: [],
+        token: cleanToken,
+      });
+    }
+    onCreateTabWithToken(cleanToken, cleanPrefix);
     onClose();
   }
 
@@ -367,27 +434,99 @@ export function ApplyTokenModal({
                 </>
               )}
             </div>
+
+            {/* Collection-Wide Auto-Sync Option */}
+            {onConfigureSync && (
+              <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3">
+                <label
+                  className={`flex items-start gap-2.5 text-xs ${
+                    canAutoSync ? "cursor-pointer text-slate-200" : "cursor-not-allowed text-slate-500"
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={canAutoSync && rememberAutoSync}
+                    disabled={!canAutoSync}
+                    onChange={(e) => setRememberAutoSync(e.target.checked)}
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0 rounded accent-emerald-500"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 font-medium">
+                      <RefreshCw className="h-3 w-3 shrink-0 text-emerald-400" />
+                      <span>Remember &amp; auto-sync future tokens to all tabs in this scope</span>
+                    </div>
+                    <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+                      {!canAutoSync
+                        ? "Manual token edits cannot be auto-synced because they are not extracted from the response."
+                        : rememberAutoSync
+                          ? uncheckedCount > 0
+                            ? `New tokens from ${activeCandidate?.path} will automatically update all open and newly opened tabs in this scope except ${uncheckedCount} unchecked ${uncheckedCount === 1 ? "tab" : "tabs"}.`
+                            : `New tokens from ${activeCandidate?.path} will automatically update all open and newly opened tabs in this scope.`
+                          : activeSyncRule
+                            ? "Unchecking this will stop automatic token updates for this scope."
+                            : "Apply this token once without saving an automatic sync rule."}
+                    </p>
+                    {canAutoSync && rememberAutoSync && otherSourceRule && (
+                      <p className="mt-1.5 text-[11px] text-amber-300">
+                        This will replace &ldquo;{otherSourceRule.sourceTabTitle}&rdquo; as the
+                        auto-sync source for this scope.
+                      </p>
+                    )}
+                  </div>
+                </label>
+              </div>
+            )}
           </div>
 
           {/* Footer */}
-          <div className="flex items-center justify-end gap-2 border-t border-slate-800 px-5 py-3.5">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
-            >
-              Cancel
-            </button>
-            {otherTabs.length > 0 && (
+          <div className="flex items-center justify-between gap-2 border-t border-slate-800 px-5 py-3.5">
+            <div>
+              {activeSyncRule && onStopSync && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onStopSync();
+                    onClose();
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20"
+                >
+                  <Unlink className="h-3 w-3" />
+                  Stop auto-sync
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
               <button
-                type="submit"
-                disabled={selectedTabIds.length === 0 || !tokenValue.trim()}
-                className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                type="button"
+                onClick={onClose}
+                className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
               >
-                Apply to {selectedTabIds.length}{" "}
-                {selectedTabIds.length === 1 ? "Tab" : "Tabs"}
+                Cancel
               </button>
-            )}
+              {otherTabs.length > 0 ? (
+                <button
+                  type="submit"
+                  disabled={selectedTabIds.length === 0 || !tokenValue.trim()}
+                  className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                >
+                  Apply to {selectedTabIds.length}{" "}
+                  {selectedTabIds.length === 1 ? "Tab" : "Tabs"}
+                </button>
+              ) : (
+                onConfigureSync &&
+                rememberAutoSync &&
+                canAutoSync && (
+                  <button
+                    type="submit"
+                    disabled={!tokenValue.trim()}
+                    className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                  >
+                    Save Auto-Sync
+                  </button>
+                )
+              )}
+            </div>
           </div>
         </form>
       </div>
