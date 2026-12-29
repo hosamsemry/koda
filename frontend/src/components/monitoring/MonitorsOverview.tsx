@@ -44,7 +44,7 @@ type LiveRefreshOption = 10_000 | 30_000 | false;
 function statusPillClass(status: MonitorStatus): string {
   switch (status) {
     case "up":
-      return "border-emerald-500/30 bg-emerald-500/15 text-emerald-300";
+      return "border-green-500/30 bg-green-500/15 text-green-300";
     case "degraded":
       return "border-amber-500/30 bg-amber-500/15 text-amber-300";
     case "down":

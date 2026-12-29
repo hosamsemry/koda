@@ -53,7 +53,7 @@ export function tryFormatJson(raw: string): { formatted: string; valid: boolean 
 export function methodBadgeClass(method: HttpMethod): string {
   switch (method) {
     case "GET":
-      return "text-emerald-400 bg-emerald-500/10 border-emerald-500/30";
+      return "text-green-400 bg-green-500/10 border-green-500/30";
     case "POST":
       return "text-amber-400 bg-amber-500/10 border-amber-500/30";
     case "PUT":
@@ -72,7 +72,7 @@ export function methodBadgeClass(method: HttpMethod): string {
 export function methodTextClass(method: HttpMethod): string {
   switch (method) {
     case "GET":
-      return "text-emerald-400";
+      return "text-green-400";
     case "POST":
       return "text-amber-400";
     case "PUT":
@@ -93,7 +93,7 @@ export function statusBadgeClass(statusCode: number | null, isError = false): st
     return "border-rose-500/30 bg-rose-500/15 text-rose-300";
   }
   if (statusCode >= 200 && statusCode < 300) {
-    return "border-emerald-500/30 bg-emerald-500/15 text-emerald-300";
+    return "border-green-500/30 bg-green-500/15 text-green-300";
   }
   if (statusCode >= 300 && statusCode < 400) {
     return "border-sky-500/30 bg-sky-500/15 text-sky-300";

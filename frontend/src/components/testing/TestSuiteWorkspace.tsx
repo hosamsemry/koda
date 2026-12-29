@@ -159,7 +159,7 @@ const CRON_PRESETS = [
 ];
 
 function runStatusPillClass(status: TestRunStatus): string {
-  if (status === "passed") return "border-emerald-500/30 bg-emerald-500/15 text-emerald-300";
+  if (status === "passed") return "border-green-500/30 bg-green-500/15 text-green-300";
   if (status === "failed" || status === "error")
     return "border-rose-500/30 bg-rose-500/15 text-rose-300";
   if (status === "running") return "border-amber-500/30 bg-amber-500/15 text-amber-300";
@@ -1471,7 +1471,7 @@ export function TestSuiteWorkspace({
                       </span>
                     )}
                     {compareBaselineSteps.fixes > 0 && (
-                      <span className="rounded border border-emerald-500/40 bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-200">
+                      <span className="rounded border border-green-500/40 bg-green-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-green-200">
                         {compareBaselineSteps.fixes} fixed
                       </span>
                     )}
@@ -1480,7 +1480,7 @@ export function TestSuiteWorkspace({
                         compareBaselineSteps.totalDeltaMs > 0
                           ? "text-amber-300"
                           : compareBaselineSteps.totalDeltaMs < 0
-                            ? "text-emerald-300"
+                            ? "text-green-300"
                             : "text-slate-400"
                       }`}
                     >
@@ -1501,9 +1501,9 @@ export function TestSuiteWorkspace({
 
               {/* Summary Strip */}
               <div className="grid grid-cols-4 gap-2.5">
-                <div className="rounded-lg border border-emerald-500/20 bg-emerald-500/10 p-3">
-                  <div className="text-[10px] text-emerald-300/80 uppercase">Passed</div>
-                  <div className="mt-0.5 font-mono text-lg font-bold text-emerald-300">
+                <div className="rounded-lg border border-green-500/20 bg-green-500/10 p-3">
+                  <div className="text-[10px] text-green-300/80 uppercase">Passed</div>
+                  <div className="mt-0.5 font-mono text-lg font-bold text-green-300">
                     {activeRun.passed_steps}
                   </div>
                 </div>
@@ -1575,14 +1575,14 @@ export function TestSuiteWorkspace({
                           stepDiff?.isRegression
                             ? "border-rose-500/40"
                             : stepDiff?.isFixed
-                              ? "border-emerald-500/40"
+                              ? "border-green-500/40"
                               : "border-slate-800"
                         }`}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-2">
                             {sr.status === "passed" ? (
-                              <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                              <CheckCircle2 className="h-4 w-4 text-green-400" />
                             ) : sr.status === "skipped" ? (
                               <SkipForward className="h-4 w-4 text-slate-500" />
                             ) : (
@@ -1600,7 +1600,7 @@ export function TestSuiteWorkspace({
                               </span>
                             )}
                             {stepDiff?.isFixed && (
-                              <span className="rounded border border-emerald-500/40 bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase text-emerald-200">
+                              <span className="rounded border border-green-500/40 bg-green-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase text-green-200">
                                 Fixed
                               </span>
                             )}
@@ -1703,7 +1703,7 @@ export function TestSuiteWorkspace({
                             {sr.assertion_results.map((ar, idx) => (
                               <div key={idx} className="space-y-0.5 font-mono text-[11px]">
                                 <div className="flex items-start justify-between gap-2">
-                                  <span className={ar.passed ? "text-emerald-300" : "text-rose-300"}>
+                                  <span className={ar.passed ? "text-green-300" : "text-rose-300"}>
                                     {ar.passed ? "✓" : "✗"} {ar.target}
                                     {ar.property ? `(${ar.property})` : ""} {ar.operator}{" "}
                                     {ar.expected}

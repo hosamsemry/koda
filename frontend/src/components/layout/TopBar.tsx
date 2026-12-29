@@ -291,7 +291,7 @@ export function TopBar({
         <div
           className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[11px] ${
             isHealthy
-              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+              ? "border-green-500/30 bg-green-500/10 text-green-300"
               : "border-rose-500/30 bg-rose-500/10 text-rose-300"
           }`}
           title={
@@ -302,7 +302,7 @@ export function TopBar({
         >
           <span
             className={`h-1.5 w-1.5 rounded-full ${
-              isHealthy ? "bg-emerald-400" : "bg-rose-400"
+              isHealthy ? "bg-green-400" : "bg-rose-400"
             }`}
           />
           {isHealthy ? "API Online" : "API Offline"}

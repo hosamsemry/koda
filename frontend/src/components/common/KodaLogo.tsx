@@ -34,7 +34,7 @@ export function KodaLogo({ size = "md" }: KodaLogoProps) {
   const iconSize = size === "sm" ? "h-4 w-4" : "h-[18px] w-[18px]";
   return (
     <div
-      className={`flex shrink-0 items-center justify-center bg-emerald-500/12 ring-1 ring-emerald-500/30 ${tileSize}`}
+      className={`flex shrink-0 items-center justify-center bg-slate-900 ring-1 ring-slate-700/90 ${tileSize}`}
     >
       <KodaMark className={iconSize} />
     </div>

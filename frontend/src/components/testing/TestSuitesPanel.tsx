@@ -32,7 +32,7 @@ interface TestSuitesPanelProps {
 type SuiteFilter = "all" | "passing" | "failing" | "scheduled";
 
 function statusDotClass(status?: string): string {
-  if (status === "passed") return "bg-emerald-400";
+  if (status === "passed") return "bg-green-400";
   if (status === "failed" || status === "error") return "bg-rose-400";
   if (status === "running") return "bg-amber-400 animate-pulse";
   if (status === "skipped") return "bg-slate-400";

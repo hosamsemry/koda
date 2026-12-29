@@ -41,7 +41,7 @@ const RANGES: { id: AnalyticsRange; label: string }[] = [
 ];
 
 const METHOD_COLORS: Record<string, string> = {
-  GET: "#34d399",
+  GET: "#4ade80",
   POST: "#fbbf24",
   PUT: "#38bdf8",
   PATCH: "#a78bfa",
@@ -258,8 +258,8 @@ export function AnalyticsDashboard({ workspaceId }: AnalyticsDashboardProps) {
                       dataKey="success"
                       stackId="1"
                       name="Success"
-                      stroke="#34d399"
-                      fill="#34d399"
+                      stroke="#4ade80"
+                      fill="#4ade80"
                       fillOpacity={0.25}
                       dot={series.length <= 2 ? { r: 3 } : false}
                     />
@@ -304,7 +304,7 @@ export function AnalyticsDashboard({ workspaceId }: AnalyticsDashboardProps) {
                       {data.by_method.map((entry) => (
                         <Cell
                           key={entry.method}
-                          fill={METHOD_COLORS[entry.method] || "#10b981"}
+                          fill={METHOD_COLORS[entry.method] || "var(--color-emerald-500)"}
                         />
                       ))}
                     </Bar>
@@ -340,7 +340,7 @@ export function AnalyticsDashboard({ workspaceId }: AnalyticsDashboardProps) {
                     type="monotone"
                     dataKey="avg_ms"
                     name="Avg Latency (ms)"
-                    stroke="#10b981"
+                    stroke="var(--color-emerald-500)"
                     strokeWidth={2}
                     dot={{ r: 3 }}
                   />

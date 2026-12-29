@@ -47,7 +47,7 @@ export function HeartbeatBar({
             ? "bg-rose-500 hover:bg-rose-400"
             : item.is_degraded
               ? "bg-amber-400 hover:bg-amber-300"
-              : "bg-emerald-500 hover:bg-emerald-400";
+              : "bg-green-500 hover:bg-green-400";
           const stateLabel = !item.is_up ? "DOWN" : item.is_degraded ? "DEGRADED" : "UP";
           const tooltip = [
             `${stateLabel} · HTTP ${item.status_code ?? "ERR"} · ${item.response_time_ms} ms`,
@@ -81,7 +81,7 @@ export function HeartbeatBar({
                     ? "font-bold text-rose-300"
                     : hovered.is_degraded
                       ? "font-bold text-amber-300"
-                      : "font-bold text-emerald-300"
+                      : "font-bold text-green-300"
                 }
               >
                 {!hovered.is_up ? "DOWN" : hovered.is_degraded ? "DEGRADED" : "UP"}

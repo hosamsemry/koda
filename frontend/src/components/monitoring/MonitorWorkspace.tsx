@@ -476,7 +476,7 @@ export function MonitorWorkspace({
 
   const statusPill =
     monitor.current_status === "up"
-      ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
+      ? "border-green-500/30 bg-green-500/15 text-green-300"
       : monitor.current_status === "degraded"
         ? "border-amber-500/30 bg-amber-500/15 text-amber-300"
         : monitor.current_status === "down"
@@ -877,7 +877,7 @@ export function MonitorWorkspace({
               </h3>
               <div className="flex items-center gap-2 text-[10px] text-slate-500">
                 <span className="inline-flex items-center gap-1">
-                  <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                  <span className="h-2 w-2 rounded-full bg-green-400" />
                   Up
                 </span>
                 <span className="inline-flex items-center gap-1">
@@ -932,8 +932,8 @@ export function MonitorWorkspace({
                 <AreaChart data={chartData}>
                   <defs>
                     <linearGradient id="monLatencyGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#10b981" stopOpacity={0.35} />
-                      <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
+                      <stop offset="5%" stopColor="var(--color-emerald-500)" stopOpacity={0.28} />
+                      <stop offset="95%" stopColor="var(--color-emerald-500)" stopOpacity={0} />
                     </linearGradient>
                   </defs>
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--color-slate-800)" />
@@ -966,7 +966,7 @@ export function MonitorWorkspace({
                     type="monotone"
                     dataKey="ms"
                     name="Latency (ms)"
-                    stroke="#10b981"
+                    stroke="var(--color-emerald-500)"
                     fill="url(#monLatencyGrad)"
                     strokeWidth={2}
                     dot={(dotProps) => {
@@ -987,7 +987,7 @@ export function MonitorWorkspace({
                             cy={cy}
                             r={4}
                             fill="#fb7185"
-                            stroke="#0a0b0d"
+                            stroke="var(--color-slate-950)"
                             strokeWidth={1.5}
                           />
                         );
@@ -1000,7 +1000,7 @@ export function MonitorWorkspace({
                             cy={cy}
                             r={3.5}
                             fill="#f59e0b"
-                            stroke="#0a0b0d"
+                            stroke="var(--color-slate-950)"
                             strokeWidth={1.5}
                           />
                         );
@@ -1012,7 +1012,7 @@ export function MonitorWorkspace({
                             cx={cx}
                             cy={cy}
                             r={3}
-                            fill="#10b981"
+                            fill="#4ade80"
                           />
                         );
                       }
@@ -1273,7 +1273,7 @@ export function MonitorWorkspace({
                                           <div className="flex items-start justify-between gap-2">
                                             <span
                                               className={
-                                                ar.passed ? "text-emerald-300" : "text-rose-300"
+                                                ar.passed ? "text-green-300" : "text-rose-300"
                                               }
                                             >
                                               {ar.passed ? "✓" : "✗"} {ar.target}

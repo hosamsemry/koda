@@ -6,76 +6,96 @@
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
     "Liberation Mono", monospace;
 
-  /* Graphite & Emerald — Dark default */
+  /* Monochrome Pro — Matte Zinc & Crisp Silver (Dark default) */
   --color-slate-50: #fafafa;
-  --color-slate-100: #f3f4f6;
-  --color-slate-200: #e5e7eb;
-  --color-slate-300: #d1d5db;
-  --color-slate-400: #9ca3af;
-  --color-slate-500: #6b7280;
-  --color-slate-600: #4b5563;
-  --color-slate-700: #2b303c;
-  --color-slate-800: #1d2028;
-  --color-slate-900: #111317;
-  --color-slate-950: #0a0b0d;
+  --color-slate-100: #f4f4f5;
+  --color-slate-200: #e4e4e7;
+  --color-slate-300: #d4d4d8;
+  --color-slate-400: #a1a1aa;
+  --color-slate-500: #71717a;
+  --color-slate-600: #52525b;
+  --color-slate-700: #2e2e34;
+  --color-slate-800: #1e1e22;
+  --color-slate-900: #121215;
+  --color-slate-950: #09090b;
+
+  /* Primary UI accent mapped to high-contrast Swiss monochrome */
+  --color-emerald-50: #ffffff;
+  --color-emerald-100: #fafafa;
+  --color-emerald-200: #f4f4f5;
+  --color-emerald-300: #e4e4e7;
+  --color-emerald-400: #ffffff;
+  --color-emerald-500: #e4e4e7;
+  --color-emerald-600: #d4d4d8;
+  --color-emerald-700: #a1a1aa;
+  --color-emerald-800: #71717a;
+  --color-emerald-900: #3f3f46;
+  --color-emerald-950: #18181b;
 }
 
 :root {
   color-scheme: dark;
-  --koda-mark-hi: #34d399;
-  --koda-mark-mid: #10b981;
-  --koda-mark-deep: #059669;
-  --koda-scrollbar: #2b303c;
-  --koda-editor-bg: #111317;
-  --koda-editor-gutter: #111317;
-  --koda-editor-active-line: rgba(255, 255, 255, 0.035);
+  --koda-mark-hi: #ffffff;
+  --koda-mark-mid: #d4d4d8;
+  --koda-mark-deep: #71717a;
+  --koda-scrollbar: #2e2e34;
+  --koda-editor-bg: #121215;
+  --koda-editor-gutter: #121215;
+  --koda-editor-active-line: rgba(255, 255, 255, 0.04);
   --koda-search-match-bg: rgba(245, 158, 11, 0.24);
   --koda-search-match-border: rgba(245, 158, 11, 0.45);
   --koda-search-active-bg: #f59e0b;
-  --koda-search-active-text: #0a0b0d;
+  --koda-search-active-text: #09090b;
   --koda-search-active-ring: #fde68a;
 }
 
 html.light {
   color-scheme: light;
-  --koda-mark-hi: #10b981;
-  --koda-mark-mid: #059669;
-  --koda-mark-deep: #047857;
-  --koda-scrollbar: #b8b5ac;
-  --koda-editor-bg: #f4f3ef;
-  --koda-editor-gutter: #eae8e2;
-  --koda-editor-active-line: rgba(31, 31, 28, 0.045);
+  --koda-mark-hi: #09090b;
+  --koda-mark-mid: #3f3f46;
+  --koda-mark-deep: #71717a;
+  --koda-scrollbar: #c4c4cc;
+  --koda-editor-bg: #ffffff;
+  --koda-editor-gutter: #f4f4f5;
+  --koda-editor-active-line: rgba(9, 9, 11, 0.04);
   --koda-search-match-bg: rgba(245, 158, 11, 0.26);
   --koda-search-match-border: rgba(180, 83, 9, 0.4);
   --koda-search-active-bg: #f59e0b;
-  --koda-search-active-text: #141412;
+  --koda-search-active-text: #09090b;
   --koda-search-active-ring: #b45309;
 
   /*
-   * Calm Warm-Neutral Daylight (low blue-light, proper light hierarchy):
-   * - slate-900 (chrome: TopBar, NavRail, Sidebar, toolbars) is slightly dimmer (#e7e5df)
-   * - slate-950 (main workspace, active tabs, inputs) is soft matte paper (#f2f1ec)
-   * - slate-800/700 (borders & dividers) are crisp muted stone — never white lines
+   * Monochrome Pro Light — Crisp Swiss Paper & Jet Ink:
+   * - slate-900 (chrome: TopBar, NavRail, Sidebar, toolbars) is matte light zinc (#f0f0f2)
+   * - slate-950 (main workspace, active tabs, inputs) is clean paper (#fafafa)
+   * - slate-800/700 (borders & dividers) are crisp hairline grays
    */
-  --color-slate-50: #141412;
-  --color-slate-100: #1f1f1c;
-  --color-slate-200: #2f2e2a;
-  --color-slate-300: #45443e;
-  --color-slate-400: #5e5d55;
-  --color-slate-500: #76746b;
-  --color-slate-600: #87847a;
-  --color-slate-700: #a8a499;
-  --color-slate-800: #c4c0b6;
-  --color-slate-900: #e7e5df;
-  --color-slate-950: #f2f1ec;
+  --color-slate-50: #09090b;
+  --color-slate-100: #18181b;
+  --color-slate-200: #27272a;
+  --color-slate-300: #3f3f46;
+  --color-slate-400: #52525b;
+  --color-slate-500: #71717a;
+  --color-slate-600: #8a8a93;
+  --color-slate-700: #c4c4cc;
+  --color-slate-800: #dcdce2;
+  --color-slate-900: #f0f0f2;
+  --color-slate-950: #fafafa;
 
-  /* Muted, comfortable light-mode emerald & semantic status shades */
-  --color-emerald-100: #064e3b;
-  --color-emerald-200: #065f46;
-  --color-emerald-300: #047857;
-  --color-emerald-400: #047857;
-  --color-emerald-500: #05855d;
-  --color-emerald-600: #047857;
+  /* High-contrast jet-ink primary accent for light mode */
+  --color-emerald-100: #09090b;
+  --color-emerald-200: #18181b;
+  --color-emerald-300: #27272a;
+  --color-emerald-400: #27272a;
+  --color-emerald-500: #18181b;
+  --color-emerald-600: #09090b;
+
+  /* Semantic status & HTTP method colors tuned for light surfaces */
+  --color-green-200: #14532d;
+  --color-green-300: #166534;
+  --color-green-400: #15803d;
+  --color-green-500: #15803d;
+  --color-green-600: #166534;
 
   --color-amber-200: #78350f;
   --color-amber-300: #92400e;
@@ -103,15 +123,20 @@ html.light {
 
 /* Keep solid primary accent button labels crisp off-white in light mode */
 html.light .bg-emerald-500.text-slate-950 {
-  color: #f7f7f5;
+  color: #fafafa;
 }
 
-/* Soften CodeMirror light mode text & gutters to match warm-neutral daylight */
+/* Soften CodeMirror light mode text & gutters to match Swiss Paper light */
 html.light .cm-editor {
-  color: #262522;
+  color: #18181b;
 }
 html.light .cm-editor .cm-gutters {
-  color: #7c7a72;
+  color: #71717a;
+}
+
+/* Swiss Precision Line icon theme — lighter, crisper stroke weight on Lucide icons */
+svg.lucide {
+  stroke-width: 1.65;
 }
 
 @layer base {

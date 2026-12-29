@@ -40,7 +40,7 @@ type MonitorFilter = "all" | "up" | "issues" | "paused";
 function statusDot(status: MonitorStatus): string {
   switch (status) {
     case "up":
-      return "bg-emerald-400";
+      return "bg-green-400";
     case "degraded":
       return "bg-amber-400";
     case "down":
