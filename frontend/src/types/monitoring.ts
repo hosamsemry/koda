@@ -1,4 +1,5 @@
 import type { HttpMethod } from "./execution";
+import type { AssertionResult } from "./testing";
 
 export type MonitorStatus = "unknown" | "up" | "degraded" | "down";
 export type AlertType = "down" | "high_latency" | "recovered";
@@ -9,6 +10,15 @@ export interface MonitorStats {
   uptime_24h_pct: number | null;
   avg_response_time_24h_ms: number | null;
   unacknowledged_alerts: number;
+}
+
+export interface MonitorHeartbeatTick {
+  checked_at: string;
+  status_code: number | null;
+  response_time_ms: number;
+  is_up: boolean;
+  is_degraded: boolean;
+  error_message: string;
 }
 
 export type MonitorCheckStatusFilter = "all" | "failed" | "degraded" | "up";
@@ -34,6 +44,7 @@ export interface Monitor {
   last_status_code: number | null;
   assertion_count?: number;
   stats: MonitorStats;
+  recent_checks?: MonitorHeartbeatTick[];
   created_at: string;
   updated_at: string;
 }
@@ -46,6 +57,7 @@ export interface MonitorCheck {
   is_up: boolean;
   is_degraded: boolean;
   assertions_passed: boolean;
+  assertion_results?: AssertionResult[];
   error_message: string;
   checked_at: string;
 }

@@ -4,6 +4,7 @@ import {
   Bell,
   Check,
   CheckCheck,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
@@ -13,7 +14,7 @@ import {
   RefreshCw,
   Save,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   Area,
   AreaChart,
@@ -25,6 +26,7 @@ import {
   YAxis,
 } from "recharts";
 
+import { useCollectionsTree } from "../../hooks/useCollections";
 import {
   useAcknowledgeAlert,
   useAcknowledgeAllAlerts,
@@ -35,10 +37,11 @@ import {
   useUpdateMonitor,
 } from "../../hooks/useMonitoring";
 import { extractApiError } from "../../lib/api";
-import { formatDuration, methodTextClass, statusBadgeClass } from "../../lib/format";
-import type { Environment } from "../../types/collections";
+import { formatDuration, statusBadgeClass } from "../../lib/format";
+import type { CollectionTreeNode, Environment, FolderTreeNode } from "../../types/collections";
 import type { Monitor, MonitorCheckStatusFilter } from "../../types/monitoring";
 import { ConfirmModal } from "../common/Dialogs";
+import { HeartbeatBar } from "./HeartbeatBar";
 
 interface MonitorWorkspaceProps {
   workspaceId: string;
@@ -81,6 +84,24 @@ interface ChartPoint {
   failedCount: number;
   degradedCount: number;
   errorMessage: string;
+}
+
+function flattenMonitorRequests(collections: CollectionTreeNode[]) {
+  const items: { id: string; label: string }[] = [];
+  function walk(folder: FolderTreeNode, prefix: string) {
+    const next = `${prefix} / ${folder.name}`;
+    for (const r of folder.requests) {
+      items.push({ id: r.id, label: `${next} / [${r.method}] ${r.name}` });
+    }
+    for (const sub of folder.subfolders) walk(sub, next);
+  }
+  for (const c of collections) {
+    for (const r of c.requests) {
+      items.push({ id: r.id, label: `${c.name} / [${r.method}] ${r.name}` });
+    }
+    for (const f of c.folders) walk(f, c.name);
+  }
+  return items;
 }
 
 function formatIncidentDuration(startIso: string, endIso: string): string {
@@ -152,7 +173,9 @@ export function MonitorWorkspace({
   const [checkStatusFilter, setCheckStatusFilter] = useState<MonitorCheckStatusFilter>("all");
   const [checksPage, setChecksPage] = useState(0);
   const [alertsUnreadOnly, setAlertsUnreadOnly] = useState(false);
+  const [expandedChecks, setExpandedChecks] = useState<Record<string, boolean>>({});
 
+  const { data: collections = [] } = useCollectionsTree(workspaceId);
   const { data: metrics } = useMonitorMetrics(monitor.id, hours);
   const { data: checksResult } = useMonitorChecks(monitor.id, hours, {
     limit: CHECKS_PAGE_SIZE,
@@ -173,6 +196,7 @@ export function MonitorWorkspace({
   const ackAll = useAcknowledgeAllAlerts();
 
   const [name, setName] = useState(monitor.name);
+  const [requestId, setRequestId] = useState(monitor.request);
   const [environmentId, setEnvironmentId] = useState(monitor.environment ?? "");
   const [intervalSeconds, setIntervalSeconds] = useState(monitor.interval_seconds);
   const [failureThresholdInput, setFailureThresholdInput] = useState(
@@ -187,6 +211,8 @@ export function MonitorWorkspace({
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
   const toastTimerRef = useRef<number | null>(null);
 
+  const requestOptions = useMemo(() => flattenMonitorRequests(collections), [collections]);
+
   useEffect(() => {
     return () => {
       if (toastTimerRef.current !== null) {
@@ -199,6 +225,7 @@ export function MonitorWorkspace({
   // Sync only when switching to a different monitor ID
   useEffect(() => {
     setName(monitor.name);
+    setRequestId(monitor.request);
     setEnvironmentId(monitor.environment ?? "");
     setIntervalSeconds(monitor.interval_seconds);
     setFailureThresholdInput(String(monitor.failure_threshold));
@@ -206,6 +233,7 @@ export function MonitorWorkspace({
     setIsActive(monitor.is_active);
     setChecksPage(0);
     setCheckStatusFilter("all");
+    setExpandedChecks({});
     setError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [monitor.id]);
@@ -229,12 +257,21 @@ export function MonitorWorkspace({
     const savedLatency = monitor.latency_threshold_ms ? String(monitor.latency_threshold_ms) : "";
     return (
       name.trim() !== monitor.name.trim() ||
+      requestId !== monitor.request ||
       environmentId !== (monitor.environment ?? "") ||
       intervalSeconds !== monitor.interval_seconds ||
       failureThresholdInput.trim() !== String(monitor.failure_threshold) ||
       latencyThreshold.trim() !== savedLatency
     );
-  }, [name, environmentId, intervalSeconds, failureThresholdInput, latencyThreshold, monitor]);
+  }, [
+    name,
+    requestId,
+    environmentId,
+    intervalSeconds,
+    failureThresholdInput,
+    latencyThreshold,
+    monitor,
+  ]);
 
   useEffect(() => {
     onDirtyChange?.(isDirty);
@@ -272,6 +309,19 @@ export function MonitorWorkspace({
     });
   }, [metrics, hours]);
 
+  const heartbeatItems = useMemo(() => {
+    return (metrics?.points ?? []).map((pt) => ({
+      timestamp: pt.timestamp,
+      status_code: pt.status_code,
+      response_time_ms: pt.response_time_ms,
+      is_up: pt.is_up,
+      is_degraded: pt.is_degraded,
+      error_message: pt.error_message,
+      sample_count: pt.sample_count,
+      failed_count: pt.failed_count,
+    }));
+  }, [metrics]);
+
   function validateAndBuildPayload() {
     const cleanName = name.trim() || monitor.name;
     const parsedFail = Number(failureThresholdInput);
@@ -291,6 +341,7 @@ export function MonitorWorkspace({
     setLatencyThreshold(parsedLatency !== null ? String(parsedLatency) : "");
     return {
       name: cleanName,
+      request: requestId,
       environment: environmentId || null,
       interval_seconds: intervalSeconds,
       failure_threshold: parsedFail,
@@ -493,7 +544,7 @@ export function MonitorWorkspace({
         {/* Target & Config Strip */}
         <div className="grid gap-3 rounded-xl border border-slate-800 bg-slate-900/40 p-4 text-xs sm:grid-cols-2 lg:grid-cols-5">
           <div className="lg:col-span-2">
-            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+            <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-slate-500">
               <span>Monitored Endpoint</span>
               <span
                 className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
@@ -507,22 +558,37 @@ export function MonitorWorkspace({
                   : "HTTP 2xx–3xx default"}
               </span>
             </div>
-            <div className="mt-1 flex items-center justify-between gap-2 font-mono text-xs text-slate-200">
-              <div className="flex min-w-0 items-center gap-1.5">
-                <span className={`font-bold ${methodTextClass(monitor.request_method)}`}>
-                  {monitor.request_method}
-                </span>
-                <span className="truncate" title={monitor.request_url || monitor.request_name}>
-                  {monitor.request_url || monitor.request_name}
-                </span>
-              </div>
+            <div className="flex items-center gap-1.5">
+              {requestOptions.length > 0 ? (
+                <select
+                  value={requestId}
+                  onChange={(e) => setRequestId(e.target.value)}
+                  aria-label="Monitored target request"
+                  className="min-w-0 flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs text-slate-100"
+                >
+                  {!requestOptions.some((o) => o.id === requestId) && (
+                    <option value={requestId}>
+                      [{monitor.request_method}] {monitor.request_name}
+                    </option>
+                  )}
+                  {requestOptions.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <div className="min-w-0 flex-1 truncate font-mono text-xs text-slate-200">
+                  [{monitor.request_method}] {monitor.request_url || monitor.request_name}
+                </div>
+              )}
               {onOpenRequest && (
                 <button
                   type="button"
-                  onClick={() => onOpenRequest(monitor.request)}
+                  onClick={() => onOpenRequest(requestId)}
                   title="Open request in Builder"
                   aria-label="Open monitored request in Builder"
-                  className="inline-flex shrink-0 items-center gap-1 rounded border border-slate-800 bg-slate-950 px-1.5 py-0.5 font-sans text-[10px] text-slate-400 hover:border-emerald-500/40 hover:text-emerald-300"
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-slate-800 bg-slate-950 px-2 py-1 font-sans text-[11px] text-slate-400 hover:border-emerald-500/40 hover:text-emerald-300"
                 >
                   <ExternalLink className="h-3 w-3" />
                   Edit
@@ -646,11 +712,13 @@ export function MonitorWorkspace({
           </div>
         </div>
 
-        {/* Latency Chart */}
+        {/* Heartbeat Strip + Latency Chart */}
         <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-3">
-              <h3 className="text-xs font-semibold text-slate-200">Response Time History (ms)</h3>
+              <h3 className="text-xs font-semibold text-slate-200">
+                Uptime Heartbeat &amp; Response Time ({rangeLabel})
+              </h3>
               <div className="flex items-center gap-2 text-[10px] text-slate-500">
                 <span className="inline-flex items-center gap-1">
                   <span className="h-2 w-2 rounded-full bg-emerald-400" />
@@ -686,6 +754,17 @@ export function MonitorWorkspace({
               ))}
             </div>
           </div>
+
+          {heartbeatItems.length > 0 && (
+            <div className="mb-4">
+              <HeartbeatBar
+                items={heartbeatItems}
+                slots={Math.min(60, Math.max(20, heartbeatItems.length))}
+                heightClass="h-6"
+                showHoverReadout
+              />
+            </div>
+          )}
 
           {chartData.length === 0 ? (
             <div className="py-10 text-center text-xs text-slate-500">
@@ -940,10 +1019,11 @@ export function MonitorWorkspace({
                   <table className="w-full text-left font-mono text-[11px]">
                     <thead className="border-b border-slate-800 bg-slate-950/80 text-slate-400">
                       <tr>
-                        <th className="px-2.5 py-1.5">Time</th>
-                        <th className="px-2.5 py-1.5">Status</th>
-                        <th className="px-2.5 py-1.5">Latency</th>
-                        <th className="px-2.5 py-1.5">Result</th>
+                        <th className="w-6 px-1.5 py-1.5" />
+                        <th className="px-2 py-1.5">Time</th>
+                        <th className="px-2 py-1.5">Status</th>
+                        <th className="px-2 py-1.5">Latency</th>
+                        <th className="px-2 py-1.5">Result</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/60">
@@ -953,35 +1033,92 @@ export function MonitorWorkspace({
                           hours > 24
                             ? `${dt.toLocaleDateString([], { month: "short", day: "numeric" })} ${dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
                             : dt.toLocaleTimeString();
+                        const hasDetails =
+                          (c.assertion_results && c.assertion_results.length > 0) ||
+                          Boolean(c.error_message);
+                        const isExpanded = Boolean(expandedChecks[c.id]);
+
                         return (
-                          <tr key={c.id} className="hover:bg-slate-800/30">
-                            <td className="px-2.5 py-1.5 whitespace-nowrap text-slate-400">
-                              {timeText}
-                            </td>
-                            <td className="px-2.5 py-1.5">
-                              <span
-                                className={`rounded border px-1.5 py-0.2 ${statusBadgeClass(
-                                  c.status_code,
-                                  !c.is_up
-                                )}`}
-                              >
-                                {c.status_code ?? "ERR"}
-                              </span>
-                            </td>
-                            <td className="px-2.5 py-1.5 text-slate-300">
-                              {c.response_time_ms} ms
-                            </td>
-                            <td
-                              className="max-w-44 truncate px-2.5 py-1.5 text-slate-400"
-                              title={c.error_message || (c.is_degraded ? "Degraded" : "Healthy")}
+                          <Fragment key={c.id}>
+                            <tr
+                              onClick={() =>
+                                hasDetails &&
+                                setExpandedChecks((prev) => ({ ...prev, [c.id]: !prev[c.id] }))
+                              }
+                              className={`hover:bg-slate-800/30 ${hasDetails ? "cursor-pointer" : ""}`}
                             >
-                              {c.is_up
-                                ? c.is_degraded
-                                  ? "Degraded"
-                                  : "Healthy"
-                                : c.error_message || "Failed"}
-                            </td>
-                          </tr>
+                              <td className="px-1.5 py-1.5 text-slate-500">
+                                {hasDetails &&
+                                  (isExpanded ? (
+                                    <ChevronDown className="h-3 w-3" />
+                                  ) : (
+                                    <ChevronRight className="h-3 w-3" />
+                                  ))}
+                              </td>
+                              <td className="px-2 py-1.5 whitespace-nowrap text-slate-400">
+                                {timeText}
+                              </td>
+                              <td className="px-2 py-1.5">
+                                <span
+                                  className={`rounded border px-1.5 py-0.2 ${statusBadgeClass(
+                                    c.status_code,
+                                    !c.is_up
+                                  )}`}
+                                >
+                                  {c.status_code ?? "ERR"}
+                                </span>
+                              </td>
+                              <td className="px-2 py-1.5 text-slate-300">
+                                {c.response_time_ms} ms
+                              </td>
+                              <td
+                                className="max-w-44 truncate px-2 py-1.5 text-slate-400"
+                                title={c.error_message || (c.is_degraded ? "Degraded" : "Healthy")}
+                              >
+                                {c.is_up
+                                  ? c.is_degraded
+                                    ? "Degraded"
+                                    : "Healthy"
+                                  : c.error_message || "Failed"}
+                              </td>
+                            </tr>
+                            {isExpanded && hasDetails && (
+                              <tr className="bg-slate-950/80">
+                                <td colSpan={5} className="space-y-1.5 px-3 py-2 text-[11px]">
+                                  {c.error_message && (
+                                    <div className="font-sans text-rose-300">{c.error_message}</div>
+                                  )}
+                                  {c.assertion_results && c.assertion_results.length > 0 && (
+                                    <div className="space-y-1 border-t border-slate-800/80 pt-1.5">
+                                      {c.assertion_results.map((ar, idx) => (
+                                        <div key={idx} className="space-y-0.5">
+                                          <div className="flex items-start justify-between gap-2">
+                                            <span
+                                              className={
+                                                ar.passed ? "text-emerald-300" : "text-rose-300"
+                                              }
+                                            >
+                                              {ar.passed ? "✓" : "✗"} {ar.target}
+                                              {ar.property ? `(${ar.property})` : ""} {ar.operator}{" "}
+                                              {ar.expected}
+                                            </span>
+                                            <span className="shrink-0 text-slate-500">
+                                              actual: {ar.actual}
+                                            </span>
+                                          </div>
+                                          {!ar.passed && ar.message && (
+                                            <div className="pl-3 font-sans text-rose-300/90">
+                                              {ar.message}
+                                            </div>
+                                          )}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </td>
+                              </tr>
+                            )}
+                          </Fragment>
                         );
                       })}
                     </tbody>

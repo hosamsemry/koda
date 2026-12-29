@@ -1,5 +1,16 @@
-import { Activity, Bell, CheckCheck, Pause, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import {
+  Activity,
+  Bell,
+  CheckCheck,
+  LayoutGrid,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  Search,
+  Trash2,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   useAcknowledgeAllAlerts,
@@ -21,6 +32,8 @@ interface MonitorsPanelProps {
   unacknowledgedAlerts: number;
   onSelectMonitor: (id: string | null) => void;
 }
+
+type MonitorFilter = "all" | "up" | "issues" | "paused";
 
 function statusDot(status: MonitorStatus): string {
   switch (status) {
@@ -58,12 +71,36 @@ export function MonitorsPanel({
   const [confirmDelete, setConfirmDelete] = useState<Monitor | null>(null);
   const [checkingId, setCheckingId] = useState<string | null>(null);
   const [panelError, setPanelError] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<MonitorFilter>("all");
   const activeWorkspaceIdRef = useRef(workspaceId);
   activeWorkspaceIdRef.current = workspaceId;
 
   useEffect(() => {
     setPanelError(null);
+    setSearch("");
+    setFilter("all");
   }, [workspaceId]);
+
+  const filteredMonitors = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return monitors.filter((m) => {
+      if (
+        q &&
+        !m.name.toLowerCase().includes(q) &&
+        !m.request_url.toLowerCase().includes(q) &&
+        !m.request_name.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      if (filter === "up") return m.is_active && m.current_status === "up";
+      if (filter === "issues") {
+        return m.current_status === "down" || m.current_status === "degraded";
+      }
+      if (filter === "paused") return !m.is_active;
+      return true;
+    });
+  }, [monitors, search, filter]);
 
   async function handleCheckNow(mon: Monitor) {
     if (checkingId !== null) return;
@@ -97,14 +134,29 @@ export function MonitorsPanel({
   return (
     <div className="flex h-full flex-col">
       <div className="space-y-2 border-b border-slate-800 p-2.5">
-        <button
-          type="button"
-          onClick={() => setCreateOpen(true)}
-          className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-500/15 px-2.5 py-1.5 text-xs font-medium text-emerald-300 ring-1 ring-emerald-500/30 hover:bg-emerald-500/25"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          New Monitor
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setCreateOpen(true)}
+            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-500/15 px-2.5 py-1.5 text-xs font-medium text-emerald-300 ring-1 ring-emerald-500/30 hover:bg-emerald-500/25"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            New Monitor
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectMonitor(null)}
+            title="Monitors Status Overview"
+            aria-label="Monitors Status Overview"
+            className={`rounded-lg border px-2 py-1.5 text-xs transition-colors ${
+              selectedMonitorId === null
+                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                : "border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <LayoutGrid className="h-3.5 w-3.5" />
+          </button>
+        </div>
 
         {unacknowledgedAlerts > 0 && (
           <div className="flex items-center justify-between gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-300">
@@ -139,6 +191,39 @@ export function MonitorsPanel({
             )}
           </div>
         )}
+
+        {monitors.length > 0 && (
+          <>
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Filter monitors..."
+                aria-label="Filter monitors"
+                className="w-full rounded-lg border border-slate-800 bg-slate-950 py-1 pr-2.5 pl-8 text-xs text-slate-100 placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+
+            <div className="flex items-center gap-1 text-[10px]">
+              {(["all", "up", "issues", "paused"] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setFilter(tab)}
+                  className={`flex-1 rounded px-1.5 py-0.5 capitalize transition-colors ${
+                    filter === tab
+                      ? "bg-slate-800 font-medium text-emerald-300"
+                      : "text-slate-500 hover:text-slate-300"
+                  }`}
+                >
+                  {tab}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
       </div>
 
       {panelError && (
@@ -161,8 +246,12 @@ export function MonitorsPanel({
               Schedule health checks for saved endpoints and track uptime & latency.
             </p>
           </div>
+        ) : filteredMonitors.length === 0 ? (
+          <div className="p-6 text-center text-xs text-slate-500">
+            No monitors match the current filter.
+          </div>
         ) : (
-          monitors.map((mon) => {
+          filteredMonitors.map((mon) => {
             const active = mon.id === selectedMonitorId;
             return (
               <div
