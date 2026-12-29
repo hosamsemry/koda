@@ -20,6 +20,7 @@ import type { NavSection, Workspace, WorkspacePayload } from "../../types/worksp
 import { AnalyticsDashboard } from "../analytics/AnalyticsDashboard";
 import { CollectionsPanel } from "../collections/CollectionsPanel";
 import { CommandPalette } from "../common/CommandPalette";
+import { ConfirmModal } from "../common/Dialogs";
 import { DocsPanel } from "../docs/DocsPanel";
 import { DocsViewer } from "../docs/DocsViewer";
 import { EnvironmentsPanel } from "../environments/EnvironmentsPanel";
@@ -96,6 +97,12 @@ export function AppShell() {
   const [quickSuiteRun, setQuickSuiteRun] = useState<TestRunDetail | null>(null);
   const [envSwitchError, setEnvSwitchError] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [suiteDirty, setSuiteDirty] = useState(false);
+  const [monitorDirty, setMonitorDirty] = useState(false);
+  const [pendingNavAction, setPendingNavAction] = useState<{
+    label: string;
+    run: () => void;
+  } | null>(null);
   const hydratedTabIdsRef = useRef<Set<string>>(new Set());
 
   const activeWorkspace = useMemo(() => {
@@ -144,6 +151,8 @@ export function AppShell() {
     setSelectedMonitorId(null);
     setSelectedDocCollectionId(null);
     setQuickSuiteRun(null);
+    setSuiteDirty(false);
+    setMonitorDirty(false);
     setEnvSwitchError(null);
 
     // Silently rehydrate clean saved-request tabs restored from localStorage so server auth masks stay intact
@@ -181,6 +190,27 @@ export function AppShell() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [toggleSidebar]);
+
+  function openSavedRequestInBuilder(requestId: string) {
+    void fetchSavedRequest(requestId).then((req) => {
+      useRequestStore.getState().openSavedRequest(req);
+      setSelectedSuiteId(null);
+      setSelectedMonitorId(null);
+      setSuiteDirty(false);
+      setMonitorDirty(false);
+      setActiveNavSection("collections");
+    });
+  }
+
+  function guardDirtyNavigation(label: string, action: () => void) {
+    const isEditingSuite = activeNavSection === "tests" && selectedSuite && suiteDirty;
+    const isEditingMonitor = activeNavSection === "monitors" && selectedMonitor && monitorDirty;
+    if (isEditingSuite || isEditingMonitor) {
+      setPendingNavAction({ label, run: action });
+      return;
+    }
+    action();
+  }
 
   async function handleModalSubmit(payload: WorkspacePayload) {
     if (modalMode === "create") {
@@ -257,7 +287,10 @@ export function AppShell() {
           activeSection={activeNavSection}
           sidebarCollapsed={sidebarCollapsed}
           unreadAlertsCount={unreadAlerts.length}
-          onSelectSection={setActiveNavSection}
+          onSelectSection={(section) => {
+            if (section === activeNavSection) return;
+            guardDirtyNavigation("switch sections", () => setActiveNavSection(section));
+          }}
           onToggleSidebar={toggleSidebar}
         />
 
@@ -296,8 +329,11 @@ export function AppShell() {
                     workspaceId={activeWorkspace?.id ?? null}
                     selectedSuiteId={selectedSuiteId}
                     onSelectSuite={(id) => {
-                      setQuickSuiteRun(null);
-                      setSelectedSuiteId(id);
+                      if (id === selectedSuiteId) return;
+                      guardDirtyNavigation("switch test suites", () => {
+                        setQuickSuiteRun(null);
+                        setSelectedSuiteId(id);
+                      });
                     }}
                     onQuickRunComplete={(suiteId, run) => {
                       setSelectedSuiteId(suiteId);
@@ -312,7 +348,10 @@ export function AppShell() {
                     environments={environments}
                     selectedMonitorId={selectedMonitorId}
                     unacknowledgedAlerts={unreadAlerts.length}
-                    onSelectMonitor={setSelectedMonitorId}
+                    onSelectMonitor={(id) => {
+                      if (id === selectedMonitorId) return;
+                      guardDirtyNavigation("switch monitors", () => setSelectedMonitorId(id));
+                    }}
                   />
                 </div>
               ) : activeNavSection === "docs" ? (
@@ -363,8 +402,15 @@ export function AppShell() {
               environments={environments}
               onBackToBuilder={() => {
                 setSelectedMonitorId(null);
+                setMonitorDirty(false);
                 setActiveNavSection("collections");
               }}
+              onOpenRequest={(requestId) =>
+                guardDirtyNavigation("open the request in Builder", () =>
+                  openSavedRequestInBuilder(requestId)
+                )
+              }
+              onDirtyChange={setMonitorDirty}
             />
           ) : activeNavSection === "tests" && selectedSuite && activeWorkspace ? (
             <TestSuiteWorkspace
@@ -375,8 +421,15 @@ export function AppShell() {
               initialRun={quickSuiteRun}
               onBackToBuilder={() => {
                 setSelectedSuiteId(null);
+                setSuiteDirty(false);
                 setActiveNavSection("collections");
               }}
+              onOpenRequest={(requestId) =>
+                guardDirtyNavigation("open the request in Builder", () =>
+                  openSavedRequestInBuilder(requestId)
+                )
+              }
+              onDirtyChange={setSuiteDirty}
             />
           ) : (
             <RequestBuilder
@@ -409,12 +462,7 @@ export function AppShell() {
         activeWorkspace={activeWorkspace}
         theme={theme}
         onOpenRequest={(requestId) => {
-          void fetchSavedRequest(requestId).then((req) => {
-            useRequestStore.getState().openSavedRequest(req);
-            setSelectedSuiteId(null);
-            setSelectedMonitorId(null);
-            setActiveNavSection("collections");
-          });
+          openSavedRequestInBuilder(requestId);
         }}
         onSelectEnvironment={(environmentId) => {
           if (!activeWorkspace) return;
@@ -436,7 +484,25 @@ export function AppShell() {
           setSplitDirection(splitDirection === "vertical" ? "horizontal" : "vertical")
         }
         onToggleSidebar={toggleSidebar}
-        onNavigateSection={setActiveNavSection}
+        onNavigateSection={(section) => {
+          if (section === activeNavSection) return;
+          guardDirtyNavigation("switch sections", () => setActiveNavSection(section));
+        }}
+      />
+
+      <ConfirmModal
+        open={Boolean(pendingNavAction)}
+        title="Unsaved Changes"
+        message={`You have unsaved changes. Discard them and ${pendingNavAction?.label ?? "continue"}?`}
+        confirmLabel="Discard Changes"
+        onClose={() => setPendingNavAction(null)}
+        onConfirm={async () => {
+          const action = pendingNavAction;
+          setPendingNavAction(null);
+          setSuiteDirty(false);
+          setMonitorDirty(false);
+          action?.run();
+        }}
       />
     </div>
   );
