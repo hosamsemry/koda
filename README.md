@@ -6,7 +6,7 @@
 
   <p>
     <a href="https://github.com/hosamsemry/koda/releases/latest">
-      <img src="https://img.shields.io/badge/Download-Windows_%7C_macOS_%7C_Linux-10B981?style=flat-square" alt="Download for Windows, macOS, and Linux" />
+      <img src="https://img.shields.io/badge/Download-Windows_%7C_macOS_%7C_Linux-18181B?style=flat-square" alt="Download for Windows, macOS, and Linux" />
     </a>
     <img src="https://img.shields.io/badge/Import-Postman_v2.1_%26_OpenAPI_3.x-3B82F6?style=flat-square" alt="Postman v2.1 and OpenAPI 3.x" />
     <img src="https://img.shields.io/badge/Privacy-100%25_Local_%C2%B7_No_Account-1F2937?style=flat-square" alt="100% Local, No Account" />
