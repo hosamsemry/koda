@@ -1,9 +1,11 @@
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowLeft,
   ArrowUp,
   CheckCircle2,
   Clock,
+  ExternalLink,
   FlaskConical,
   Loader2,
   Play,
@@ -17,6 +19,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useCollectionsTree } from "../../hooks/useCollections";
 import {
+  useDeleteTestRun,
   useRunTestSuite,
   useTestRunDetail,
   useTestRuns,
@@ -30,7 +33,8 @@ import type {
   FolderTreeNode,
   SavedRequestSummary,
 } from "../../types/collections";
-import type { TestRunDetail, TestSuite, TestSuiteStep } from "../../types/testing";
+import type { TestRunDetail, TestRunStatus, TestSuite, TestSuiteStep } from "../../types/testing";
+import { ConfirmModal } from "../common/Dialogs";
 
 interface TestSuiteWorkspaceProps {
   workspaceId: string;
@@ -38,6 +42,8 @@ interface TestSuiteWorkspaceProps {
   environments: Environment[];
   initialRun?: TestRunDetail | null;
   onBackToBuilder: () => void;
+  onOpenRequest?: (requestId: string) => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 function flattenRequests(
@@ -73,17 +79,38 @@ const CRON_PRESETS = [
   { label: "Daily 00:00 UTC", expr: "0 0 * * *" },
 ];
 
+function runStatusPillClass(status: TestRunStatus): string {
+  if (status === "passed") return "border-emerald-500/30 bg-emerald-500/15 text-emerald-300";
+  if (status === "failed" || status === "error")
+    return "border-rose-500/30 bg-rose-500/15 text-rose-300";
+  if (status === "running") return "border-amber-500/30 bg-amber-500/15 text-amber-300";
+  return "border-slate-700 bg-slate-800 text-slate-300";
+}
+
+function serializeStepSignature(stepList: TestSuiteStep[]): string {
+  return JSON.stringify(
+    stepList.map((s) => ({
+      request: s.request,
+      enabled: s.enabled,
+      continue_on_failure: s.continue_on_failure,
+    }))
+  );
+}
+
 export function TestSuiteWorkspace({
   workspaceId,
   suite,
   environments,
   initialRun,
   onBackToBuilder,
+  onOpenRequest,
+  onDirtyChange,
 }: TestSuiteWorkspaceProps) {
   const { data: collections = [] } = useCollectionsTree(workspaceId);
   const { data: runs = [] } = useTestRuns(suite.id);
   const updateSuite = useUpdateTestSuite();
   const runSuite = useRunTestSuite();
+  const deleteTestRun = useDeleteTestRun();
 
   const [name, setName] = useState(suite.name);
   const [description, setDescription] = useState(suite.description);
@@ -103,6 +130,8 @@ export function TestSuiteWorkspace({
   );
   const [error, setError] = useState<string | null>(null);
   const [savedToast, setSavedToast] = useState(false);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+  const [confirmDeleteRunOpen, setConfirmDeleteRunOpen] = useState(false);
   const activeSuiteIdRef = useRef(suite.id);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -113,8 +142,9 @@ export function TestSuiteWorkspace({
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
+      onDirtyChange?.(false);
     };
-  }, []);
+  }, [onDirtyChange]);
 
   const allRequests = useMemo(() => flattenRequests(collections), [collections]);
 
@@ -159,6 +189,37 @@ export function TestSuiteWorkspace({
       setSelectedRunId(initialRun.id);
     }
   }, [initialRun, suite.id]);
+
+  const isDirty = useMemo(() => {
+    const savedCron = suite.cron_expression || "*/15 * * * *";
+    return (
+      name.trim() !== suite.name.trim() ||
+      description !== suite.description ||
+      environmentId !== (suite.environment ?? "") ||
+      stopOnFailure !== suite.stop_on_failure ||
+      scheduleEnabled !== suite.schedule_enabled ||
+      (scheduleEnabled && cronExpression.trim() !== savedCron.trim()) ||
+      (!scheduleEnabled &&
+        Boolean(suite.cron_expression) &&
+        cronExpression.trim() !== savedCron.trim()) ||
+      serializeStepSignature(steps) !== serializeStepSignature(suite.steps)
+    );
+  }, [
+    name,
+    description,
+    environmentId,
+    stopOnFailure,
+    scheduleEnabled,
+    cronExpression,
+    steps,
+    suite,
+  ]);
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  const enabledStepCount = useMemo(() => steps.filter((s) => s.enabled).length, [steps]);
 
   const matchingLiveRun =
     liveRun && liveRun.test_suite === suite.id && liveRun.id === selectedRunId ? liveRun : null;
@@ -209,7 +270,8 @@ export function TestSuiteWorkspace({
         environment: environmentId || null,
         stop_on_failure: stopOnFailure,
         schedule_enabled: scheduleEnabled,
-        cron_expression: scheduleEnabled ? cronExpression.trim() : "",
+        // Preserve custom cron expression even when temporarily disabled
+        cron_expression: cronExpression.trim(),
         steps: steps.map((s) => ({
           ...(s.id ? { id: s.id } : {}),
           request: s.request,
@@ -241,6 +303,7 @@ export function TestSuiteWorkspace({
   }
 
   async function handleRunNow() {
+    if (enabledStepCount === 0) return;
     const runningSuiteId = suite.id;
     setError(null);
     try {
@@ -260,6 +323,14 @@ export function TestSuiteWorkspace({
     }
   }
 
+  function handleBackClick() {
+    if (isDirty) {
+      setConfirmDiscardOpen(true);
+    } else {
+      onBackToBuilder();
+    }
+  }
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-slate-950">
       {/* Header Bar */}
@@ -267,7 +338,7 @@ export function TestSuiteWorkspace({
         <div className="flex items-center gap-3">
           <button
             type="button"
-            onClick={onBackToBuilder}
+            onClick={handleBackClick}
             className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
@@ -279,8 +350,14 @@ export function TestSuiteWorkspace({
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
+              aria-label="Test suite name"
               className="rounded border border-transparent bg-transparent px-1.5 py-0.5 text-sm font-semibold text-slate-100 hover:border-slate-700 focus:border-emerald-500 focus:bg-slate-950 focus:outline-none"
             />
+            {isDirty && (
+              <span className="rounded border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                Unsaved
+              </span>
+            )}
           </div>
         </div>
 
@@ -289,7 +366,11 @@ export function TestSuiteWorkspace({
             type="button"
             onClick={handleSaveSuite}
             disabled={updateSuite.isPending}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-50 ${
+              isDirty
+                ? "border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20"
+                : "border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800"
+            }`}
           >
             <Save className="h-3.5 w-3.5 text-emerald-400" />
             {savedToast ? "Saved" : "Save Suite"}
@@ -297,7 +378,12 @@ export function TestSuiteWorkspace({
           <button
             type="button"
             onClick={handleRunNow}
-            disabled={updateSuite.isPending || runSuite.isPending || steps.length === 0}
+            disabled={updateSuite.isPending || runSuite.isPending || enabledStepCount === 0}
+            title={
+              enabledStepCount === 0
+                ? "Add or enable at least one step to run this suite"
+                : "Save changes and run all enabled steps"
+            }
             className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
           >
             {runSuite.isPending ? (
@@ -311,7 +397,10 @@ export function TestSuiteWorkspace({
       </div>
 
       {error && (
-        <div className="mx-5 mt-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+        <div
+          role="alert"
+          className="mx-5 mt-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"
+        >
           {error}
         </div>
       )}
@@ -370,7 +459,7 @@ export function TestSuiteWorkspace({
                   className="h-4 w-4 accent-emerald-500"
                 />
                 <Clock className="h-3.5 w-3.5 text-sky-400" />
-                Enable Scheduled Execution (Celery Beat · UTC)
+                Enable Scheduled Execution (UTC)
               </label>
 
               {scheduleEnabled && (
@@ -380,6 +469,7 @@ export function TestSuiteWorkspace({
                     value={cronExpression}
                     onChange={(e) => setCronExpression(e.target.value)}
                     placeholder="*/15 * * * *"
+                    aria-label="Cron expression"
                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
                   />
                   <div className="flex flex-wrap gap-1.5">
@@ -403,7 +493,7 @@ export function TestSuiteWorkspace({
           <div>
             <div className="mb-2 flex items-center justify-between">
               <h3 className="text-xs font-semibold text-slate-200">
-                Sequential Steps ({steps.length})
+                Sequential Steps ({enabledStepCount}/{steps.length} enabled)
               </h3>
             </div>
 
@@ -411,6 +501,7 @@ export function TestSuiteWorkspace({
               <select
                 value={requestToAdd}
                 onChange={(e) => setRequestToAdd(e.target.value)}
+                aria-label="Select saved request to add"
                 className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
               >
                 <option value="">Select a saved request to append...</option>
@@ -439,8 +530,10 @@ export function TestSuiteWorkspace({
               <div className="space-y-2">
                 {steps.map((step, idx) => (
                   <div
-                    key={`${step.request}-${idx}`}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/50 px-3 py-2 text-xs"
+                    key={step.id ?? `${step.request}-${idx}`}
+                    className={`flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/50 px-3 py-2 text-xs ${
+                      step.enabled ? "" : "opacity-60"
+                    }`}
                   >
                     <div className="flex min-w-0 flex-1 items-center gap-2.5">
                       <span className="font-mono text-[10px] text-slate-500">#{idx + 1}</span>
@@ -456,6 +549,7 @@ export function TestSuiteWorkspace({
                         }
                         className="h-3.5 w-3.5 accent-emerald-500"
                         title="Enable step"
+                        aria-label={`Enable step ${step.request_name ?? idx + 1}`}
                       />
                       <span
                         className={`font-mono text-[10px] font-bold ${
@@ -507,10 +601,22 @@ export function TestSuiteWorkspace({
                           Continue
                         </label>
                       )}
+                      {onOpenRequest && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenRequest(step.request)}
+                          title="Open request in Builder"
+                          aria-label={`Open ${step.request_name ?? "request"} in Builder`}
+                          className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-emerald-300"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={idx === 0}
                         onClick={() => moveStep(idx, -1)}
+                        aria-label="Move step up"
                         className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-slate-200 disabled:opacity-30"
                       >
                         <ArrowUp className="h-3 w-3" />
@@ -519,6 +625,7 @@ export function TestSuiteWorkspace({
                         type="button"
                         disabled={idx === steps.length - 1}
                         onClick={() => moveStep(idx, 1)}
+                        aria-label="Move step down"
                         className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-slate-200 disabled:opacity-30"
                       >
                         <ArrowDown className="h-3 w-3" />
@@ -526,6 +633,7 @@ export function TestSuiteWorkspace({
                       <button
                         type="button"
                         onClick={() => setSteps((prev) => prev.filter((_, i) => i !== idx))}
+                        aria-label="Remove step"
                         className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
                       >
                         <Trash2 className="h-3 w-3" />
@@ -539,24 +647,39 @@ export function TestSuiteWorkspace({
         </div>
 
         {/* Right: Execution Report & Run History */}
-        <div className="flex min-h-0 flex-col overflow-y-auto p-5 space-y-5">
-          <div className="flex items-center justify-between">
+        <div className="flex min-h-0 flex-col space-y-5 overflow-y-auto p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs font-semibold tracking-wide text-slate-300 uppercase">
               Execution Report
             </h3>
             {runs.length > 0 && (
-              <select
-                value={selectedRunId ?? ""}
-                onChange={(e) => setSelectedRunId(e.target.value || null)}
-                className="rounded-md border border-slate-800 bg-slate-900 px-2 py-1 font-mono text-[11px] text-slate-300"
-              >
-                {runs.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    [{r.status.toUpperCase()}] {r.trigger} ·{" "}
-                    {new Date(r.started_at || r.created_at).toLocaleString()}
-                  </option>
-                ))}
-              </select>
+              <div className="flex items-center gap-1.5">
+                <select
+                  value={selectedRunId ?? ""}
+                  onChange={(e) => setSelectedRunId(e.target.value || null)}
+                  aria-label="Select historical test run"
+                  className="rounded-md border border-slate-800 bg-slate-900 px-2 py-1 font-mono text-[11px] text-slate-300"
+                >
+                  {runs.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      [{r.status.toUpperCase()} {r.passed_steps}/{r.total_steps}] {r.trigger} ·{" "}
+                      {new Date(r.started_at || r.created_at).toLocaleString()}
+                    </option>
+                  ))}
+                </select>
+                {activeRun && (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteRunOpen(true)}
+                    disabled={deleteTestRun.isPending}
+                    title="Delete selected run"
+                    aria-label="Delete selected run"
+                    className="rounded-md border border-slate-800 bg-slate-900 p-1 text-slate-400 hover:border-rose-500/40 hover:text-rose-300 disabled:opacity-40"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
             )}
           </div>
 
@@ -570,6 +693,30 @@ export function TestSuiteWorkspace({
             </div>
           ) : (
             <div className="space-y-4">
+              {/* Run Metadata Strip */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/40 px-3 py-2 text-[11px]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${runStatusPillClass(
+                      activeRun.status
+                    )}`}
+                  >
+                    {activeRun.status}
+                  </span>
+                  <span className="text-slate-400">
+                    Env:{" "}
+                    <span className="font-medium text-slate-200">
+                      {activeRun.environment_name ?? "None"}
+                    </span>
+                  </span>
+                  <span className="text-slate-500">·</span>
+                  <span className="capitalize text-slate-400">{activeRun.trigger} run</span>
+                </div>
+                <span className="font-mono text-[10px] text-slate-500">
+                  {new Date(activeRun.started_at || activeRun.created_at).toLocaleString()}
+                </span>
+              </div>
+
               {/* Summary Strip */}
               <div className="grid grid-cols-4 gap-2.5">
                 <div className="rounded-lg border border-emerald-500/20 bg-emerald-500/10 p-3">
@@ -665,21 +812,36 @@ export function TestSuiteWorkspace({
                       </div>
                     )}
 
+                    {sr.extraction_warnings && sr.extraction_warnings.length > 0 && (
+                      <div className="mt-2 space-y-1 rounded border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
+                        {sr.extraction_warnings.map((warn, wIdx) => (
+                          <div key={wIdx} className="flex items-start gap-1.5">
+                            <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-amber-400" />
+                            <span>{warn}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
                     {sr.assertion_results.length > 0 && (
-                      <div className="mt-2.5 space-y-1 border-t border-slate-800/80 pt-2">
+                      <div className="mt-2.5 space-y-1.5 border-t border-slate-800/80 pt-2">
                         {sr.assertion_results.map((ar, idx) => (
-                          <div
-                            key={idx}
-                            className="flex items-start justify-between gap-2 font-mono text-[11px]"
-                          >
-                            <span className={ar.passed ? "text-emerald-300" : "text-rose-300"}>
-                              {ar.passed ? "✓" : "✗"} {ar.target}
-                              {ar.property ? `(${ar.property})` : ""} {ar.operator}{" "}
-                              {ar.expected}
-                            </span>
-                            <span className="shrink-0 text-slate-500">
-                              actual: {ar.actual}
-                            </span>
+                          <div key={idx} className="space-y-0.5 font-mono text-[11px]">
+                            <div className="flex items-start justify-between gap-2">
+                              <span className={ar.passed ? "text-emerald-300" : "text-rose-300"}>
+                                {ar.passed ? "✓" : "✗"} {ar.target}
+                                {ar.property ? `(${ar.property})` : ""} {ar.operator}{" "}
+                                {ar.expected}
+                              </span>
+                              <span className="shrink-0 text-slate-500">
+                                actual: {ar.actual}
+                              </span>
+                            </div>
+                            {!ar.passed && ar.message && (
+                              <div className="pl-3 font-sans text-[11px] text-rose-300/90">
+                                {ar.message}
+                              </div>
+                            )}
                           </div>
                         ))}
                       </div>
@@ -691,6 +853,36 @@ export function TestSuiteWorkspace({
           )}
         </div>
       </div>
+
+      <ConfirmModal
+        open={confirmDiscardOpen}
+        title="Unsaved Changes"
+        message="You have unsaved edits to this test suite. Discard them and return to the Builder?"
+        confirmLabel="Discard Changes"
+        onClose={() => setConfirmDiscardOpen(false)}
+        onConfirm={async () => {
+          onDirtyChange?.(false);
+          onBackToBuilder();
+        }}
+      />
+
+      <ConfirmModal
+        open={confirmDeleteRunOpen}
+        title="Delete Test Run"
+        message="Delete this historical execution report? This cannot be undone."
+        confirmLabel="Delete Run"
+        onClose={() => setConfirmDeleteRunOpen(false)}
+        onConfirm={async () => {
+          if (!activeRun) return;
+          const deletingId = activeRun.id;
+          await deleteTestRun.mutateAsync(deletingId);
+          if (liveRun?.id === deletingId) {
+            setLiveRun(null);
+          }
+          const nextRun = runs.find((r) => r.id !== deletingId);
+          setSelectedRunId(nextRun?.id ?? null);
+        }}
+      />
     </div>
   );
 }

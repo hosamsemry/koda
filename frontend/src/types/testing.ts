@@ -64,7 +64,7 @@ export interface TestSuiteStep {
   extractor_count?: number;
 }
 
-export type TestRunStatus = "pending" | "running" | "passed" | "failed" | "error";
+export type TestRunStatus = "pending" | "running" | "passed" | "failed" | "error" | "skipped";
 export type StepResultStatus = "passed" | "failed" | "skipped" | "error";
 
 export interface TestRunSummary {
@@ -96,6 +96,7 @@ export interface TestStepResult {
   response_time_ms: number;
   assertion_results: AssertionResult[];
   extracted_var_names: string[];
+  extraction_warnings?: string[];
   error_message: string;
   position: number;
 }

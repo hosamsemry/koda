@@ -45,6 +45,7 @@ export function useTestSuites(workspaceId: string | null) {
   return useQuery({
     queryKey: [...TEST_SUITES_KEY, workspaceId],
     enabled: Boolean(workspaceId),
+    refetchInterval: 30_000,
     queryFn: async () => {
       const { data } = await apiClient.get<TestSuite[]>("/testing/suites/", {
         params: { workspace: workspaceId },
@@ -138,10 +139,26 @@ export function useRunTestSuite() {
   });
 }
 
+export function useDeleteTestRun() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (runId: string) => {
+      await apiClient.delete(`/testing/runs/${runId}/`);
+      return runId;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: TEST_RUNS_KEY });
+      qc.invalidateQueries({ queryKey: TEST_SUITES_KEY });
+      qc.invalidateQueries({ queryKey: ANALYTICS_KEY });
+    },
+  });
+}
+
 export function useTestRuns(suiteId: string | null) {
   return useQuery({
     queryKey: [...TEST_RUNS_KEY, suiteId],
     enabled: Boolean(suiteId),
+    refetchInterval: 30_000,
     queryFn: async () => {
       const { data } = await apiClient.get<PaginatedResponse<TestRunSummary>>("/testing/runs/", {
         params: { test_suite: suiteId },
