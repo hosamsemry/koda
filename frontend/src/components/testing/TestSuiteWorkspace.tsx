@@ -10,10 +10,12 @@ import {
   ChevronRight,
   Clock,
   Copy,
+  Download,
   ExternalLink,
   FileCode2,
   FlaskConical,
   FolderPlus,
+  GitCompareArrows,
   GripVertical,
   Loader2,
   Play,
@@ -22,6 +24,7 @@ import {
   Search,
   SkipForward,
   Trash2,
+  TrendingUp,
   XCircle,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -29,11 +32,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useCollectionsTree } from "../../hooks/useCollections";
 import { fetchHistoryDetail } from "../../hooks/useExecution";
 import {
+  downloadTestRunReport,
   useDeleteTestRun,
   useDuplicateTestSuite,
   useRunTestSuite,
   useTestRunDetail,
   useTestRuns,
+  useTestSuiteStats,
   useUpdateTestSuite,
 } from "../../hooks/useTesting";
 import { extractApiError } from "../../lib/api";
@@ -295,6 +300,7 @@ export function TestSuiteWorkspace({
 }: TestSuiteWorkspaceProps) {
   const { data: collections = [] } = useCollectionsTree(workspaceId);
   const { data: runs = [] } = useTestRuns(suite.id);
+  const { data: suiteStats } = useTestSuiteStats(suite.id);
   const updateSuite = useUpdateTestSuite();
   const duplicateSuite = useDuplicateTestSuite();
   const runSuite = useRunTestSuite();
@@ -319,6 +325,9 @@ export function TestSuiteWorkspace({
       ? initialRun.id
       : suite.latest_run?.id ?? null
   );
+  const [compareRunId, setCompareRunId] = useState<string>("");
+  const [stepResultFilter, setStepResultFilter] = useState<"all" | "failed" | "passed">("all");
+  const [exportingFormat, setExportingFormat] = useState<"junit" | "json" | null>(null);
   const [liveRun, setLiveRun] = useState<TestRunDetail | null>(
     initialRun && initialRun.test_suite === suite.id ? initialRun : null
   );
@@ -476,6 +485,86 @@ export function TestSuiteWorkspace({
   const activeRun =
     matchingLiveRun ??
     (fetchedRunDetail && fetchedRunDetail.test_suite === suite.id ? fetchedRunDetail : null);
+
+  const effectiveCompareRunId =
+    compareRunId && compareRunId !== activeRun?.id ? compareRunId : null;
+  const { data: compareRun } = useTestRunDetail(effectiveCompareRunId);
+
+  const compareBaselineSteps = useMemo(() => {
+    if (!compareRun || !activeRun) return null;
+    const byStepId = new Map<string, (typeof compareRun.step_results)[number]>();
+    const byKey = new Map<string, (typeof compareRun.step_results)[number]>();
+    for (const bs of compareRun.step_results) {
+      if (bs.step) byStepId.set(bs.step, bs);
+      byKey.set(`${bs.position}:${bs.method}:${bs.request_name}`, bs);
+      const nameKey = `${bs.method}:${bs.request_name}`;
+      if (!byKey.has(nameKey)) byKey.set(nameKey, bs);
+    }
+    const matched = new Map<
+      string,
+      {
+        baselineStatus: string;
+        baselineCode: number | null;
+        baselineDurationMs: number;
+        latencyDeltaMs: number;
+        isRegression: boolean;
+        isFixed: boolean;
+      }
+    >();
+    let regressions = 0;
+    let fixes = 0;
+    for (const sr of activeRun.step_results) {
+      const base =
+        (sr.step ? byStepId.get(sr.step) : undefined) ??
+        byKey.get(`${sr.position}:${sr.method}:${sr.request_name}`) ??
+        byKey.get(`${sr.method}:${sr.request_name}`);
+      if (!base) continue;
+      const baseFailed = base.status === "failed" || base.status === "error";
+      const curFailed = sr.status === "failed" || sr.status === "error";
+      const isRegression = base.status === "passed" && curFailed;
+      const isFixed = baseFailed && sr.status === "passed";
+      if (isRegression) regressions += 1;
+      if (isFixed) fixes += 1;
+      matched.set(sr.id, {
+        baselineStatus: base.status,
+        baselineCode: base.status_code,
+        baselineDurationMs: base.response_time_ms,
+        latencyDeltaMs: sr.response_time_ms - base.response_time_ms,
+        isRegression,
+        isFixed,
+      });
+    }
+    return {
+      matched,
+      regressions,
+      fixes,
+      totalDeltaMs: activeRun.total_duration_ms - compareRun.total_duration_ms,
+    };
+  }, [activeRun, compareRun]);
+
+  const filteredStepResults = useMemo(() => {
+    if (!activeRun) return [];
+    if (stepResultFilter === "failed") {
+      return activeRun.step_results.filter((s) => s.status === "failed" || s.status === "error");
+    }
+    if (stepResultFilter === "passed") {
+      return activeRun.step_results.filter((s) => s.status === "passed");
+    }
+    return activeRun.step_results;
+  }, [activeRun, stepResultFilter]);
+
+  async function handleExportRun(format: "junit" | "json") {
+    if (!activeRun || exportingFormat) return;
+    setError(null);
+    setExportingFormat(format);
+    try {
+      await downloadTestRunReport(activeRun.id, suite.name, format);
+    } catch (err) {
+      setError(extractApiError(err));
+    } finally {
+      setExportingFormat(null);
+    }
+  }
 
   function appendRequestStep(summary: SavedRequestSummary) {
     setSteps((prev) => [
@@ -1164,12 +1253,97 @@ export function TestSuiteWorkspace({
 
         {/* Right: Execution Report & Run History */}
         <div className="flex min-h-0 flex-col space-y-5 overflow-y-auto p-5">
+          {/* Suite Stability & Run Trend */}
+          {suiteStats && suiteStats.total_runs > 0 && (
+            <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex items-center gap-1.5 font-semibold text-slate-300">
+                  <TrendingUp className="h-3.5 w-3.5 text-emerald-400" />
+                  Suite Trend ({suiteStats.total_runs} run{suiteStats.total_runs === 1 ? "" : "s"})
+                </div>
+                <div className="flex flex-wrap items-center gap-2 font-mono text-[10px]">
+                  <span
+                    className={
+                      (suiteStats.pass_rate_pct ?? 0) >= 90
+                        ? "text-emerald-300"
+                        : (suiteStats.pass_rate_pct ?? 0) >= 70
+                          ? "text-amber-300"
+                          : "text-rose-300"
+                    }
+                  >
+                    {suiteStats.pass_rate_pct !== null ? `${suiteStats.pass_rate_pct}% pass` : "—"}
+                  </span>
+                  <span className="text-slate-600">·</span>
+                  <span className="text-slate-400">
+                    avg{" "}
+                    {suiteStats.avg_duration_ms !== null
+                      ? formatDuration(Math.round(suiteStats.avg_duration_ms))
+                      : "—"}
+                  </span>
+                  {suiteStats.flaky_steps.length > 0 && (
+                    <>
+                      <span className="text-slate-600">·</span>
+                      <span
+                        title={suiteStats.flaky_steps
+                          .map(
+                            (f) =>
+                              `[${f.method}] ${f.request_name}: ${f.passed_count} passed / ${f.failed_count} failed (${f.pass_rate_pct}%)`
+                          )
+                          .join("\n")}
+                        className="inline-flex items-center gap-1 rounded border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 text-amber-300"
+                      >
+                        <AlertTriangle className="h-2.5 w-2.5" />
+                        {suiteStats.flaky_steps.length} flaky step
+                        {suiteStats.flaky_steps.length === 1 ? "" : "s"}
+                      </span>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <div className="mt-2.5 flex h-8 items-end gap-1">
+                {(() => {
+                  const maxDur = Math.max(
+                    ...suiteStats.runs.map((r) => r.total_duration_ms || 1),
+                    1
+                  );
+                  return suiteStats.runs.map((pt) => {
+                    const heightPct = Math.max(22, Math.round((pt.total_duration_ms / maxDur) * 100));
+                    const isSelected = pt.id === selectedRunId;
+                    const colorClass =
+                      pt.status === "passed"
+                        ? "bg-emerald-500/80 hover:bg-emerald-400"
+                        : pt.status === "failed" || pt.status === "error"
+                          ? "bg-rose-500/80 hover:bg-rose-400"
+                          : "bg-slate-600 hover:bg-slate-500";
+                    return (
+                      <button
+                        key={pt.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedRunId(pt.id);
+                          setInspectedHistoryIds({});
+                        }}
+                        style={{ height: `${heightPct}%` }}
+                        title={`${pt.status.toUpperCase()} · ${pt.passed_steps}/${pt.total_steps} passed · ${formatDuration(pt.total_duration_ms)} · ${new Date(pt.started_at || pt.created_at).toLocaleString()}`}
+                        aria-label={`Select ${pt.status} run from ${new Date(pt.started_at || pt.created_at).toLocaleString()}`}
+                        className={`min-w-[6px] flex-1 rounded-sm transition-all ${colorClass} ${
+                          isSelected ? "ring-2 ring-sky-400 ring-offset-1 ring-offset-slate-950" : ""
+                        }`}
+                      />
+                    );
+                  });
+                })()}
+              </div>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs font-semibold tracking-wide text-slate-300 uppercase">
               Execution Report
             </h3>
             {runs.length > 0 && (
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <select
                   value={selectedRunId ?? ""}
                   onChange={(e) => {
@@ -1187,16 +1361,38 @@ export function TestSuiteWorkspace({
                   ))}
                 </select>
                 {activeRun && (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDeleteRunOpen(true)}
-                    disabled={deleteTestRun.isPending}
-                    title="Delete selected run"
-                    aria-label="Delete selected run"
-                    className="rounded-md border border-slate-800 bg-slate-900 p-1 text-slate-400 hover:border-rose-500/40 hover:text-rose-300 disabled:opacity-40"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handleExportRun("junit")}
+                      disabled={exportingFormat !== null}
+                      title="Download JUnit XML report for CI"
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900 px-2 py-1 text-[10px] font-medium text-slate-300 hover:border-emerald-500/40 hover:text-emerald-300 disabled:opacity-40"
+                    >
+                      <Download className="h-3 w-3" />
+                      {exportingFormat === "junit" ? "..." : "JUnit"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleExportRun("json")}
+                      disabled={exportingFormat !== null}
+                      title="Download JSON execution report"
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900 px-2 py-1 text-[10px] font-medium text-slate-300 hover:border-emerald-500/40 hover:text-emerald-300 disabled:opacity-40"
+                    >
+                      <Download className="h-3 w-3" />
+                      {exportingFormat === "json" ? "..." : "JSON"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteRunOpen(true)}
+                      disabled={deleteTestRun.isPending}
+                      title="Delete selected run"
+                      aria-label="Delete selected run"
+                      className="rounded-md border border-slate-800 bg-slate-900 p-1 text-slate-400 hover:border-rose-500/40 hover:text-rose-300 disabled:opacity-40"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </>
                 )}
               </div>
             )}
@@ -1212,7 +1408,7 @@ export function TestSuiteWorkspace({
             </div>
           ) : (
             <div className="space-y-4">
-              {/* Run Metadata Strip */}
+              {/* Run Metadata & Compare Strip */}
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/40 px-3 py-2 text-[11px]">
                 <div className="flex flex-wrap items-center gap-2">
                   <span
@@ -1231,10 +1427,77 @@ export function TestSuiteWorkspace({
                   <span className="text-slate-500">·</span>
                   <span className="capitalize text-slate-400">{activeRun.trigger} run</span>
                 </div>
-                <span className="font-mono text-[10px] text-slate-500">
-                  {new Date(activeRun.started_at || activeRun.created_at).toLocaleString()}
-                </span>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {runs.length > 1 && (
+                    <div className="flex items-center gap-1">
+                      <GitCompareArrows className="h-3 w-3 text-slate-500" />
+                      <select
+                        value={effectiveCompareRunId ?? ""}
+                        onChange={(e) => setCompareRunId(e.target.value)}
+                        aria-label="Compare with baseline run"
+                        className="rounded border border-slate-800 bg-slate-950 px-1.5 py-0.5 font-mono text-[10px] text-slate-300"
+                      >
+                        <option value="">Compare with...</option>
+                        {runs
+                          .filter((r) => r.id !== activeRun.id)
+                          .map((r) => (
+                            <option key={r.id} value={r.id}>
+                              [{r.status.toUpperCase()} {r.passed_steps}/{r.total_steps}]{" "}
+                              {new Date(r.started_at || r.created_at).toLocaleTimeString()}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  )}
+                  <span className="font-mono text-[10px] text-slate-500">
+                    {new Date(activeRun.started_at || activeRun.created_at).toLocaleString()}
+                  </span>
+                </div>
               </div>
+
+              {/* Run Comparison Summary Banner */}
+              {compareRun && compareBaselineSteps && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <GitCompareArrows className="h-3.5 w-3.5 text-sky-400" />
+                    <span className="font-medium text-sky-200">
+                      Comparing against {compareRun.status.toUpperCase()} run
+                    </span>
+                    {compareBaselineSteps.regressions > 0 && (
+                      <span className="rounded border border-rose-500/40 bg-rose-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-rose-200">
+                        {compareBaselineSteps.regressions} regression
+                        {compareBaselineSteps.regressions === 1 ? "" : "s"}
+                      </span>
+                    )}
+                    {compareBaselineSteps.fixes > 0 && (
+                      <span className="rounded border border-emerald-500/40 bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-200">
+                        {compareBaselineSteps.fixes} fixed
+                      </span>
+                    )}
+                    <span
+                      className={`font-mono text-[10px] ${
+                        compareBaselineSteps.totalDeltaMs > 0
+                          ? "text-amber-300"
+                          : compareBaselineSteps.totalDeltaMs < 0
+                            ? "text-emerald-300"
+                            : "text-slate-400"
+                      }`}
+                    >
+                      Duration:{" "}
+                      {compareBaselineSteps.totalDeltaMs > 0 ? "+" : ""}
+                      {compareBaselineSteps.totalDeltaMs} ms
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setCompareRunId("")}
+                    className="text-[10px] text-sky-300 hover:underline"
+                  >
+                    Clear diff
+                  </button>
+                </div>
+              )}
 
               {/* Summary Strip */}
               <div className="grid grid-cols-4 gap-2.5">
@@ -1264,135 +1527,206 @@ export function TestSuiteWorkspace({
                 </div>
               </div>
 
+              {/* Step Result Filter Pills */}
+              {activeRun.step_results.length > 1 && (
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-medium text-slate-400">
+                    Step Results ({filteredStepResults.length} / {activeRun.step_results.length})
+                  </span>
+                  <div className="flex items-center gap-0.5 rounded-md border border-slate-800 bg-slate-950 p-0.5 text-[10px]">
+                    {(
+                      [
+                        { id: "all", label: `All (${activeRun.step_results.length})` },
+                        { id: "failed", label: `Failed (${activeRun.failed_steps})` },
+                        { id: "passed", label: `Passed (${activeRun.passed_steps})` },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setStepResultFilter(opt.id)}
+                        className={`rounded px-2 py-0.5 ${
+                          stepResultFilter === opt.id
+                            ? "bg-slate-800 font-medium text-emerald-300"
+                            : "text-slate-400 hover:text-slate-200"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* Per-Step Detailed Results */}
               <div className="space-y-2.5">
-                {activeRun.step_results.map((sr) => {
-                  const inspecting = Boolean(sr.history && inspectedHistoryIds[sr.id]);
-                  return (
-                    <div
-                      key={sr.id}
-                      className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 text-xs"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          {sr.status === "passed" ? (
-                            <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                          ) : sr.status === "skipped" ? (
-                            <SkipForward className="h-4 w-4 text-slate-500" />
-                          ) : (
-                            <XCircle className="h-4 w-4 text-rose-400" />
-                          )}
-                          <span
-                            className={`font-mono text-[10px] font-bold ${methodTextClass(sr.method)}`}
-                          >
-                            {sr.method}
-                          </span>
-                          <span className="font-medium text-slate-100">{sr.request_name}</span>
-                        </div>
-
-                        <div className="flex items-center gap-2 font-mono text-[11px]">
-                          {sr.status !== "skipped" && (
-                            <>
-                              <span
-                                className={`rounded border px-1.5 py-0.2 ${statusBadgeClass(
-                                  sr.status_code,
-                                  sr.status === "error"
-                                )}`}
-                              >
-                                {sr.status_code ?? "ERR"}
-                              </span>
-                              <span className="text-slate-400">
-                                {formatDuration(sr.response_time_ms)}
-                              </span>
-                            </>
-                          )}
-                          {sr.history && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setInspectedHistoryIds((prev) => ({
-                                  ...prev,
-                                  [sr.id]: !prev[sr.id],
-                                }))
-                              }
-                              className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-sans text-[10px] transition-colors ${
-                                inspecting
-                                  ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                                  : "border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800"
-                              }`}
-                            >
-                              <FileCode2 className="h-3 w-3" />
-                              {inspecting ? "Hide Response" : "Inspect Response"}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      {sr.resolved_url && (
-                        <div className="mt-1 truncate font-mono text-[11px] text-slate-500">
-                          {sr.resolved_url}
-                        </div>
-                      )}
-
-                      {sr.error_message && (
-                        <div className="mt-2 rounded bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-300">
-                          {sr.error_message}
-                        </div>
-                      )}
-
-                      {sr.extracted_var_names.length > 0 && (
-                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                          <span className="text-[10px] text-slate-500">Extracted:</span>
-                          {sr.extracted_var_names.map((v) => (
+                {filteredStepResults.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-xs text-slate-500">
+                    No {stepResultFilter} steps in this run.
+                  </div>
+                ) : (
+                  filteredStepResults.map((sr) => {
+                    const inspecting = Boolean(sr.history && inspectedHistoryIds[sr.id]);
+                    const stepDiff = compareBaselineSteps?.matched.get(sr.id);
+                    return (
+                      <div
+                        key={sr.id}
+                        className={`rounded-xl border bg-slate-900/50 p-3.5 text-xs ${
+                          stepDiff?.isRegression
+                            ? "border-rose-500/40"
+                            : stepDiff?.isFixed
+                              ? "border-emerald-500/40"
+                              : "border-slate-800"
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {sr.status === "passed" ? (
+                              <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                            ) : sr.status === "skipped" ? (
+                              <SkipForward className="h-4 w-4 text-slate-500" />
+                            ) : (
+                              <XCircle className="h-4 w-4 text-rose-400" />
+                            )}
                             <span
-                              key={v}
-                              className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] text-sky-300"
+                              className={`font-mono text-[10px] font-bold ${methodTextClass(sr.method)}`}
                             >
-                              {`{{${v}}}`}
+                              {sr.method}
                             </span>
-                          ))}
-                        </div>
-                      )}
+                            <span className="font-medium text-slate-100">{sr.request_name}</span>
+                            {stepDiff?.isRegression && (
+                              <span className="rounded border border-rose-500/40 bg-rose-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase text-rose-200">
+                                Regression
+                              </span>
+                            )}
+                            {stepDiff?.isFixed && (
+                              <span className="rounded border border-emerald-500/40 bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase text-emerald-200">
+                                Fixed
+                              </span>
+                            )}
+                          </div>
 
-                      {sr.extraction_warnings && sr.extraction_warnings.length > 0 && (
-                        <div className="mt-2 space-y-1 rounded border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
-                          {sr.extraction_warnings.map((warn, wIdx) => (
-                            <div key={wIdx} className="flex items-start gap-1.5">
-                              <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-amber-400" />
-                              <span>{warn}</span>
-                            </div>
-                          ))}
+                          <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                            {sr.status !== "skipped" && (
+                              <>
+                                {stepDiff && stepDiff.baselineCode !== sr.status_code && (
+                                  <span className="text-[10px] text-slate-500">
+                                    {stepDiff.baselineCode ?? "ERR"} →
+                                  </span>
+                                )}
+                                <span
+                                  className={`rounded border px-1.5 py-0.2 ${statusBadgeClass(
+                                    sr.status_code,
+                                    sr.status === "error"
+                                  )}`}
+                                >
+                                  {sr.status_code ?? "ERR"}
+                                </span>
+                                <span className="text-slate-400">
+                                  {formatDuration(sr.response_time_ms)}
+                                </span>
+                                {stepDiff && stepDiff.latencyDeltaMs !== 0 && (
+                                  <span
+                                    className={`text-[10px] ${
+                                      stepDiff.latencyDeltaMs > 0
+                                        ? "text-amber-300"
+                                        : "text-emerald-300"
+                                    }`}
+                                  >
+                                    ({stepDiff.latencyDeltaMs > 0 ? "+" : ""}
+                                    {stepDiff.latencyDeltaMs} ms)
+                                  </span>
+                                )}
+                              </>
+                            )}
+                            {sr.history && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setInspectedHistoryIds((prev) => ({
+                                    ...prev,
+                                    [sr.id]: !prev[sr.id],
+                                  }))
+                                }
+                                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-sans text-[10px] transition-colors ${
+                                  inspecting
+                                    ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                                    : "border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800"
+                                }`}
+                              >
+                                <FileCode2 className="h-3 w-3" />
+                                {inspecting ? "Hide Response" : "Inspect Response"}
+                              </button>
+                            )}
+                          </div>
                         </div>
-                      )}
 
-                      {sr.assertion_results.length > 0 && (
-                        <div className="mt-2.5 space-y-1.5 border-t border-slate-800/80 pt-2">
-                          {sr.assertion_results.map((ar, idx) => (
-                            <div key={idx} className="space-y-0.5 font-mono text-[11px]">
-                              <div className="flex items-start justify-between gap-2">
-                                <span className={ar.passed ? "text-emerald-300" : "text-rose-300"}>
-                                  {ar.passed ? "✓" : "✗"} {ar.target}
-                                  {ar.property ? `(${ar.property})` : ""} {ar.operator}{" "}
-                                  {ar.expected}
-                                </span>
-                                <span className="shrink-0 text-slate-500">
-                                  actual: {ar.actual}
-                                </span>
+                        {sr.resolved_url && (
+                          <div className="mt-1 truncate font-mono text-[11px] text-slate-500">
+                            {sr.resolved_url}
+                          </div>
+                        )}
+
+                        {sr.error_message && (
+                          <div className="mt-2 rounded bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-300">
+                            {sr.error_message}
+                          </div>
+                        )}
+
+                        {sr.extracted_var_names.length > 0 && (
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                            <span className="text-[10px] text-slate-500">Extracted:</span>
+                            {sr.extracted_var_names.map((v) => (
+                              <span
+                                key={v}
+                                className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] text-sky-300"
+                              >
+                                {`{{${v}}}`}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {sr.extraction_warnings && sr.extraction_warnings.length > 0 && (
+                          <div className="mt-2 space-y-1 rounded border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
+                            {sr.extraction_warnings.map((warn, wIdx) => (
+                              <div key={wIdx} className="flex items-start gap-1.5">
+                                <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-amber-400" />
+                                <span>{warn}</span>
                               </div>
-                              {!ar.passed && ar.message && (
-                                <div className="pl-3 font-sans text-[11px] text-rose-300/90">
-                                  {ar.message}
-                                </div>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                            ))}
+                          </div>
+                        )}
 
-                      {inspecting && sr.history && <StepResponseInspector historyId={sr.history} />}
-                    </div>
-                  );
-                })}
+                        {sr.assertion_results.length > 0 && (
+                          <div className="mt-2.5 space-y-1.5 border-t border-slate-800/80 pt-2">
+                            {sr.assertion_results.map((ar, idx) => (
+                              <div key={idx} className="space-y-0.5 font-mono text-[11px]">
+                                <div className="flex items-start justify-between gap-2">
+                                  <span className={ar.passed ? "text-emerald-300" : "text-rose-300"}>
+                                    {ar.passed ? "✓" : "✗"} {ar.target}
+                                    {ar.property ? `(${ar.property})` : ""} {ar.operator}{" "}
+                                    {ar.expected}
+                                  </span>
+                                  <span className="shrink-0 text-slate-500">
+                                    actual: {ar.actual}
+                                  </span>
+                                </div>
+                                {!ar.passed && ar.message && (
+                                  <div className="pl-3 font-sans text-[11px] text-rose-300/90">
+                                    {ar.message}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {inspecting && sr.history && <StepResponseInspector historyId={sr.history} />}
+                      </div>
+                    );
+                  })
+                )}
               </div>
             </div>
           )}

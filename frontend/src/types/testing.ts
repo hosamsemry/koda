@@ -123,3 +123,34 @@ export interface TestSuite {
   created_at: string;
   updated_at: string;
 }
+
+export interface FlakyStepSummary {
+  method: HttpMethod;
+  request_name: string;
+  passed_count: number;
+  failed_count: number;
+  pass_rate_pct: number;
+}
+
+export interface SuiteRunTrendPoint {
+  id: string;
+  status: TestRunStatus;
+  trigger: "manual" | "scheduled";
+  total_steps: number;
+  passed_steps: number;
+  failed_steps: number;
+  skipped_steps: number;
+  total_duration_ms: number;
+  started_at: string | null;
+  created_at: string;
+}
+
+export interface TestSuiteStats {
+  total_runs: number;
+  passed_runs: number;
+  failed_runs: number;
+  pass_rate_pct: number | null;
+  avg_duration_ms: number | null;
+  flaky_steps: FlakyStepSummary[];
+  runs: SuiteRunTrendPoint[];
+}

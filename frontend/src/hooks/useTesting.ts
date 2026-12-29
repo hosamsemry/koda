@@ -7,6 +7,7 @@ import type {
   TestRunDetail,
   TestRunSummary,
   TestSuite,
+  TestSuiteStats,
   VariableExtractorRule,
 } from "../types/testing";
 import { COLLECTIONS_TREE_KEY } from "./useCollections";
@@ -191,4 +192,49 @@ export function useTestRunDetail(runId: string | null) {
       return data;
     },
   });
+}
+
+export function useTestSuiteStats(suiteId: string | null, limit = 20) {
+  return useQuery({
+    queryKey: [...TEST_SUITES_KEY, "stats", suiteId, limit],
+    enabled: Boolean(suiteId),
+    refetchInterval: 30_000,
+    queryFn: async () => {
+      const { data } = await apiClient.get<TestSuiteStats>(`/testing/suites/${suiteId}/stats/`, {
+        params: { limit },
+      });
+      return data;
+    },
+  });
+}
+
+export async function downloadTestRunReport(
+  runId: string,
+  suiteName: string,
+  format: "junit" | "json"
+): Promise<void> {
+  const slug =
+    suiteName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "test-suite";
+  const shortId = runId.slice(0, 8);
+
+  const { data } = await apiClient.get<string>(`/testing/runs/${runId}/export/`, {
+    params: { export_format: format },
+    responseType: "text",
+  });
+  const text = typeof data === "string" ? data : JSON.stringify(data, null, 2);
+  const mime =
+    format === "junit" ? "application/xml;charset=utf-8" : "application/json;charset=utf-8";
+  const ext = format === "junit" ? "junit.xml" : "json";
+  const blob = new Blob([text], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `${slug}-${shortId}.${ext}`;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
 }
