@@ -11,6 +11,8 @@ export interface MonitorStats {
   unacknowledged_alerts: number;
 }
 
+export type MonitorCheckStatusFilter = "all" | "failed" | "degraded" | "up";
+
 export interface Monitor {
   id: string;
   workspace: string;
@@ -30,6 +32,7 @@ export interface Monitor {
   last_checked_at: string | null;
   last_response_time_ms: number | null;
   last_status_code: number | null;
+  assertion_count?: number;
   stats: MonitorStats;
   created_at: string;
   updated_at: string;
@@ -45,6 +48,42 @@ export interface MonitorCheck {
   assertions_passed: boolean;
   error_message: string;
   checked_at: string;
+}
+
+export interface MonitorChecksPage {
+  items: MonitorCheck[];
+  total: number;
+}
+
+export interface MonitorMetricsPoint {
+  timestamp: string;
+  response_time_ms: number;
+  max_response_time_ms: number;
+  status_code: number | null;
+  is_up: boolean;
+  is_degraded: boolean;
+  assertions_passed: boolean;
+  error_message: string;
+  sample_count: number;
+  failed_count: number;
+  degraded_count: number;
+}
+
+export interface MonitorWindowStats {
+  total_checks: number;
+  up_checks: number;
+  degraded_checks: number;
+  down_checks: number;
+  uptime_pct: number | null;
+  avg_response_time_ms: number | null;
+  p95_response_time_ms: number | null;
+  max_response_time_ms: number | null;
+}
+
+export interface MonitorMetricsData {
+  hours: number;
+  stats: MonitorWindowStats;
+  points: MonitorMetricsPoint[];
 }
 
 export interface MonitorAlert {

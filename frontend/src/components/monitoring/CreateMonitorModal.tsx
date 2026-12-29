@@ -22,6 +22,8 @@ const INTERVAL_OPTIONS = [
   { value: 900, label: "Every 15 minutes" },
   { value: 1800, label: "Every 30 minutes" },
   { value: 3600, label: "Every 1 hour" },
+  { value: 21600, label: "Every 6 hours" },
+  { value: 86400, label: "Every 24 hours" },
 ];
 
 function flattenCollectionRequests(collections: CollectionTreeNode[]) {
@@ -49,7 +51,7 @@ export function CreateMonitorModal({
   onClose,
   onCreated,
 }: CreateMonitorModalProps) {
-  const { data: collections = [] } = useCollectionsTree(workspaceId);
+  const { data: collections = [] } = useCollectionsTree(open ? workspaceId : null);
   const createMonitor = useCreateMonitor();
 
   const requests = useMemo(() => flattenCollectionRequests(collections), [collections]);
@@ -58,7 +60,7 @@ export function CreateMonitorModal({
   const [requestId, setRequestId] = useState("");
   const [environmentId, setEnvironmentId] = useState("");
   const [intervalSeconds, setIntervalSeconds] = useState(60);
-  const [failureThreshold, setFailureThreshold] = useState(2);
+  const [failureThreshold, setFailureThreshold] = useState("2");
   const [latencyThreshold, setLatencyThreshold] = useState("");
   const [error, setError] = useState<string | null>(null);
 
@@ -69,7 +71,7 @@ export function CreateMonitorModal({
     setRequestId(requests[0]?.id ?? "");
     setEnvironmentId("");
     setIntervalSeconds(60);
-    setFailureThreshold(2);
+    setFailureThreshold("2");
     setLatencyThreshold("");
     // Reset only when modal opens; do not wipe form on background collection refetches
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -80,6 +82,15 @@ export function CreateMonitorModal({
       setRequestId(requests[0].id);
     }
   }, [open, requestId, requests]);
+
+  useEffect(() => {
+    if (!open) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") onClose();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -95,6 +106,20 @@ export function CreateMonitorModal({
       setError("Save a request into a Collection first to monitor it.");
       return;
     }
+    const parsedFail = Number(failureThreshold);
+    if (!Number.isInteger(parsedFail) || parsedFail < 1 || parsedFail > 20) {
+      setError("Failure threshold must be an integer between 1 and 20.");
+      return;
+    }
+    let parsedLatency: number | null = null;
+    if (latencyThreshold.trim() !== "") {
+      const num = Number(latencyThreshold);
+      if (!Number.isFinite(num) || num < 50 || num > 120000) {
+        setError("Latency alert threshold must be between 50 ms and 120,000 ms.");
+        return;
+      }
+      parsedLatency = Math.round(num);
+    }
     try {
       const created = await createMonitor.mutateAsync({
         workspace: workspaceId,
@@ -103,8 +128,8 @@ export function CreateMonitorModal({
         name: name.trim(),
         interval_seconds: intervalSeconds,
         is_active: true,
-        failure_threshold: failureThreshold,
-        latency_threshold_ms: latencyThreshold ? Number(latencyThreshold) : null,
+        failure_threshold: parsedFail,
+        latency_threshold_ms: parsedLatency,
       });
       onCreated(created);
       onClose();
@@ -118,6 +143,10 @@ export function CreateMonitorModal({
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
+      aria-label="Create API Monitor"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div className="w-full max-w-md rounded-xl border border-slate-800 bg-slate-900 shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
@@ -125,6 +154,7 @@ export function CreateMonitorModal({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close create monitor dialog"
             className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
           >
             <X className="h-4 w-4" />
@@ -133,7 +163,10 @@ export function CreateMonitorModal({
 
         <form onSubmit={handleSubmit} className="space-y-4 p-5 text-xs">
           {error && (
-            <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-rose-300">
+            <div
+              role="alert"
+              className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-rose-300"
+            >
               {error}
             </div>
           )}
@@ -219,7 +252,7 @@ export function CreateMonitorModal({
                 min={1}
                 max={20}
                 value={failureThreshold}
-                onChange={(e) => setFailureThreshold(Number(e.target.value))}
+                onChange={(e) => setFailureThreshold(e.target.value)}
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
               />
             </div>

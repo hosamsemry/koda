@@ -1,7 +1,8 @@
-import { Activity, Bell, Pause, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Activity, Bell, CheckCheck, Pause, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import {
+  useAcknowledgeAllAlerts,
   useDeleteMonitor,
   useMonitors,
   useRunMonitorCheck,
@@ -34,6 +35,12 @@ function statusDot(status: MonitorStatus): string {
   }
 }
 
+function formatInterval(seconds: number): string {
+  if (seconds % 3600 === 0) return `${seconds / 3600}h`;
+  if (seconds % 60 === 0) return `${seconds / 60}m`;
+  return `${seconds}s`;
+}
+
 export function MonitorsPanel({
   workspaceId,
   environments,
@@ -45,6 +52,7 @@ export function MonitorsPanel({
   const updateMonitor = useUpdateMonitor();
   const deleteMonitor = useDeleteMonitor();
   const runCheck = useRunMonitorCheck();
+  const ackAll = useAcknowledgeAllAlerts();
 
   const [createOpen, setCreateOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<Monitor | null>(null);
@@ -76,6 +84,16 @@ export function MonitorsPanel({
     }
   }
 
+  function handleJumpToAlertingMonitor() {
+    const alerting =
+      monitors.find((m) => m.stats.unacknowledged_alerts > 0) ??
+      monitors.find((m) => m.current_status === "down" || m.current_status === "degraded") ??
+      monitors[0];
+    if (alerting) {
+      onSelectMonitor(alerting.id);
+    }
+  }
+
   return (
     <div className="flex h-full flex-col">
       <div className="space-y-2 border-b border-slate-800 p-2.5">
@@ -89,17 +107,45 @@ export function MonitorsPanel({
         </button>
 
         {unacknowledgedAlerts > 0 && (
-          <div className="flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-300">
-            <Bell className="h-3.5 w-3.5 shrink-0" />
-            <span>
-              {unacknowledgedAlerts} unread alert{unacknowledgedAlerts === 1 ? "" : "s"}
-            </span>
+          <div className="flex items-center justify-between gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-300">
+            <button
+              type="button"
+              onClick={handleJumpToAlertingMonitor}
+              className="flex min-w-0 flex-1 items-center gap-1.5 text-left hover:text-rose-200"
+              title="Jump to alerting monitor"
+            >
+              <Bell className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">
+                {unacknowledgedAlerts} unread alert{unacknowledgedAlerts === 1 ? "" : "s"}
+              </span>
+            </button>
+            {workspaceId && (
+              <button
+                type="button"
+                disabled={ackAll.isPending}
+                onClick={() => {
+                  setPanelError(null);
+                  ackAll.mutate(
+                    { workspaceId },
+                    { onError: (err) => setPanelError(extractApiError(err)) }
+                  );
+                }}
+                title="Acknowledge all workspace alerts"
+                className="inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-rose-200 hover:bg-rose-500/20 disabled:opacity-50"
+              >
+                <CheckCheck className="h-3 w-3" />
+                Ack all
+              </button>
+            )}
           </div>
         )}
       </div>
 
       {panelError && (
-        <div className="border-b border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-300">
+        <div
+          role="alert"
+          className="border-b border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-300"
+        >
           {panelError}
         </div>
       )}
@@ -125,7 +171,10 @@ export function MonitorsPanel({
                 role="button"
                 tabIndex={0}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") onSelectMonitor(mon.id);
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onSelectMonitor(mon.id);
+                  }
                 }}
                 className={`group flex cursor-pointer items-center justify-between gap-2 px-3 py-2.5 text-xs transition-colors ${
                   active
@@ -144,6 +193,14 @@ export function MonitorsPanel({
                         paused
                       </span>
                     )}
+                    {mon.stats.unacknowledged_alerts > 0 && (
+                      <span
+                        title={`${mon.stats.unacknowledged_alerts} unread alert(s)`}
+                        className="rounded-full bg-rose-500/20 px-1.5 py-0.2 font-mono text-[9px] font-bold text-rose-300 ring-1 ring-rose-500/40"
+                      >
+                        {mon.stats.unacknowledged_alerts}
+                      </span>
+                    )}
                   </div>
                   <div className="mt-1 flex items-center gap-2 pl-4 font-mono text-[10px] text-slate-500">
                     <span>
@@ -154,20 +211,25 @@ export function MonitorsPanel({
                     {mon.last_response_time_ms !== null && (
                       <span>{mon.last_response_time_ms}ms</span>
                     )}
-                    <span>{mon.interval_seconds}s</span>
+                    <span>{formatInterval(mon.interval_seconds)}</span>
                   </div>
                 </div>
 
                 <div className="flex shrink-0 items-center gap-0.5">
                   <button
                     type="button"
-                    disabled={checkingId === mon.id}
+                    disabled={checkingId !== null}
                     onClick={(e) => {
                       e.stopPropagation();
                       void handleCheckNow(mon);
                     }}
                     title="Run check now"
-                    className="rounded p-1 text-emerald-400 opacity-0 hover:bg-slate-700 group-hover:opacity-100 disabled:opacity-50"
+                    aria-label={`Check ${mon.name} now`}
+                    className={`rounded p-1 text-emerald-400 transition-opacity hover:bg-slate-700 disabled:opacity-50 ${
+                      checkingId === mon.id
+                        ? "opacity-100"
+                        : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
+                    }`}
                   >
                     <RefreshCw
                       className={`h-3.5 w-3.5 ${checkingId === mon.id ? "animate-spin" : ""}`}
@@ -189,7 +251,8 @@ export function MonitorsPanel({
                       );
                     }}
                     title={mon.is_active ? "Pause monitor" : "Resume monitor"}
-                    className="rounded p-1 text-slate-400 opacity-0 hover:bg-slate-700 hover:text-slate-200 group-hover:opacity-100"
+                    aria-label={mon.is_active ? `Pause ${mon.name}` : `Resume ${mon.name}`}
+                    className="rounded p-1 text-slate-400 opacity-0 transition-opacity hover:bg-slate-700 hover:text-slate-200 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
                   >
                     {mon.is_active ? (
                       <Pause className="h-3.5 w-3.5" />
@@ -204,7 +267,8 @@ export function MonitorsPanel({
                       setConfirmDelete(mon);
                     }}
                     title="Delete monitor"
-                    className="rounded p-1 text-slate-500 opacity-0 hover:bg-slate-700 hover:text-rose-400 group-hover:opacity-100"
+                    aria-label={`Delete ${mon.name}`}
+                    className="rounded p-1 text-slate-500 opacity-0 transition-opacity hover:bg-slate-700 hover:text-rose-400 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>

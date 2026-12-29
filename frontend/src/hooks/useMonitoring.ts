@@ -7,10 +7,14 @@ import type {
   Monitor,
   MonitorAlert,
   MonitorCheck,
+  MonitorChecksPage,
+  MonitorCheckStatusFilter,
+  MonitorMetricsData,
 } from "../types/monitoring";
 
 export const MONITORS_KEY = ["monitors"] as const;
 export const MONITOR_CHECKS_KEY = ["monitor-checks"] as const;
+export const MONITOR_METRICS_KEY = ["monitor-metrics"] as const;
 export const MONITOR_ALERTS_KEY = ["monitor-alerts"] as const;
 export const ANALYTICS_KEY = ["analytics-dashboard"] as const;
 
@@ -62,6 +66,7 @@ export function useUpdateMonitor() {
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: MONITORS_KEY });
+      qc.invalidateQueries({ queryKey: MONITOR_METRICS_KEY });
       qc.invalidateQueries({ queryKey: ANALYTICS_KEY });
     },
   });
@@ -77,6 +82,7 @@ export function useDeleteMonitor() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: MONITORS_KEY });
       qc.invalidateQueries({ queryKey: MONITOR_CHECKS_KEY });
+      qc.invalidateQueries({ queryKey: MONITOR_METRICS_KEY });
       qc.invalidateQueries({ queryKey: MONITOR_ALERTS_KEY });
       qc.invalidateQueries({ queryKey: ANALYTICS_KEY });
     },
@@ -97,23 +103,56 @@ export function useRunMonitorCheck() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: MONITORS_KEY });
       qc.invalidateQueries({ queryKey: MONITOR_CHECKS_KEY });
+      qc.invalidateQueries({ queryKey: MONITOR_METRICS_KEY });
       qc.invalidateQueries({ queryKey: MONITOR_ALERTS_KEY });
       qc.invalidateQueries({ queryKey: ANALYTICS_KEY });
     },
   });
 }
 
-export function useMonitorChecks(monitorId: string | null, hours = 24) {
+export function useMonitorMetrics(monitorId: string | null, hours = 24, maxPoints = 120) {
   return useQuery({
-    queryKey: [...MONITOR_CHECKS_KEY, monitorId, hours],
+    queryKey: [...MONITOR_METRICS_KEY, monitorId, hours, maxPoints],
     enabled: Boolean(monitorId),
     refetchInterval: 30_000,
     queryFn: async () => {
-      const { data } = await apiClient.get<MonitorCheck[]>(
-        `/monitoring/monitors/${monitorId}/checks/`,
-        { params: { hours, limit: 120 } }
+      const { data } = await apiClient.get<MonitorMetricsData>(
+        `/monitoring/monitors/${monitorId}/metrics/`,
+        { params: { hours, max_points: maxPoints } }
       );
       return data;
+    },
+  });
+}
+
+export function useMonitorChecks(
+  monitorId: string | null,
+  hours = 24,
+  options?: {
+    limit?: number;
+    offset?: number;
+    status?: MonitorCheckStatusFilter;
+  }
+) {
+  const limit = options?.limit ?? 50;
+  const offset = options?.offset ?? 0;
+  const status = options?.status ?? "all";
+  return useQuery({
+    queryKey: [...MONITOR_CHECKS_KEY, monitorId, hours, limit, offset, status],
+    enabled: Boolean(monitorId),
+    refetchInterval: 30_000,
+    queryFn: async (): Promise<MonitorChecksPage> => {
+      const params: Record<string, string | number> = { hours, limit, offset };
+      if (status !== "all") {
+        params.status = status;
+      }
+      const res = await apiClient.get<MonitorCheck[]>(
+        `/monitoring/monitors/${monitorId}/checks/`,
+        { params }
+      );
+      const totalHeader = Number(res.headers?.["x-total-count"]);
+      const total = Number.isFinite(totalHeader) && totalHeader >= 0 ? totalHeader : res.data.length;
+      return { items: res.data, total };
     },
   });
 }
