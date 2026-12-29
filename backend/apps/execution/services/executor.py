@@ -357,6 +357,31 @@ class RequestExecutionService:
             headers=outgoing_headers,
         )
 
+        # Validate outgoing headers are ASCII-encodable before httpx encodes them
+        for hdr_name, hdr_val in outgoing_headers.items():
+            try:
+                hdr_name.encode("ascii")
+            except UnicodeEncodeError as exc:
+                raise scrub_domain_error(
+                    DomainError(
+                        "Request header names must contain only ASCII characters.",
+                        code="invalid_header",
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                    ),
+                    all_secrets,
+                ) from exc
+            try:
+                hdr_val.encode("ascii")
+            except UnicodeEncodeError as exc:
+                raise scrub_domain_error(
+                    DomainError(
+                        f"Request header '{hdr_name}' contains non-ASCII characters.",
+                        code="invalid_header",
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                    ),
+                    all_secrets,
+                ) from exc
+
         # Stored secrets (saved credentials, secret variables) only go to hosts that were
         # approved for them. Everything that can carry a variable is resolved by now.
         guarded_secrets.extend(
@@ -492,6 +517,12 @@ class RequestExecutionService:
 
         except DomainError as exc:
             raise scrub_domain_error(exc, all_secrets) from exc
+        except UnicodeEncodeError as exc:
+            raise DomainError(
+                "Request headers must contain only ASCII characters.",
+                code="invalid_header",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            ) from exc
         except httpx.InvalidURL as exc:
             sanitized = scrub_urls_in_text(
                 redact_secrets_in_text(str(exc), all_secrets, case_insensitive=True)

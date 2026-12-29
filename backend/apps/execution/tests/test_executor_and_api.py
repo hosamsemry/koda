@@ -351,3 +351,20 @@ class TestExecutionAndHistoryAPI:
         assert summary["deleted_records"] == 1
         assert not RequestHistory.objects.filter(id=old_item.id).exists()
         assert RequestHistory.objects.filter(id=fresh_item.id).exists()
+
+    def test_non_ascii_request_header_returns_400_instead_of_500(self):
+        resp = self.client.post(
+            "/api/v1/execution/send/",
+            {
+                "workspace_id": str(self.workspace.id),
+                "method": "GET",
+                "url": "https://api.example.test/hello",
+                "headers": [{"key": "X-Custom", "value": "héllo-secret", "enabled": True}],
+                "save_history": False,
+            },
+            format="json",
+        )
+        assert resp.status_code == 400
+        body = resp.json()
+        assert body["error"]["code"] == "invalid_header"
+        assert "héllo-secret" not in body["error"]["message"]
