@@ -295,15 +295,17 @@ def _scheduler_loop(poll_interval: int = 15) -> None:
         except Exception as exc:
             logger.warning("Standalone scheduler suite tick failed: %s", exc)
 
-        # 3. Daily history pruning (advance last_prune_at ONLY after prune succeeds)
+        # 3. Daily history & monitor check pruning (advance last_prune_at ONLY after both succeed)
         try:
             if last_prune_at is None or (now - last_prune_at) >= timedelta(hours=24):
                 from apps.execution.services.history import HistoryService
+                from apps.monitoring.services.monitoring import MonitorService
 
                 HistoryService.prune_expired_history()
+                MonitorService.prune_expired_checks()
                 last_prune_at = now
         except Exception as exc:
-            logger.warning("Standalone scheduler history pruning failed: %s", exc)
+            logger.warning("Standalone scheduler retention pruning failed: %s", exc)
         finally:
             close_old_connections()
 

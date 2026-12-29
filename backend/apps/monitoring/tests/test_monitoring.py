@@ -160,3 +160,156 @@ class TestMonitoringAndAlerts:
         with patch.object(MonitorRunnerService, "execute_check", side_effect=patched):
             res = run_monitor_check.delay(str(monitor.id)).get(timeout=5)
         assert res["is_up"] is True
+
+    def test_monitor_metrics_downsampling_preserves_outages_and_full_window_stats(self):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from apps.monitoring.models import MonitorCheck
+
+        monitor = Monitor.objects.create(
+            workspace=self.ws,
+            request=self.req,
+            name="7d Metrics Monitor",
+            interval_seconds=60,
+            is_active=True,
+        )
+        now = timezone.now()
+        checks = []
+        # Create 40 checks spread across 6 days (including 2 outages in the middle)
+        for i in range(40):
+            ts = now - timedelta(hours=140) + timedelta(hours=i * 3.5)
+            is_fail = i in (10, 25)
+            chk = MonitorCheck.objects.create(
+                monitor=monitor,
+                status_code=503 if is_fail else 200,
+                response_time_ms=800 if is_fail else 100 + i,
+                is_up=not is_fail,
+                is_degraded=False,
+                error_message="Service unavailable" if is_fail else "",
+            )
+            MonitorCheck.objects.filter(pk=chk.pk).update(checked_at=ts)
+            checks.append(chk)
+
+        resp = self.client.get(
+            f"/api/v1/monitoring/monitors/{monitor.id}/metrics/",
+            {"hours": 168, "max_points": 12},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["hours"] == 168
+        assert body["stats"]["total_checks"] == 40
+        assert body["stats"]["up_checks"] == 38
+        assert body["stats"]["down_checks"] == 2
+        assert body["stats"]["uptime_pct"] == 95.0
+        assert body["stats"]["p95_response_time_ms"] is not None
+        assert len(body["points"]) <= 12
+        # Outages must never be averaged away during downsampling
+        down_points = [p for p in body["points"] if not p["is_up"]]
+        assert len(down_points) == 2
+        assert all(p["failed_count"] >= 1 for p in down_points)
+        assert all(p["error_message"] == "Service unavailable" for p in down_points)
+
+    def test_monitor_checks_filtering_pagination_and_assertion_count(self):
+        from apps.monitoring.models import MonitorCheck
+
+        Assertion.objects.create(
+            request=self.req,
+            target=AssertionTarget.STATUS_CODE,
+            operator=AssertionOperator.EQ,
+            expected_value="200",
+            enabled=True,
+        )
+        Assertion.objects.create(
+            request=self.req,
+            target=AssertionTarget.RESPONSE_TIME,
+            operator=AssertionOperator.LT,
+            expected_value="500",
+            enabled=False,
+        )
+        monitor = Monitor.objects.create(
+            workspace=self.ws,
+            request=self.req,
+            name="Filtered Checks Monitor",
+            is_active=True,
+        )
+
+        # Monitor list/detail reports enabled assertion_count
+        mon_resp = self.client.get(f"/api/v1/monitoring/monitors/{monitor.id}/")
+        assert mon_resp.status_code == 200
+        assert mon_resp.json()["assertion_count"] == 1
+
+        MonitorCheck.objects.create(
+            monitor=monitor, status_code=200, response_time_ms=80, is_up=True, is_degraded=False
+        )
+        MonitorCheck.objects.create(
+            monitor=monitor, status_code=200, response_time_ms=650, is_up=True, is_degraded=True
+        )
+        MonitorCheck.objects.create(
+            monitor=monitor,
+            status_code=500,
+            response_time_ms=120,
+            is_up=False,
+            is_degraded=False,
+            error_message="boom",
+        )
+
+        all_resp = self.client.get(
+            f"/api/v1/monitoring/monitors/{monitor.id}/checks/",
+            {"hours": 24, "limit": 2, "offset": 0},
+        )
+        assert all_resp.status_code == 200
+        assert all_resp["X-Total-Count"] == "3"
+        assert len(all_resp.json()) == 2
+
+        failed_resp = self.client.get(
+            f"/api/v1/monitoring/monitors/{monitor.id}/checks/",
+            {"hours": 24, "status": "failed"},
+        )
+        assert failed_resp.status_code == 200
+        assert failed_resp["X-Total-Count"] == "1"
+        assert failed_resp.json()[0]["status_code"] == 500
+
+        degraded_resp = self.client.get(
+            f"/api/v1/monitoring/monitors/{monitor.id}/checks/",
+            {"hours": 24, "status": "degraded"},
+        )
+        assert degraded_resp.status_code == 200
+        assert degraded_resp["X-Total-Count"] == "1"
+        assert degraded_resp.json()[0]["is_degraded"] is True
+
+    def test_prune_expired_monitor_checks_respects_workspace_retention(self):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from apps.monitoring.models import MonitorCheck
+        from apps.monitoring.tasks import prune_expired_monitor_checks_task
+
+        self.ws.history_retention_days = 7
+        self.ws.save(update_fields=["history_retention_days"])
+
+        monitor = Monitor.objects.create(
+            workspace=self.ws,
+            request=self.req,
+            name="Retention Monitor",
+            is_active=True,
+        )
+        old_check = MonitorCheck.objects.create(
+            monitor=monitor, status_code=200, response_time_ms=50, is_up=True
+        )
+        recent_check = MonitorCheck.objects.create(
+            monitor=monitor, status_code=200, response_time_ms=60, is_up=True
+        )
+        MonitorCheck.objects.filter(pk=old_check.pk).update(
+            checked_at=timezone.now() - timedelta(days=10)
+        )
+        MonitorCheck.objects.filter(pk=recent_check.pk).update(
+            checked_at=timezone.now() - timedelta(days=2)
+        )
+
+        summary = prune_expired_monitor_checks_task.delay().get(timeout=5)
+        assert summary["deleted_count"] == 1
+        assert not MonitorCheck.objects.filter(pk=old_check.pk).exists()
+        assert MonitorCheck.objects.filter(pk=recent_check.pk).exists()

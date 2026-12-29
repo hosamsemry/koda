@@ -3,7 +3,7 @@ import logging
 from celery import shared_task
 
 from apps.monitoring.models import Monitor
-from apps.monitoring.services.monitoring import MonitorRunnerService
+from apps.monitoring.services.monitoring import MonitorRunnerService, MonitorService
 
 logger = logging.getLogger(__name__)
 
@@ -29,3 +29,9 @@ def run_monitor_check(monitor_id: str) -> dict[str, object]:
         "is_up": check.is_up,
         "response_time_ms": check.response_time_ms,
     }
+
+
+@shared_task(name="apps.monitoring.tasks.prune_expired_monitor_checks")
+def prune_expired_monitor_checks_task() -> dict[str, int]:
+    """Periodic Celery task enforcing workspace retention for MonitorCheck records."""
+    return MonitorService.prune_expired_checks()

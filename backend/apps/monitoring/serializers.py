@@ -46,6 +46,7 @@ class MonitorSerializer(serializers.ModelSerializer):
     environment_name = serializers.CharField(
         source="environment.name", read_only=True, default=None
     )
+    assertion_count = serializers.SerializerMethodField()
     stats = serializers.SerializerMethodField()
 
     class Meta:
@@ -69,6 +70,7 @@ class MonitorSerializer(serializers.ModelSerializer):
             "last_checked_at",
             "last_response_time_ms",
             "last_status_code",
+            "assertion_count",
             "stats",
             "created_at",
             "updated_at",
@@ -88,6 +90,9 @@ class MonitorSerializer(serializers.ModelSerializer):
         if not value.strip():
             raise serializers.ValidationError("Monitor name cannot be blank.")
         return value.strip()
+
+    def get_assertion_count(self, obj: Monitor) -> int:
+        return sum(1 for a in obj.request.assertions.all() if a.enabled)
 
     def get_stats(self, obj: Monitor) -> dict:
         stats_map = self.context.get("stats_map")

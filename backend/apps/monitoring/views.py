@@ -25,7 +25,11 @@ class MonitorViewSet(viewsets.ModelViewSet):
     pagination_class = None
 
     def get_queryset(self):
-        qs = Monitor.objects.select_related("workspace", "request", "environment").all()
+        qs = (
+            Monitor.objects.select_related("workspace", "request", "environment")
+            .prefetch_related("request__assertions")
+            .all()
+        )
         workspace_id = self.request.query_params.get("workspace")
         if workspace_id:
             qs = qs.filter(workspace_id=workspace_id)
@@ -92,12 +96,48 @@ class MonitorViewSet(viewsets.ModelViewSet):
             limit = max(1, min(500, int(request.query_params.get("limit", "100"))))
         except ValueError:
             limit = 100
+        try:
+            offset = max(0, int(request.query_params.get("offset", "0")))
+        except ValueError:
+            offset = 0
 
         cutoff = timezone.now() - timedelta(hours=hours)
         qs = MonitorCheck.objects.filter(monitor=monitor, checked_at__gte=cutoff).order_by(
             "-checked_at"
-        )[:limit]
-        return Response(MonitorCheckSerializer(qs, many=True).data)
+        )
+        status_filter = (request.query_params.get("status") or "").strip().lower()
+        if status_filter == "failed":
+            qs = qs.filter(is_up=False)
+        elif status_filter == "degraded":
+            qs = qs.filter(is_up=True, is_degraded=True)
+        elif status_filter == "up":
+            qs = qs.filter(is_up=True, is_degraded=False)
+
+        total = qs.count()
+        page_rows = list(qs[offset : offset + limit])
+        return Response(
+            MonitorCheckSerializer(page_rows, many=True).data,
+            headers={"X-Total-Count": str(total)},
+        )
+
+    @action(detail=True, methods=["get"], url_path="metrics")
+    def metrics(self, request: Request, pk: str | None = None) -> Response:
+        monitor: Monitor = self.get_object()
+        try:
+            hours = max(1, min(720, int(request.query_params.get("hours", "24"))))
+        except ValueError:
+            hours = 24
+        try:
+            max_points = max(10, min(300, int(request.query_params.get("max_points", "120"))))
+        except ValueError:
+            max_points = 120
+
+        payload = MonitorService.get_monitor_metrics(
+            monitor,
+            hours=hours,
+            max_points=max_points,
+        )
+        return Response(payload)
 
 
 class MonitorAlertViewSet(

@@ -218,6 +218,153 @@ class MonitorService:
         return MonitorService.get_monitors_stats_map([monitor.id], hours=hours)[str(monitor.id)]
 
     @staticmethod
+    def get_monitor_metrics(
+        monitor: Monitor,
+        *,
+        hours: int = 24,
+        max_points: int = 120,
+    ) -> dict[str, Any]:
+        """Compute full-window KPIs and downsampled chronological points without hiding outages."""
+        from django.db.models import Max
+
+        now = timezone.now()
+        cutoff = now - timedelta(hours=hours)
+        window_qs = MonitorCheck.objects.filter(monitor=monitor, checked_at__gte=cutoff)
+
+        agg = window_qs.aggregate(
+            total=Count("id"),
+            up=Count("id", filter=Q(is_up=True)),
+            degraded=Count("id", filter=Q(is_up=True, is_degraded=True)),
+            down=Count("id", filter=Q(is_up=False)),
+            avg_ms=Avg("response_time_ms"),
+            max_ms=Max("response_time_ms"),
+        )
+        total = agg["total"] or 0
+        up = agg["up"] or 0
+        degraded = agg["degraded"] or 0
+        down = agg["down"] or 0
+        avg_ms = round(float(agg["avg_ms"]), 1) if agg["avg_ms"] is not None else None
+        max_ms = int(agg["max_ms"]) if agg["max_ms"] is not None else None
+
+        p95_ms: int | None = None
+        points: list[dict[str, Any]] = []
+
+        if total > 0:
+            rows = list(
+                window_qs.order_by("checked_at").values(
+                    "checked_at",
+                    "status_code",
+                    "response_time_ms",
+                    "is_up",
+                    "is_degraded",
+                    "assertions_passed",
+                    "error_message",
+                )
+            )
+            sorted_latencies = sorted(r["response_time_ms"] for r in rows)
+            p95_idx = min(len(sorted_latencies) - 1, int(0.95 * (len(sorted_latencies) - 1)))
+            p95_ms = int(sorted_latencies[p95_idx])
+
+            if len(rows) <= max_points:
+                for r in rows:
+                    points.append(
+                        {
+                            "timestamp": r["checked_at"].isoformat(),
+                            "response_time_ms": r["response_time_ms"],
+                            "max_response_time_ms": r["response_time_ms"],
+                            "status_code": r["status_code"],
+                            "is_up": r["is_up"],
+                            "is_degraded": r["is_degraded"],
+                            "assertions_passed": r["assertions_passed"],
+                            "error_message": r["error_message"],
+                            "sample_count": 1,
+                            "failed_count": 0 if r["is_up"] else 1,
+                            "degraded_count": 1 if r["is_degraded"] else 0,
+                        }
+                    )
+            else:
+                window_seconds = max(1.0, (now - cutoff).total_seconds())
+                bucket_span = window_seconds / max_points
+                buckets: dict[int, list[dict[str, Any]]] = {}
+                for r in rows:
+                    offset_s = max(0.0, (r["checked_at"] - cutoff).total_seconds())
+                    idx = min(max_points - 1, int(offset_s / bucket_span))
+                    buckets.setdefault(idx, []).append(r)
+
+                for idx in sorted(buckets):
+                    group = buckets[idx]
+                    sample_count = len(group)
+                    failed_rows = [r for r in group if not r["is_up"]]
+                    degraded_rows = [r for r in group if r["is_up"] and r["is_degraded"]]
+                    avg_bucket_ms = round(
+                        sum(r["response_time_ms"] for r in group) / sample_count
+                    )
+                    max_bucket_ms = max(r["response_time_ms"] for r in group)
+                    representative = failed_rows[-1] if failed_rows else group[-1]
+                    first_error = next(
+                        (r["error_message"] for r in failed_rows if r["error_message"]),
+                        "",
+                    )
+                    points.append(
+                        {
+                            "timestamp": group[-1]["checked_at"].isoformat(),
+                            "response_time_ms": avg_bucket_ms,
+                            "max_response_time_ms": max_bucket_ms,
+                            "status_code": representative["status_code"],
+                            "is_up": len(failed_rows) == 0,
+                            "is_degraded": len(failed_rows) == 0 and len(degraded_rows) > 0,
+                            "assertions_passed": all(r["assertions_passed"] for r in group),
+                            "error_message": first_error,
+                            "sample_count": sample_count,
+                            "failed_count": len(failed_rows),
+                            "degraded_count": len(degraded_rows),
+                        }
+                    )
+
+        return {
+            "hours": hours,
+            "stats": {
+                "total_checks": total,
+                "up_checks": up,
+                "degraded_checks": degraded,
+                "down_checks": down,
+                "uptime_pct": round((up / total) * 100.0, 2) if total > 0 else None,
+                "avg_response_time_ms": avg_ms,
+                "p95_response_time_ms": p95_ms,
+                "max_response_time_ms": max_ms,
+            },
+            "points": points,
+        }
+
+    @staticmethod
+    def prune_expired_checks() -> dict[str, int]:
+        """Remove MonitorCheck rows older than each workspace's history_retention_days."""
+        total_deleted = 0
+        workspaces_scanned = 0
+        now = timezone.now()
+
+        for ws in Workspace.objects.only("id", "history_retention_days").iterator():
+            workspaces_scanned += 1
+            cutoff = now - timedelta(days=ws.history_retention_days)
+            deleted, _ = MonitorCheck.objects.filter(
+                monitor__workspace_id=ws.id,
+                checked_at__lt=cutoff,
+            ).delete()
+            total_deleted += deleted
+
+        logger.info(
+            "Pruned expired monitor checks",
+            extra={
+                "workspaces_scanned": workspaces_scanned,
+                "deleted_count": total_deleted,
+            },
+        )
+        return {
+            "workspaces_scanned": workspaces_scanned,
+            "deleted_count": total_deleted,
+        }
+
+    @staticmethod
     def acknowledge_alert(alert: MonitorAlert) -> MonitorAlert:
         if not alert.is_acknowledged:
             alert.is_acknowledged = True

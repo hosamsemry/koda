@@ -137,6 +137,10 @@ CELERY_BEAT_SCHEDULE = {
         "task": "apps.execution.tasks.prune_expired_history",
         "schedule": 86_400.0,
     },
+    "prune-expired-monitor-checks-daily": {
+        "task": "apps.monitoring.tasks.prune_expired_monitor_checks",
+        "schedule": 86_400.0,
+    },
 }
 
 # REST Framework (local no-login workspace mode)
@@ -183,6 +187,8 @@ CORS_ALLOW_HEADERS = (
     "x-requested-with",
     "x-koda-token",
 )
+
+CORS_EXPOSE_HEADERS = ("X-Total-Count",)
 
 # Restrict CORS headers strictly to API endpoints so non-API routes (e.g. SPA index.html
 # carrying the session token meta tag) never receive Access-Control-Allow-Origin.
