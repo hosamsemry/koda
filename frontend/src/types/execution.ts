@@ -99,6 +99,20 @@ export interface RequestTab {
   response: ExecutionResponse | null;
 }
 
+export interface TokenSyncRule {
+  collectionId: string | null;
+  sourceTabId: string;
+  sourceSavedRequestId: string | null;
+  sourceTabTitle: string;
+  candidateId: string;
+  candidatePath: string;
+  prefix: string;
+  excludedTabIds: string[];
+  excludedSavedRequestIds: string[];
+  /** In-memory only for session token inheritance; never persisted to localStorage. */
+  lastToken?: string;
+}
+
 export interface HistoryListItem {
   id: string;
   workspace: string;
