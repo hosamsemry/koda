@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import logging
 import re
+import xml.etree.ElementTree as ET
 from typing import Any
 
 import httpx
 from celery.schedules import crontab as celery_crontab
 from django.db import transaction
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from django_celery_beat.models import CrontabSchedule, PeriodicTask
 from rest_framework import status
@@ -221,6 +223,146 @@ class TestSuiteService:
                 continue_on_failure=step.continue_on_failure,
             )
         return cloned
+
+    @staticmethod
+    def get_suite_stats(suite: TestSuite, *, limit: int = 20) -> dict[str, Any]:
+        """Compute recent pass-rate, duration trends, and flaky step diagnostics for a suite."""
+        recent_runs = list(
+            TestRun.objects.filter(test_suite=suite)
+            .order_by(Coalesce("started_at", "created_at").desc(), "-created_at")[:limit]
+        )
+        recent_runs.reverse()
+
+        total_runs = len(recent_runs)
+        passed_runs = sum(1 for r in recent_runs if r.status == TestRunStatus.PASSED)
+        failed_runs = sum(
+            1 for r in recent_runs if r.status in (TestRunStatus.FAILED, TestRunStatus.ERROR)
+        )
+        pass_rate_pct = round((passed_runs / total_runs) * 100.0, 1) if total_runs > 0 else None
+        avg_duration_ms = (
+            round(sum(r.total_duration_ms for r in recent_runs) / total_runs, 1)
+            if total_runs > 0
+            else None
+        )
+
+        flaky_steps: list[dict[str, Any]] = []
+        if recent_runs:
+            run_ids = [r.id for r in recent_runs]
+            step_rows = TestStepResult.objects.filter(test_run_id__in=run_ids).values(
+                "request_name", "method", "status"
+            )
+            agg: dict[tuple[str, str], dict[str, int]] = {}
+            for row in step_rows:
+                key = (row["method"], row["request_name"])
+                bucket = agg.setdefault(key, {"passed": 0, "failed": 0})
+                if row["status"] == StepResultStatus.PASSED:
+                    bucket["passed"] += 1
+                elif row["status"] in (StepResultStatus.FAILED, StepResultStatus.ERROR):
+                    bucket["failed"] += 1
+
+            for (method, req_name), counts in agg.items():
+                if counts["passed"] > 0 and counts["failed"] > 0:
+                    total_outcomes = counts["passed"] + counts["failed"]
+                    flaky_steps.append(
+                        {
+                            "method": method,
+                            "request_name": req_name,
+                            "passed_count": counts["passed"],
+                            "failed_count": counts["failed"],
+                            "pass_rate_pct": round((counts["passed"] / total_outcomes) * 100.0, 1),
+                        }
+                    )
+            flaky_steps.sort(key=lambda x: (x["pass_rate_pct"], -x["failed_count"]))
+
+        return {
+            "total_runs": total_runs,
+            "passed_runs": passed_runs,
+            "failed_runs": failed_runs,
+            "pass_rate_pct": pass_rate_pct,
+            "avg_duration_ms": avg_duration_ms,
+            "flaky_steps": flaky_steps,
+            "runs": [
+                {
+                    "id": str(r.id),
+                    "status": r.status,
+                    "trigger": r.trigger,
+                    "total_steps": r.total_steps,
+                    "passed_steps": r.passed_steps,
+                    "failed_steps": r.failed_steps,
+                    "skipped_steps": r.skipped_steps,
+                    "total_duration_ms": r.total_duration_ms,
+                    "started_at": r.started_at.isoformat() if r.started_at else None,
+                    "created_at": r.created_at.isoformat(),
+                }
+                for r in recent_runs
+            ],
+        }
+
+    @staticmethod
+    def export_run_junit_xml(test_run: TestRun) -> str:
+        """Render a TestRun and its ordered TestStepResults as standard JUnit XML."""
+        steps = list(test_run.step_results.order_by("position", "created_at"))
+        failures = sum(1 for s in steps if s.status == StepResultStatus.FAILED)
+        errors = sum(1 for s in steps if s.status == StepResultStatus.ERROR)
+        skipped = sum(1 for s in steps if s.status == StepResultStatus.SKIPPED)
+
+        suite_el = ET.Element(
+            "testsuite",
+            {
+                "name": test_run.test_suite.name,
+                "tests": str(len(steps)),
+                "failures": str(failures),
+                "errors": str(errors),
+                "skipped": str(skipped),
+                "time": f"{(test_run.total_duration_ms or 0) / 1000.0:.3f}",
+                "timestamp": (test_run.started_at or test_run.created_at).isoformat(),
+            },
+        )
+
+        for step in steps:
+            tc_el = ET.SubElement(
+                suite_el,
+                "testcase",
+                {
+                    "classname": test_run.test_suite.name,
+                    "name": f"[{step.method}] {step.request_name}",
+                    "time": f"{(step.response_time_ms or 0) / 1000.0:.3f}",
+                },
+            )
+            if step.status == StepResultStatus.SKIPPED:
+                ET.SubElement(
+                    tc_el,
+                    "skipped",
+                    {"message": step.error_message or "Step skipped"},
+                )
+            elif step.status == StepResultStatus.ERROR:
+                err_el = ET.SubElement(
+                    tc_el,
+                    "error",
+                    {"message": step.error_message or "Step execution error"},
+                )
+                err_el.text = step.error_message or "Step execution error"
+            elif step.status == StepResultStatus.FAILED:
+                failed_lines = [
+                    (
+                        f"{ar.get('target', '')}"
+                        f"{'(' + str(ar.get('property')) + ')' if ar.get('property') else ''} "
+                        f"{ar.get('operator', '')} {ar.get('expected', '')}: "
+                        f"{ar.get('message') or 'assertion failed'}"
+                    )
+                    for ar in (step.assertion_results or [])
+                    if isinstance(ar, dict) and not ar.get("passed")
+                ]
+                summary = (
+                    step.error_message
+                    or (failed_lines[0] if failed_lines else "One or more assertions failed")
+                )
+                fail_el = ET.SubElement(tc_el, "failure", {"message": summary})
+                fail_el.text = "\n".join(failed_lines) if failed_lines else summary
+
+        ET.indent(suite_el, space="  ")
+        xml_body = ET.tostring(suite_el, encoding="unicode")
+        return f'<?xml version="1.0" encoding="UTF-8"?>\n{xml_body}\n'
 
     @staticmethod
     def _sync_steps(suite: TestSuite, steps_data: list[dict[str, Any]]) -> None:

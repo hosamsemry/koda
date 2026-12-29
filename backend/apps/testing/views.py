@@ -1,7 +1,9 @@
+import json
 from typing import Any
 
 from django.db.models import OuterRef, Subquery
 from django.db.models.functions import Coalesce
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
@@ -10,6 +12,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.collections.models import ApiRequest
+from apps.core.exceptions import DomainError
 from apps.testing.models import TestRun, TestSuite
 from apps.testing.serializers import (
     AssertionSerializer,
@@ -135,6 +138,15 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
         cloned = TestSuiteService.duplicate_suite(suite)
         return Response(self.get_serializer(cloned).data, status=status.HTTP_201_CREATED)
 
+    @action(detail=True, methods=["get"], url_path="stats")
+    def stats(self, request: Request, pk: str | None = None) -> Response:
+        suite: TestSuite = self.get_object()
+        try:
+            limit = max(1, min(50, int(request.query_params.get("limit", "20"))))
+        except ValueError:
+            limit = 20
+        return Response(TestSuiteService.get_suite_stats(suite, limit=limit))
+
     @action(detail=True, methods=["post"], url_path="run")
     def run(self, request: Request, pk: str | None = None) -> Response:
         suite: TestSuite = self.get_object()
@@ -144,16 +156,12 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
         run_async = serializer.validated_data.get("run_async", False)
 
         if environment is not None and environment.workspace_id != suite.workspace_id:
-            from apps.core.exceptions import DomainError
-
             raise DomainError(
                 "Environment does not belong to this workspace.",
                 code="cross_workspace_access",
             )
 
         if not suite.steps.filter(enabled=True).exists():
-            from apps.core.exceptions import DomainError
-
             raise DomainError(
                 "Test suite has no enabled steps to run.",
                 code="no_enabled_steps",
@@ -180,7 +188,7 @@ class TestRunViewSet(
     mixins.DestroyModelMixin,
     viewsets.GenericViewSet,
 ):
-    """Read and inspect historical TestRun execution reports."""
+    """Read, export, and inspect historical TestRun execution reports."""
 
     def get_queryset(self):
         qs = (
@@ -188,7 +196,7 @@ class TestRunViewSet(
             .order_by(Coalesce("started_at", "created_at").desc(), "-created_at")
             .all()
         )
-        if self.action == "retrieve":
+        if self.action in ("retrieve", "export_run"):
             qs = qs.prefetch_related("step_results")
         workspace_id = self.request.query_params.get("workspace")
         if workspace_id:
@@ -202,3 +210,30 @@ class TestRunViewSet(
         if self.action == "retrieve":
             return TestRunDetailSerializer
         return TestRunSummarySerializer
+
+    @action(detail=True, methods=["get"], url_path="export")
+    def export_run(self, request: Request, pk: str | None = None) -> HttpResponse:
+        test_run: TestRun = self.get_object()
+        export_format = (request.query_params.get("export_format") or "json").strip().lower()
+        short_id = str(test_run.id)[:8]
+
+        if export_format in ("junit", "xml"):
+            xml_payload = TestSuiteService.export_run_junit_xml(test_run)
+            resp = HttpResponse(xml_payload, content_type="application/xml; charset=utf-8")
+            resp["Content-Disposition"] = f'attachment; filename="test-run-{short_id}.xml"'
+            return resp
+
+        if export_format == "json":
+            data = TestRunDetailSerializer(test_run).data
+            resp = HttpResponse(
+                json.dumps(data, indent=2, default=str),
+                content_type="application/json; charset=utf-8",
+            )
+            resp["Content-Disposition"] = f'attachment; filename="test-run-{short_id}.json"'
+            return resp
+
+        raise DomainError(
+            f"Unsupported export_format '{export_format}'. Use 'json' or 'junit'.",
+            code="invalid_export_format",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )

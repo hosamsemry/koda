@@ -351,3 +351,89 @@ class TestChainedSuitesAndScheduling:
         assert dup["name"] == "User Flow (Copy)"
         assert dup["schedule_enabled"] is False
         assert len(dup["steps"]) == 2
+
+    def test_suite_stats_detects_flaky_steps_and_run_export_supports_junit_and_json(self):
+        import xml.etree.ElementTree as ET
+
+        req1 = ApiRequest.objects.create(
+            collection=self.col,
+            name="Health",
+            method="GET",
+            url="https://api.example.test/health",
+        )
+        req2 = ApiRequest.objects.create(
+            collection=self.col,
+            name="Checkout",
+            method="POST",
+            url="https://api.example.test/checkout",
+        )
+        Assertion.objects.create(
+            request=req2,
+            target=AssertionTarget.STATUS_CODE,
+            operator=AssertionOperator.EQ,
+            expected_value="200",
+        )
+        suite = TestSuite.objects.create(workspace=self.ws, name="E2E Checkout")
+        TestSuiteStep.objects.create(test_suite=suite, request=req1, position=0)
+        TestSuiteStep.objects.create(test_suite=suite, request=req2, position=1)
+
+        # Run 1: both pass
+        TestSuiteRunnerService.run_suite(
+            suite,
+            transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"ok": True})),
+        )
+        # Run 2: step 2 fails
+        failed_run = TestSuiteRunnerService.run_suite(
+            suite,
+            transport=httpx.MockTransport(
+                lambda r: httpx.Response(200, json={"ok": True})
+                if r.url.path == "/health"
+                else httpx.Response(500, json={"error": "upstream"})
+            ),
+        )
+
+        stats_resp = self.client.get(f"/api/v1/testing/suites/{suite.id}/stats/")
+        assert stats_resp.status_code == 200
+        stats = stats_resp.json()
+        assert stats["total_runs"] == 2
+        assert stats["passed_runs"] == 1
+        assert stats["failed_runs"] == 1
+        assert stats["pass_rate_pct"] == 50.0
+        assert len(stats["runs"]) == 2
+        assert len(stats["flaky_steps"]) == 1
+        assert stats["flaky_steps"][0]["request_name"] == "Checkout"
+        assert stats["flaky_steps"][0]["passed_count"] == 1
+        assert stats["flaky_steps"][0]["failed_count"] == 1
+
+        # JUnit XML export
+        junit_resp = self.client.get(
+            f"/api/v1/testing/runs/{failed_run.id}/export/",
+            {"export_format": "junit"},
+        )
+        assert junit_resp.status_code == 200
+        assert "application/xml" in junit_resp["Content-Type"]
+        root = ET.fromstring(junit_resp.content.decode("utf-8"))
+        assert root.tag == "testsuite"
+        assert root.attrib["tests"] == "2"
+        assert root.attrib["failures"] == "1"
+        testcases = root.findall("testcase")
+        assert len(testcases) == 2
+        assert testcases[1].find("failure") is not None
+
+        # JSON export
+        json_resp = self.client.get(
+            f"/api/v1/testing/runs/{failed_run.id}/export/",
+            {"export_format": "json"},
+        )
+        assert json_resp.status_code == 200
+        assert "application/json" in json_resp["Content-Type"]
+        exported = json_resp.json()
+        assert exported["id"] == str(failed_run.id)
+        assert len(exported["step_results"]) == 2
+
+        # Unsupported export format returns 400
+        bad_resp = self.client.get(
+            f"/api/v1/testing/runs/{failed_run.id}/export/",
+            {"export_format": "pdf"},
+        )
+        assert bad_resp.status_code == 400
