@@ -368,3 +368,53 @@ class TestExecutionAndHistoryAPI:
         body = resp.json()
         assert body["error"]["code"] == "invalid_header"
         assert "héllo-secret" not in body["error"]["message"]
+
+    def test_zstd_decompression_and_unsupported_content_encoding_error(self):
+        from compression import zstd
+
+        class _ChunkStream(httpx.SyncByteStream):
+            def __init__(self, payload: bytes) -> None:
+                self._payload = payload
+
+            def __iter__(self):
+                yield self._payload
+
+        compressed = zstd.compress(b'{"compressed":"zstd-ok"}')
+
+        def zstd_handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "application/json", "Content-Encoding": "zstd"},
+                stream=_ChunkStream(compressed),
+            )
+
+        zstd_res = RequestExecutionService.execute(
+            ExecutionRequest(
+                workspace=self.workspace,
+                method=HttpMethod.GET,
+                url="https://api.example.test/zstd",
+                save_history=False,
+            ),
+            transport=httpx.MockTransport(zstd_handler),
+        )
+        assert not zstd_res.is_error
+        assert zstd_res.response_body == '{"compressed":"zstd-ok"}'
+
+        def br_handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "application/json", "Content-Encoding": "br"},
+                stream=_ChunkStream(b"\x8b\x01\x80\x00"),
+            )
+
+        br_res = RequestExecutionService.execute(
+            ExecutionRequest(
+                workspace=self.workspace,
+                method=HttpMethod.GET,
+                url="https://api.example.test/br",
+                save_history=False,
+            ),
+            transport=httpx.MockTransport(br_handler),
+        )
+        assert br_res.is_error
+        assert "Unsupported Content-Encoding: br" in br_res.error_message

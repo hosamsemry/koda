@@ -19,6 +19,11 @@ import urllib.request
 import zlib
 from urllib.parse import urlsplit
 
+try:
+    from compression import zstd as _stdlib_zstd
+except ImportError:  # pragma: no cover - Python < 3.14
+    _stdlib_zstd = None
+
 import httpcore
 import httpx
 from rest_framework import status
@@ -348,6 +353,7 @@ def read_bounded_response_body(
     ]
 
     decompressor: zlib._Decompress | None = None
+    zstd_decompressor: typing.Any = None
     is_gzip = False
     is_deflate = False
     first_chunk_seen = False
@@ -359,6 +365,10 @@ def read_bounded_response_body(
         elif enc == "deflate":
             decompressor = zlib.decompressobj(zlib.MAX_WBITS)
             is_deflate = True
+        elif enc == "zstd" and _stdlib_zstd is not None:
+            zstd_decompressor = _stdlib_zstd.ZstdDecompressor()
+        else:
+            raise httpx.DecodingError(f"Unsupported Content-Encoding: {enc}")
     elif len(encodings) > 1:
         raise httpx.DecodingError(f"Unsupported chained Content-Encoding: {raw_encoding}")
 
@@ -390,7 +400,7 @@ def read_bounded_response_body(
             continue
         total_raw += len(raw_chunk)
 
-        if decompressor is None:
+        if decompressor is None and zstd_decompressor is None:
             if _append_bounded(raw_chunk):
                 truncated = True
                 break
@@ -399,6 +409,33 @@ def read_bounded_response_body(
         if total_raw > max_raw_bytes:
             truncated = _handle_exceed()
             break
+
+        if zstd_decompressor is not None:
+            pending = raw_chunk
+            while True:
+                if deadline.expired():
+                    raise httpx.ReadTimeout("Total request deadline exceeded.")
+                remaining = max_bytes - total_out
+                max_len = remaining + 1 if remaining > 0 else 1
+                try:
+                    out = zstd_decompressor.decompress(pending, max_length=max_len)
+                except _stdlib_zstd.ZstdError as exc:
+                    raise httpx.DecodingError(f"Failed to decode zstd response: {exc}") from exc
+                pending = b""
+                if out and _append_bounded(out):
+                    truncated = True
+                    break
+                if zstd_decompressor.eof:
+                    if zstd_decompressor.unused_data:
+                        pending = zstd_decompressor.unused_data
+                        zstd_decompressor = _stdlib_zstd.ZstdDecompressor()
+                        continue
+                    break
+                if zstd_decompressor.needs_input:
+                    break
+            if truncated:
+                break
+            continue
 
         pending = raw_chunk
         while pending:
