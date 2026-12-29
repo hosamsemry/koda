@@ -37,11 +37,19 @@ class MonitorViewSet(viewsets.ModelViewSet):
 
     def list(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         monitors = list(self.get_queryset())
-        stats_map = MonitorService.get_monitors_stats_map([m.id for m in monitors], hours=24)
+        monitor_ids = [m.id for m in monitors]
+        stats_map = MonitorService.get_monitors_stats_map(monitor_ids, hours=24)
+        recent_checks_map = MonitorService.get_recent_checks_map(
+            monitor_ids, limit_per_monitor=30
+        )
         serializer = self.get_serializer(
             monitors,
             many=True,
-            context={**self.get_serializer_context(), "stats_map": stats_map},
+            context={
+                **self.get_serializer_context(),
+                "stats_map": stats_map,
+                "recent_checks_map": recent_checks_map,
+            },
         )
         return Response(serializer.data)
 

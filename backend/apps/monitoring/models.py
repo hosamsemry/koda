@@ -97,6 +97,7 @@ class MonitorCheck(TimeStampedModel):
     is_up = models.BooleanField(default=False, db_index=True)
     is_degraded = models.BooleanField(default=False)
     assertions_passed = models.BooleanField(default=True)
+    assertion_results = models.JSONField(default=list, blank=True)
     error_message = models.TextField(blank=True, default="")
     checked_at = models.DateTimeField(auto_now_add=True, db_index=True)
 

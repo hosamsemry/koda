@@ -16,6 +16,7 @@ class MonitorCheckSerializer(serializers.ModelSerializer):
             "is_up",
             "is_degraded",
             "assertions_passed",
+            "assertion_results",
             "error_message",
             "checked_at",
         ]
@@ -48,6 +49,7 @@ class MonitorSerializer(serializers.ModelSerializer):
     )
     assertion_count = serializers.SerializerMethodField()
     stats = serializers.SerializerMethodField()
+    recent_checks = serializers.SerializerMethodField()
 
     class Meta:
         model = Monitor
@@ -72,6 +74,7 @@ class MonitorSerializer(serializers.ModelSerializer):
             "last_status_code",
             "assertion_count",
             "stats",
+            "recent_checks",
             "created_at",
             "updated_at",
         ]
@@ -99,6 +102,14 @@ class MonitorSerializer(serializers.ModelSerializer):
         if isinstance(stats_map, dict) and str(obj.id) in stats_map:
             return stats_map[str(obj.id)]
         return MonitorService.get_monitor_stats(obj, hours=24)
+
+    def get_recent_checks(self, obj: Monitor) -> list[dict]:
+        recent_map = self.context.get("recent_checks_map")
+        if isinstance(recent_map, dict) and str(obj.id) in recent_map:
+            return recent_map[str(obj.id)]
+        return MonitorService.get_recent_checks_map([obj.id], limit_per_monitor=30).get(
+            str(obj.id), []
+        )
 
 
 class AcknowledgeAllAlertsSerializer(serializers.Serializer):

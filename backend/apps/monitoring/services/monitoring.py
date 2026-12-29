@@ -218,6 +218,39 @@ class MonitorService:
         return MonitorService.get_monitors_stats_map([monitor.id], hours=hours)[str(monitor.id)]
 
     @staticmethod
+    def get_recent_checks_map(
+        monitor_ids: list, *, limit_per_monitor: int = 30
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Return up to N chronological recent check summaries per monitor for heartbeat bars."""
+        result: dict[str, list[dict[str, Any]]] = {}
+        for mid in monitor_ids:
+            rows = list(
+                MonitorCheck.objects.filter(monitor_id=mid)
+                .order_by("-checked_at")
+                .values(
+                    "checked_at",
+                    "status_code",
+                    "response_time_ms",
+                    "is_up",
+                    "is_degraded",
+                    "error_message",
+                )[:limit_per_monitor]
+            )
+            rows.reverse()
+            result[str(mid)] = [
+                {
+                    "checked_at": r["checked_at"].isoformat(),
+                    "status_code": r["status_code"],
+                    "response_time_ms": r["response_time_ms"],
+                    "is_up": r["is_up"],
+                    "is_degraded": r["is_degraded"],
+                    "error_message": r["error_message"],
+                }
+                for r in rows
+            ]
+        return result
+
+    @staticmethod
     def get_monitor_metrics(
         monitor: Monitor,
         *,
@@ -462,6 +495,7 @@ class MonitorRunnerService:
         status_code: int | None = None
         response_time_ms = 0
         assertions_passed = True
+        safe_assertion_results: list[dict[str, Any]] = []
         is_up = False
         is_degraded = False
         error_message = ""
@@ -490,8 +524,29 @@ class MonitorRunnerService:
                     error_message=resp.error_message,
                     secrets=secret_values,
                 )
+                safe_assertion_results = [
+                    {
+                        **r,
+                        "expected": scrub_urls_in_text(
+                            redact_secrets_in_text(
+                                str(r.get("expected", "")), secret_values, case_insensitive=True
+                            )
+                        ),
+                        "actual": scrub_urls_in_text(
+                            redact_secrets_in_text(
+                                str(r.get("actual", "")), secret_values, case_insensitive=True
+                            )
+                        ),
+                        "message": scrub_urls_in_text(
+                            redact_secrets_in_text(
+                                str(r.get("message", "")), secret_values, case_insensitive=True
+                            )
+                        ),
+                    }
+                    for r in results
+                ]
                 assertions_passed = all(r["passed"] for r in results)
-                failed_msgs = [r["message"] for r in results if not r["passed"]]
+                failed_msgs = [r["message"] for r in safe_assertion_results if not r["passed"]]
                 if not assertions_passed and not error_message:
                     error_message = "; ".join(failed_msgs[:3])
                 is_up = (not resp.is_error) and assertions_passed
@@ -525,6 +580,7 @@ class MonitorRunnerService:
                     is_up=is_up,
                     is_degraded=is_degraded,
                     assertions_passed=assertions_passed,
+                    assertion_results=safe_assertion_results,
                     error_message=safe_error_message,
                 )
 
@@ -542,6 +598,7 @@ class MonitorRunnerService:
                 is_up=is_up,
                 is_degraded=is_degraded,
                 assertions_passed=assertions_passed,
+                assertion_results=safe_assertion_results,
                 error_message=safe_error_message,
             )
 

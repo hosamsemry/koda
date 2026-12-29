@@ -313,3 +313,43 @@ class TestMonitoringAndAlerts:
         assert summary["deleted_count"] == 1
         assert not MonitorCheck.objects.filter(pk=old_check.pk).exists()
         assert MonitorCheck.objects.filter(pk=recent_check.pk).exists()
+
+    def test_monitor_check_persists_assertion_results_and_list_returns_recent_checks(self):
+        Assertion.objects.create(
+            request=self.req,
+            target=AssertionTarget.JSON_PATH,
+            property="$.healthy",
+            operator=AssertionOperator.EQ,
+            expected_value="true",
+        )
+        monitor = Monitor.objects.create(
+            workspace=self.ws,
+            request=self.req,
+            name="Heartbeat Monitor",
+            failure_threshold=1,
+            is_active=True,
+        )
+        MonitorRunnerService.execute_check(
+            monitor,
+            transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"healthy": True})),
+        )
+        failed_check = MonitorRunnerService.execute_check(
+            monitor,
+            transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"healthy": False})),
+        )
+        assert len(failed_check.assertion_results) == 1
+        assert failed_check.assertion_results[0]["passed"] is False
+        assert failed_check.assertion_results[0]["actual"] == "false"
+
+        checks_resp = self.client.get(f"/api/v1/monitoring/monitors/{monitor.id}/checks/")
+        assert checks_resp.status_code == 200
+        assert len(checks_resp.json()[0]["assertion_results"]) == 1
+
+        list_resp = self.client.get(
+            "/api/v1/monitoring/monitors/", {"workspace": str(self.ws.id)}
+        )
+        assert list_resp.status_code == 200
+        recent = list_resp.json()[0]["recent_checks"]
+        assert len(recent) == 2
+        assert recent[0]["is_up"] is True
+        assert recent[1]["is_up"] is False
