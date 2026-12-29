@@ -134,6 +134,7 @@ class TestStepResultSerializer(serializers.ModelSerializer):
             "response_time_ms",
             "assertion_results",
             "extracted_var_names",
+            "extraction_warnings",
             "error_message",
             "position",
         ]

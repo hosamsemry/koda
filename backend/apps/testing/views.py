@@ -145,6 +145,15 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
                 code="cross_workspace_access",
             )
 
+        if not suite.steps.filter(enabled=True).exists():
+            from apps.core.exceptions import DomainError
+
+            raise DomainError(
+                "Test suite has no enabled steps to run.",
+                code="no_enabled_steps",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
         if run_async:
             task = run_test_suite_async.delay(
                 str(suite.id),

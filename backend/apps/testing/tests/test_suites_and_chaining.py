@@ -229,3 +229,60 @@ class TestChainedSuitesAndScheduling:
         del_resp = self.client.delete(f"/api/v1/testing/suites/{suite_id}/")
         assert del_resp.status_code == 204
         assert not PeriodicTask.objects.filter(name=f"getman:test_suite:{suite_id}").exists()
+
+    def test_extraction_warnings_persisted_and_exposed_in_run_detail(self):
+        req = ApiRequest.objects.create(
+            collection=self.col,
+            name="Missing Token Step",
+            method=HttpMethod.GET,
+            url="https://api.example.test/me",
+        )
+        VariableExtractor.objects.create(
+            request=req,
+            source=ExtractorSource.JSON_PATH,
+            expression="$.missing.token",
+            target_variable="auth_token",
+            is_secret=True,
+        )
+        suite = TestSuite.objects.create(workspace=self.ws, name="Warn Suite")
+        TestSuiteStep.objects.create(test_suite=suite, request=req, position=0)
+
+        run = TestSuiteRunnerService.run_suite(
+            suite,
+            transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"ok": True})),
+        )
+        assert run.status == TestRunStatus.PASSED
+        step_res = run.step_results.get()
+        assert step_res.extracted_var_names == []
+        assert len(step_res.extraction_warnings) == 1
+        assert "auth_token" in step_res.extraction_warnings[0]
+
+        detail_resp = self.client.get(f"/api/v1/testing/runs/{run.id}/")
+        assert detail_resp.status_code == 200
+        assert detail_resp.json()["step_results"][0]["extraction_warnings"] == (
+            step_res.extraction_warnings
+        )
+
+    def test_zero_enabled_steps_rejected_on_manual_run_and_skipped_in_runner(self):
+        req = ApiRequest.objects.create(
+            collection=self.col,
+            name="Disabled Step",
+            method=HttpMethod.GET,
+            url="https://api.example.test/health",
+        )
+        suite = TestSuite.objects.create(workspace=self.ws, name="All Disabled Suite")
+        TestSuiteStep.objects.create(test_suite=suite, request=req, position=0, enabled=False)
+
+        # Manual run via API must return 400 instead of creating a fake PASSED run
+        resp = self.client.post(f"/api/v1/testing/suites/{suite.id}/run/", {}, format="json")
+        assert resp.status_code == 400
+        assert resp.json()["error"]["code"] == "no_enabled_steps"
+
+        # Direct/scheduled runner execution marks 0-executed-step run as SKIPPED (never PASSED)
+        run = TestSuiteRunnerService.run_suite(
+            suite,
+            transport=httpx.MockTransport(lambda r: httpx.Response(200)),
+        )
+        assert run.status == TestRunStatus.SKIPPED
+        assert run.passed_steps == 0
+        assert run.skipped_steps == 1

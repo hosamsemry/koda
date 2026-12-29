@@ -526,6 +526,7 @@ class TestSuiteRunnerService:
                 total_duration_ms += exec_resp.response_time_ms
 
                 extracted_names: list[str] = []
+                extraction_warnings: list[str] = []
                 if not exec_resp.is_error:
                     extractor_specs = [
                         ExtractorSpec(
@@ -545,10 +546,18 @@ class TestSuiteRunnerService:
                     )
                     runtime_vars.update(outcome.runtime_variables)
                     extracted_names = outcome.extracted_names
+                    extraction_warnings = outcome.warnings
                     # Include newly extracted secrets before redacting/truncating (HIGH-05, M-1)
                     for extracted_val, is_sec in outcome.runtime_variables.values():
                         if is_sec and extracted_val:
                             step_secrets.append(extracted_val)
+
+                safe_extraction_warnings = [
+                    scrub_urls_in_text(
+                        redact_secrets_in_text(w, step_secrets, case_insensitive=True)
+                    )
+                    for w in extraction_warnings
+                ]
 
                 assertion_results = AssertionEvaluatorService.evaluate_all(
                     assertion_specs,
@@ -606,6 +615,7 @@ class TestSuiteRunnerService:
                     response_time_ms=exec_resp.response_time_ms,
                     assertion_results=safe_assertion_results,
                     extracted_var_names=extracted_names,
+                    extraction_warnings=safe_extraction_warnings,
                     error_message=scrub_urls_in_text(
                         redact_secrets_in_text(
                             exec_resp.error_message, step_secrets, case_insensitive=True
@@ -634,6 +644,8 @@ class TestSuiteRunnerService:
             final_status = (
                 TestRunStatus.ERROR if had_error and passed_count == 0 else TestRunStatus.FAILED
             )
+        elif passed_count == 0:
+            final_status = TestRunStatus.SKIPPED
         else:
             final_status = TestRunStatus.PASSED
 

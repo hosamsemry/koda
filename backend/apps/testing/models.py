@@ -162,6 +162,7 @@ class TestRunStatus(models.TextChoices):
     PASSED = "passed", "Passed"
     FAILED = "failed", "Failed"
     ERROR = "error", "Error"
+    SKIPPED = "skipped", "Skipped"
 
 
 class TestRunTrigger(models.TextChoices):
@@ -248,6 +249,7 @@ class TestStepResult(TimeStampedModel):
     response_time_ms = models.PositiveIntegerField(default=0)
     assertion_results = models.JSONField(default=list, blank=True)
     extracted_var_names = models.JSONField(default=list, blank=True)
+    extraction_warnings = models.JSONField(default=list, blank=True)
     error_message = models.TextField(blank=True, default="")
     position = models.PositiveIntegerField(default=0)
 
