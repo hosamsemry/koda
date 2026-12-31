@@ -35,6 +35,7 @@ import {
 } from "../../hooks/useCollections";
 import { extractApiError } from "../../lib/api";
 import { methodTextClass } from "../../lib/format";
+import { useAppStore } from "../../store/useAppStore";
 import { useRequestStore } from "../../store/useRequestStore";
 import type {
   CollectionTreeNode,
@@ -117,7 +118,10 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
   const unlinkDeletedFolders = useRequestStore((s) => s.unlinkDeletedFolders);
   const unlinkDeletedCollection = useRequestStore((s) => s.unlinkDeletedCollection);
 
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const collapsedNodes = useAppStore((s) => s.collapsedCollectionNodes);
+  const toggleCollectionNode = useAppStore((s) => s.toggleCollectionNode);
+  const setCollectionNodeExpanded = useAppStore((s) => s.setCollectionNodeExpanded);
+
   const [importOpen, setImportOpen] = useState(false);
   const [varsTarget, setVarsTarget] = useState<{ id: string; name: string } | null>(null);
   const [newColOpen, setNewColOpen] = useState(false);
@@ -136,11 +140,11 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
   }, [workspaceId]);
 
   function toggleExpand(id: string) {
-    setExpanded((prev) => ({ ...prev, [id]: !(prev[id] ?? true) }));
+    toggleCollectionNode(id);
   }
 
   function isExpanded(id: string): boolean {
-    return expanded[id] ?? true;
+    return !collapsedNodes?.[id];
   }
 
   async function handleCreateCollection() {
@@ -191,7 +195,7 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
         parent: dialog.parentId,
         name: value,
       });
-      setExpanded((prev) => ({ ...prev, [dialog.parentId ?? dialog.collectionId]: true }));
+      setCollectionNodeExpanded(dialog.parentId ?? dialog.collectionId, true);
       return;
     }
 
@@ -215,7 +219,7 @@ export function CollectionsPanel({ workspaceId }: CollectionsPanelProps) {
         follow_redirects: true,
         verify_ssl: true,
       });
-      setExpanded((prev) => ({ ...prev, [dialog.folderId ?? dialog.collectionId]: true }));
+      setCollectionNodeExpanded(dialog.folderId ?? dialog.collectionId, true);
       openSavedRequest(created);
       return;
     }

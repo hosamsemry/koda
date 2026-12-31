@@ -135,4 +135,21 @@ describe("useAppStore", () => {
     store.toggleTheme();
     expect(useAppStore.getState().theme).toBe("dark");
   });
+
+  it("persists collapsed collection/folder nodes across section switches", () => {
+    const store = useAppStore.getState();
+    store.setCollectionNodeExpanded("col-1", true);
+    expect(useAppStore.getState().collapsedCollectionNodes["col-1"]).toBeUndefined();
+
+    store.toggleCollectionNode("col-1");
+    expect(useAppStore.getState().collapsedCollectionNodes["col-1"]).toBe(true);
+
+    // Switching sidebar nav tabs and returning keeps the collection collapsed
+    store.setActiveNavSection("history");
+    store.setActiveNavSection("collections");
+    expect(useAppStore.getState().collapsedCollectionNodes["col-1"]).toBe(true);
+
+    store.setCollectionNodeExpanded("col-1", true);
+    expect(useAppStore.getState().collapsedCollectionNodes["col-1"]).toBeUndefined();
+  });
 });
