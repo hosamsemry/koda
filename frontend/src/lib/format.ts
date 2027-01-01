@@ -235,8 +235,22 @@ export function buildCurlCommand(tab: RequestTab): string {
     }
   } else if (tab.bodyType === "form_data") {
     for (const f of tab.bodyForm.filter((r) => r.enabled && r.key.trim())) {
-      parts.push("--form-string", shellEscape(`${f.key.trim()}=${f.value}`));
+      if (f.fieldType === "file") {
+        const safeName = (f.file?.name || "file").split(/[\\/]/).pop() || "file";
+        parts.push("-F", shellEscape(`${f.key.trim()}=@/path/to/${safeName}`));
+      } else {
+        parts.push("--form-string", shellEscape(`${f.key.trim()}=${f.value}`));
+      }
     }
+  } else if (tab.bodyType === "binary") {
+    const safeName = (tab.bodyBinary?.name || "file").split(/[\\/]/).pop() || "file";
+    if (!seenHeadersLower.has("content-type")) {
+      parts.push(
+        "-H",
+        shellEscape(`Content-Type: ${tab.bodyBinary?.type || "application/octet-stream"}`)
+      );
+    }
+    parts.push("--data-binary", shellEscape(`@/path/to/${safeName}`));
   }
 
   parts.push("--", shellEscape(targetUrl));

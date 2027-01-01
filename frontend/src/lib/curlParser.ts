@@ -203,8 +203,9 @@ export function parseCurlCommand(raw: string): ParsedCurlRequest | null {
   let rawUrl = "";
   const rawHeaders: { key: string; value: string }[] = [];
   const dataParts: string[] = [];
+  let hasBinaryFileUpload = false;
   const urlencodedParts: string[] = [];
-  const formParts: string[] = [];
+  const formParts: { entry: string; literalString: boolean }[] = [];
   let basicUser: string | null = null;
   let verifySsl: boolean | undefined;
   let followRedirects: boolean | undefined;
@@ -303,10 +304,20 @@ export function parseCurlCommand(raw: string): ParsedCurlRequest | null {
       case "-d":
       case "--data":
       case "--data-raw":
-      case "--data-ascii":
-      case "--data-binary": {
+      case "--data-ascii": {
         const val = takeValue(flag, inlineVal);
         if (val !== null) dataParts.push(val);
+        break;
+      }
+      case "--data-binary": {
+        const val = takeValue(flag, inlineVal);
+        if (val !== null) {
+          if (val.startsWith("@") && val.length > 1) {
+            hasBinaryFileUpload = true;
+          } else {
+            dataParts.push(val);
+          }
+        }
         break;
       }
       case "--data-urlencode": {
@@ -315,10 +326,14 @@ export function parseCurlCommand(raw: string): ParsedCurlRequest | null {
         break;
       }
       case "-F":
-      case "--form":
+      case "--form": {
+        const val = takeValue(flag, inlineVal);
+        if (val !== null) formParts.push({ entry: val, literalString: false });
+        break;
+      }
       case "--form-string": {
         const val = takeValue(flag, inlineVal);
-        if (val !== null) formParts.push(val);
+        if (val !== null) formParts.push({ entry: val, literalString: true });
         break;
       }
       case "-G":
@@ -431,10 +446,15 @@ export function parseCurlCommand(raw: string): ParsedCurlRequest | null {
     }
   } else if (formParts.length > 0) {
     bodyType = "form_data";
-    bodyForm = formParts.map((entry) => {
+    bodyForm = formParts.map(({ entry, literalString }) => {
       const [k, v] = parseFormEntry(entry);
+      if (!literalString && v.startsWith("@") && v.length > 1) {
+        return { ...makeRow(k, ""), fieldType: "file" as const, file: null };
+      }
       return makeRow(k, v);
     });
+  } else if (hasBinaryFileUpload && dataParts.length === 0) {
+    bodyType = "binary";
   } else if (urlencodedParts.length > 0 && dataParts.length === 0) {
     bodyType = "urlencoded";
     bodyForm = urlencodedParts.map((entry) => {

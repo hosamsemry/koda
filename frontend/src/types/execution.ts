@@ -19,14 +19,25 @@ export const HTTP_METHODS: HttpMethod[] = [
   "OPTIONS",
 ];
 
-export type BodyType = "none" | "json" | "form_data" | "urlencoded" | "raw";
+export type BodyType = "none" | "json" | "form_data" | "urlencoded" | "raw" | "binary";
 export type AuthType = "none" | "basic" | "bearer" | "api_key" | "oauth2";
+
+export interface FileAttachment {
+  name: string;
+  type: string;
+  size: number;
+  /** Base64-encoded bytes; kept in memory only and never persisted to localStorage. */
+  base64: string;
+}
 
 export interface KeyValueRow {
   id: string;
   key: string;
   value: string;
   enabled: boolean;
+  fieldType?: "text" | "file";
+  /** In-memory file attachment for form-data file fields; never persisted to localStorage. */
+  file?: FileAttachment | null;
 }
 
 export interface AuthConfig {
@@ -89,6 +100,8 @@ export interface RequestTab {
   bodyType: BodyType;
   bodyRaw: string;
   bodyForm: KeyValueRow[];
+  /** In-memory file attachment for binary request body; never persisted to localStorage. */
+  bodyBinary?: FileAttachment | null;
   bodyRawContentType: string;
   authType: AuthType;
   authConfig: AuthConfig;

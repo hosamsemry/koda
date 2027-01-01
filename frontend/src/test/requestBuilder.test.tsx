@@ -415,5 +415,142 @@ describe("RequestBuilder send and cancel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close Tab One" }));
     await waitFor(() => expect(signals[0].aborted).toBe(true));
   });
+
+  it("uploads a binary file body and strips binary bytes from localStorage persistence", async () => {
+    const postSpy = vi.spyOn(apiClient, "post").mockResolvedValue({
+      data: {
+        history_id: null,
+        method: "POST",
+        url: "https://api.example.test/upload",
+        final_url: "https://api.example.test/upload",
+        status_code: 201,
+        status_text: "Created",
+        response_headers: {},
+        response_body: '{"ok":true}',
+        response_body_truncated: false,
+        response_content_type: "application/json",
+        is_json: true,
+        response_size_bytes: 11,
+        response_headers_size_bytes: 0,
+        response_time_ms: 12,
+        redirect_count: 0,
+        is_error: false,
+        error_message: "",
+      },
+    });
+
+    const tab = createDefaultTab({
+      title: "Upload Binary",
+      method: "POST",
+      url: "https://api.example.test/upload",
+      bodyType: "none",
+    });
+    useRequestStore.setState({
+      currentWorkspaceId: "ws-1",
+      tabs: [tab],
+      activeTabId: tab.id,
+      tabsByWorkspace: { "ws-1": [tab] },
+      activeTabByWorkspace: { "ws-1": tab.id },
+    });
+
+    renderRequestBuilder("ws-1");
+
+    fireEvent.click(screen.getByRole("button", { name: /^Body$/i }));
+    fireEvent.click(screen.getByLabelText("binary"));
+
+    const fileInput = screen.getByLabelText("Select binary body file");
+    const sampleFile = new File(["hello-file"], "hello.txt", { type: "text/plain" });
+    fireEvent.change(fileInput, { target: { files: [sampleFile] } });
+
+    await waitFor(() => {
+      expect(screen.getByText("hello.txt")).toBeInTheDocument();
+    });
+
+    // Verify localStorage does NOT persist binary file content
+    const persisted = window.localStorage.getItem("koda-request-tabs-v1") ?? "";
+    expect(persisted).not.toContain(btoa("hello-file"));
+
+    fireEvent.click(screen.getByRole("button", { name: /^Send$/i }));
+
+    await waitFor(() => expect(postSpy).toHaveBeenCalledTimes(1));
+    const sentPayload = postSpy.mock.calls[0][1] as Record<string, unknown>;
+    expect(sentPayload.body_type).toBe("binary");
+    expect(sentPayload.body_binary).toEqual({
+      filename: "hello.txt",
+      content_type: "text/plain",
+      content_base64: btoa("hello-file"),
+    });
+  });
+
+  it("supports attaching a file field in multipart form-data requests", async () => {
+    const postSpy = vi.spyOn(apiClient, "post").mockResolvedValue({
+      data: {
+        history_id: null,
+        method: "POST",
+        url: "https://api.example.test/multipart",
+        final_url: "https://api.example.test/multipart",
+        status_code: 200,
+        status_text: "OK",
+        response_headers: {},
+        response_body: '{"uploaded":true}',
+        response_body_truncated: false,
+        response_content_type: "application/json",
+        is_json: true,
+        response_size_bytes: 17,
+        response_headers_size_bytes: 0,
+        response_time_ms: 9,
+        redirect_count: 0,
+        is_error: false,
+        error_message: "",
+      },
+    });
+
+    const tab = createDefaultTab({
+      title: "Upload Multipart",
+      method: "POST",
+      url: "https://api.example.test/multipart",
+      bodyType: "form_data",
+      bodyForm: [{ id: "row-1", key: "avatar", value: "", enabled: true, fieldType: "text" }],
+    });
+    useRequestStore.setState({
+      currentWorkspaceId: "ws-1",
+      tabs: [tab],
+      activeTabId: tab.id,
+      tabsByWorkspace: { "ws-1": [tab] },
+      activeTabByWorkspace: { "ws-1": tab.id },
+    });
+
+    renderRequestBuilder("ws-1");
+
+    fireEvent.click(screen.getByRole("button", { name: /^Body$/i }));
+    const typeSelect = screen.getByLabelText("Field type for avatar");
+    fireEvent.change(typeSelect, { target: { value: "file" } });
+
+    const fileInput = screen.getByLabelText("Select file for avatar");
+    const pngFile = new File(["png-data"], "avatar.png", { type: "image/png" });
+    fireEvent.change(fileInput, { target: { files: [pngFile] } });
+
+    await waitFor(() => {
+      expect(screen.getByText("avatar.png")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /^Send$/i }));
+
+    await waitFor(() => expect(postSpy).toHaveBeenCalledTimes(1));
+    const sentPayload = postSpy.mock.calls[0][1] as {
+      body_type: string;
+      body_form: Record<string, unknown>[];
+    };
+    expect(sentPayload.body_type).toBe("form_data");
+    expect(sentPayload.body_form[0]).toEqual({
+      key: "avatar",
+      value: "",
+      enabled: true,
+      field_type: "file",
+      filename: "avatar.png",
+      content_type: "image/png",
+      content_base64: btoa("png-data"),
+    });
+  });
 });
 

@@ -28,7 +28,20 @@ export interface ExecuteRequestPayload {
   headers: { key: string; value: string; enabled: boolean }[];
   body_type: BodyType;
   body_raw: string;
-  body_form: { key: string; value: string; enabled: boolean }[];
+  body_form: {
+    key: string;
+    value: string;
+    enabled: boolean;
+    field_type?: "text" | "file";
+    filename?: string;
+    content_type?: string;
+    content_base64?: string;
+  }[];
+  body_binary?: {
+    filename: string;
+    content_type: string;
+    content_base64: string;
+  } | null;
   body_raw_content_type: string;
   auth_type: AuthType;
   auth_config: AuthConfig;

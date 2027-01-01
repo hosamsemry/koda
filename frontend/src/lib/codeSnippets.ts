@@ -39,7 +39,8 @@ interface NormalizedRequestParts {
   basicAuth: { username: string; password: string } | null;
   bodyType: RequestTab["bodyType"];
   bodyRaw: string;
-  bodyForm: { key: string; value: string }[];
+  bodyForm: { key: string; value: string; fieldType: "text" | "file"; filename: string }[];
+  bodyBinary: { filename: string; contentType: string } | null;
   bodyRawContentType: string;
 }
 
@@ -112,6 +113,8 @@ function normalizeParts(tab: RequestTab): NormalizedRequestParts {
     headers["Content-Type"] = "application/json";
   } else if (tab.bodyType === "raw" && tab.bodyRaw && !seenLower.has("content-type")) {
     headers["Content-Type"] = tab.bodyRawContentType || "text/plain";
+  } else if (tab.bodyType === "binary" && !seenLower.has("content-type")) {
+    headers["Content-Type"] = tab.bodyBinary?.type || "application/octet-stream";
   }
 
   return {
@@ -123,7 +126,19 @@ function normalizeParts(tab: RequestTab): NormalizedRequestParts {
     bodyRaw: tab.bodyRaw,
     bodyForm: tab.bodyForm
       .filter((r) => r.enabled && r.key.trim())
-      .map((r) => ({ key: r.key.trim(), value: r.value })),
+      .map((r) => ({
+        key: r.key.trim(),
+        value: r.value,
+        fieldType: r.fieldType === "file" ? "file" : "text",
+        filename: (r.file?.name || "file").split(/[\\/]/).pop() || "file",
+      })),
+    bodyBinary:
+      tab.bodyType === "binary"
+        ? {
+            filename: (tab.bodyBinary?.name || "file").split(/[\\/]/).pop() || "file",
+            contentType: tab.bodyBinary?.type || "application/octet-stream",
+          }
+        : null,
     bodyRawContentType: tab.bodyRawContentType || "text/plain",
   };
 }
@@ -194,9 +209,18 @@ function buildFetchSnippet(tab: RequestTab): string {
   } else if (parts.bodyType === "form_data" && parts.bodyForm.length > 0) {
     preamble.push("const formData = new FormData();");
     for (const f of parts.bodyForm) {
-      preamble.push(`formData.append(${JSON.stringify(f.key)}, ${JSON.stringify(f.value)});`);
+      if (f.fieldType === "file") {
+        preamble.push(
+          `formData.append(${JSON.stringify(f.key)}, fileInput.files[0], ${JSON.stringify(f.filename)});`
+        );
+      } else {
+        preamble.push(`formData.append(${JSON.stringify(f.key)}, ${JSON.stringify(f.value)});`);
+      }
     }
     bodyExpr = "formData";
+  } else if (parts.bodyType === "binary" && parts.bodyBinary) {
+    preamble.push(`const file = fileInput.files[0]; // ${parts.bodyBinary.filename}`);
+    bodyExpr = "file";
   }
 
   const optionsLines: string[] = [`  method: ${JSON.stringify(parts.method)},`];
@@ -270,9 +294,18 @@ function buildAxiosSnippet(tab: RequestTab): string {
   } else if (parts.bodyType === "form_data" && parts.bodyForm.length > 0) {
     preamble.push("", "const formData = new FormData();");
     for (const f of parts.bodyForm) {
-      preamble.push(`formData.append(${JSON.stringify(f.key)}, ${JSON.stringify(f.value)});`);
+      if (f.fieldType === "file") {
+        preamble.push(
+          `formData.append(${JSON.stringify(f.key)}, fileInput.files[0], ${JSON.stringify(f.filename)});`
+        );
+      } else {
+        preamble.push(`formData.append(${JSON.stringify(f.key)}, ${JSON.stringify(f.value)});`);
+      }
     }
     configLines.push("  data: formData,");
+  } else if (parts.bodyType === "binary" && parts.bodyBinary) {
+    preamble.push("", `const file = fileInput.files[0]; // ${parts.bodyBinary.filename}`);
+    configLines.push("  data: file,");
   }
 
   return [
@@ -332,10 +365,22 @@ function buildPythonRequestsSnippet(tab: RequestTab): string {
   } else if (parts.bodyType === "form_data" && parts.bodyForm.length > 0) {
     lines.push("files = [");
     for (const f of parts.bodyForm) {
-      lines.push(`    (${JSON.stringify(f.key)}, (None, ${JSON.stringify(f.value)})),`);
+      if (f.fieldType === "file") {
+        lines.push(
+          `    (${JSON.stringify(f.key)}, (${JSON.stringify(f.filename)}, open(${JSON.stringify(`/path/to/${f.filename}`)}, "rb"))),`
+        );
+      } else {
+        lines.push(`    (${JSON.stringify(f.key)}, (None, ${JSON.stringify(f.value)})),`);
+      }
     }
     lines.push("]");
     callArgs.push("files=files");
+  } else if (parts.bodyType === "binary" && parts.bodyBinary) {
+    lines.push(
+      `with open(${JSON.stringify(`/path/to/${parts.bodyBinary.filename}`)}, "rb") as f:`
+    );
+    lines.push("    payload = f.read()");
+    callArgs.push("data=payload");
   }
 
   lines.push("");

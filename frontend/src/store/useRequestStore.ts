@@ -144,6 +144,7 @@ export function createDefaultTab(overrides?: Partial<RequestTab>): RequestTab {
     bodyType: "none",
     bodyRaw: "",
     bodyForm: [createEmptyRow()],
+    bodyBinary: null,
     bodyRawContentType: "text/plain",
     authType: "none",
     authConfig: {},
@@ -174,13 +175,25 @@ function parseHistoryFormBody(item: HistoryDetailItem): KeyValueRow[] {
       if (Array.isArray(parsed)) {
         for (const entry of parsed) {
           if (entry && typeof entry === "object" && "key" in entry) {
-            const val = String((entry as { value?: unknown }).value ?? "");
-            rows.push({
-              id: uid(),
-              key: String((entry as { key?: unknown }).key ?? ""),
-              value: val === "[REDACTED]" ? "" : val,
-              enabled: true,
-            });
+            const rawEntry = entry as { key?: unknown; value?: unknown; type?: unknown };
+            if (rawEntry.type === "file") {
+              rows.push({
+                id: uid(),
+                key: String(rawEntry.key ?? ""),
+                value: "",
+                enabled: true,
+                fieldType: "file",
+                file: null,
+              });
+            } else {
+              const val = String(rawEntry.value ?? "");
+              rows.push({
+                id: uid(),
+                key: String(rawEntry.key ?? ""),
+                value: val === "[REDACTED]" ? "" : val,
+                enabled: true,
+              });
+            }
           }
         }
       }
@@ -232,9 +245,10 @@ export function isTabBlank(tab: RequestTab): boolean {
   if (tab.savedRequestId) return false;
   if (tab.url.trim()) return false;
   if (tab.bodyRaw.trim()) return false;
+  if (tab.bodyBinary) return false;
   if (tab.queryParams.some((r) => r.key.trim() || r.value.trim())) return false;
   if (tab.headers.some((r) => r.key.trim() || r.value.trim())) return false;
-  if (tab.bodyForm.some((r) => r.key.trim() || r.value.trim())) return false;
+  if (tab.bodyForm.some((r) => r.key.trim() || r.value.trim() || r.file)) return false;
   if (tab.authType !== "none") return false;
   return true;
 }
@@ -243,9 +257,16 @@ function sanitizeTabForStorage(tab: RequestTab): RequestTab {
   const safeHeaders = tab.headers.map((h) =>
     SENSITIVE_HEADER_NAMES.has(h.key.trim().toLowerCase()) ? { ...h, value: "" } : h
   );
+  const safeBodyForm = tab.bodyForm.map((row) => {
+    if (!row.file) return row;
+    const { file: _file, ...rest } = row;
+    return rest;
+  });
   return {
     ...tab,
     headers: safeHeaders,
+    bodyForm: safeBodyForm,
+    bodyBinary: null,
     authConfig: stripAllAuthSecrets(tab.authConfig || {}),
     bodyRaw: tab.bodyRaw.length > MAX_PERSISTED_BODY_LEN ? "" : tab.bodyRaw,
     response: null,
@@ -292,9 +313,13 @@ function loadPersistedTabs(): {
               Array.isArray(t?.headers) && t.headers.length > 0
                 ? t.headers
                 : [createEmptyRow()],
+            bodyBinary: null,
             bodyForm:
               Array.isArray(t?.bodyForm) && t.bodyForm.length > 0
-                ? t.bodyForm
+                ? t.bodyForm.map((r) => {
+                    const { file: _file, ...rest } = r;
+                    return rest;
+                  })
                 : [createEmptyRow()],
           })
         );
@@ -1187,12 +1212,15 @@ export const useRequestStore = create<RequestBuilderState>((set, get) => ({
       return;
     }
 
-    const toRows = (items: { key: string; value: string; enabled: boolean }[]) => {
+    const toRows = (
+      items: { key: string; value: string; enabled: boolean; field_type?: "text" | "file" }[]
+    ) => {
       const rows: KeyValueRow[] = (items || []).map((item) => ({
         id: uid(),
         key: item.key,
-        value: item.value,
+        value: item.field_type === "file" ? "" : item.value,
         enabled: item.enabled,
+        ...(item.field_type === "file" ? { fieldType: "file" as const, file: null } : {}),
       }));
       rows.push(createEmptyRow());
       return rows;
@@ -1266,12 +1294,15 @@ export const useRequestStore = create<RequestBuilderState>((set, get) => ({
     set((state) =>
       mapTabsEverywhere(state, (tab) => {
         if (tab.id !== tabId || tab.savedRequestId !== req.id || tab.isDirty) return tab;
-        const toRows = (items: { key: string; value: string; enabled: boolean }[]) => {
+        const toRows = (
+          items: { key: string; value: string; enabled: boolean; field_type?: "text" | "file" }[]
+        ) => {
           const rows: KeyValueRow[] = (items || []).map((item) => ({
             id: uid(),
             key: item.key,
-            value: item.value,
+            value: item.field_type === "file" ? "" : item.value,
             enabled: item.enabled,
+            ...(item.field_type === "file" ? { fieldType: "file" as const, file: null } : {}),
           }));
           rows.push(createEmptyRow());
           return rows;

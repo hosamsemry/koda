@@ -3,6 +3,8 @@ import {
   Check,
   Columns2,
   Copy,
+  FileUp,
+  Paperclip,
   Plus,
   Rows2,
   Save,
@@ -20,6 +22,7 @@ import {
   useRef,
   useState,
   type ClipboardEvent,
+  type DragEvent,
   type FormEvent,
 } from "react";
 
@@ -39,7 +42,9 @@ import { ANALYTICS_KEY } from "../../hooks/useMonitoring";
 import { useSyncRequestRules } from "../../hooks/useTesting";
 import { extractApiError } from "../../lib/api";
 import { looksLikeCurl, parseCurlCommand } from "../../lib/curlParser";
+import { MAX_UPLOAD_FILE_BYTES, readFileAsAttachment } from "../../lib/fileUpload";
 import {
+  formatBytes,
   methodBadgeClass,
   methodTextClass,
   normalizeRequestUrl,
@@ -90,6 +95,7 @@ const BODY_TYPES: { id: BodyType; label: string }[] = [
   { id: "form_data", label: "form-data" },
   { id: "urlencoded", label: "x-www-form-urlencoded" },
   { id: "raw", label: "raw" },
+  { id: "binary", label: "binary" },
 ];
 
 type CurlUndoSnapshot = Pick<
@@ -455,11 +461,32 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
           })),
           body_type: activeTab.bodyType,
           body_raw: activeTab.bodyRaw,
-          body_form: activeTab.bodyForm.map(({ key, value, enabled }) => ({
-            key,
-            value,
-            enabled,
-          })),
+          body_form: activeTab.bodyForm.map((row) =>
+            activeTab.bodyType === "form_data" && row.fieldType === "file"
+              ? {
+                  key: row.key,
+                  value: "",
+                  enabled: row.enabled,
+                  field_type: "file" as const,
+                  filename: row.file?.name ?? "",
+                  content_type: row.file?.type ?? "",
+                  content_base64: row.file?.base64 ?? "",
+                }
+              : {
+                  key: row.key,
+                  value: row.value,
+                  enabled: row.enabled,
+                  field_type: "text" as const,
+                }
+          ),
+          body_binary:
+            activeTab.bodyType === "binary" && activeTab.bodyBinary
+              ? {
+                  filename: activeTab.bodyBinary.name,
+                  content_type: activeTab.bodyBinary.type,
+                  content_base64: activeTab.bodyBinary.base64,
+                }
+              : null,
           body_raw_content_type: activeTab.bodyRawContentType,
           auth_type: activeTab.authType,
           auth_config: sanitizeAuthConfig(activeTab.authType, activeTab.authConfig),
@@ -540,6 +567,15 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
         .filter((r) => r.key.trim() !== "" || r.value.trim() !== "")
         .map(({ key, value, enabled }) => ({ key, value, enabled }));
 
+    const cleanBodyFormRows = (rows: typeof activeTab.bodyForm) =>
+      rows
+        .filter((r) => r.key.trim() !== "" || r.value.trim() !== "" || r.fieldType === "file")
+        .map((r) =>
+          activeTab.bodyType === "form_data" && r.fieldType === "file"
+            ? { key: r.key, value: "", enabled: r.enabled, field_type: "file" as const }
+            : { key: r.key, value: r.value, enabled: r.enabled }
+        );
+
     return {
       collection: overrides.collectionId,
       folder: overrides.folderId,
@@ -551,7 +587,7 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
       headers: cleanRows(activeTab.headers),
       body_type: activeTab.bodyType,
       body_raw: activeTab.bodyRaw,
-      body_form: cleanRows(activeTab.bodyForm),
+      body_form: cleanBodyFormRows(activeTab.bodyForm),
       body_raw_content_type: activeTab.bodyRawContentType,
       auth_type: activeTab.authType,
       auth_config: sanitizeAuthConfig(activeTab.authType, activeTab.authConfig),
@@ -1158,14 +1194,147 @@ export function RequestBuilder({ workspaceId, activeEnvironmentId }: RequestBuil
                   {(activeTab.bodyType === "form_data" ||
                     activeTab.bodyType === "urlencoded") && (
                     <KeyValueEditor
-                      key={`${activeTab.id}-bodyform`}
+                      key={`${activeTab.id}-bodyform-${activeTab.bodyType}`}
                       rows={activeTab.bodyForm}
                       keyPlaceholder="field_name"
                       valuePlaceholder="value"
                       bulkSeparator="="
+                      allowFileType={activeTab.bodyType === "form_data"}
+                      onFileError={(msg) =>
+                        setTabErrors((prev) => ({ ...prev, [activeTab.id]: msg }))
+                      }
                       resolvedVariables={resolvedVariables}
                       onChange={(bodyForm) => updateActiveTab({ bodyForm })}
                     />
+                  )}
+
+                  {activeTab.bodyType === "binary" && (
+                    <div className="p-4">
+                      <div
+                        onDragOver={(e: DragEvent<HTMLDivElement>) => {
+                          e.preventDefault();
+                        }}
+                        onDrop={(e: DragEvent<HTMLDivElement>) => {
+                          e.preventDefault();
+                          const droppedFile = e.dataTransfer.files?.[0];
+                          if (!droppedFile) return;
+                          const targetTabId = activeTab.id;
+                          setTabErrors((prev) => ({ ...prev, [targetTabId]: null }));
+                          void readFileAsAttachment(droppedFile)
+                            .then((attachment) => {
+                              updateTab(targetTabId, { bodyBinary: attachment });
+                            })
+                            .catch((err) => {
+                              setTabErrors((prev) => ({
+                                ...prev,
+                                [targetTabId]:
+                                  err instanceof Error
+                                    ? err.message
+                                    : "Failed to read selected file.",
+                              }));
+                            });
+                        }}
+                        className="flex flex-col items-start gap-3 rounded-xl border border-dashed border-slate-700 bg-slate-950/60 p-4"
+                      >
+                        {activeTab.bodyBinary ? (
+                          <div className="flex w-full flex-wrap items-center justify-between gap-3">
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
+                                <Paperclip className="h-4 w-4" />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="truncate font-mono text-xs font-medium text-slate-100">
+                                  {activeTab.bodyBinary.name}
+                                </div>
+                                <div className="text-[11px] text-slate-400">
+                                  {activeTab.bodyBinary.type} ·{" "}
+                                  {formatBytes(activeTab.bodyBinary.size)}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-emerald-500/60 hover:text-emerald-200">
+                                <FileUp className="h-3.5 w-3.5" />
+                                <span>Replace File</span>
+                                <input
+                                  type="file"
+                                  aria-label="Select binary body file"
+                                  className="sr-only"
+                                  onChange={(e) => {
+                                    const picked = e.target.files?.[0];
+                                    e.target.value = "";
+                                    if (!picked) return;
+                                    const targetTabId = activeTab.id;
+                                    setTabErrors((prev) => ({ ...prev, [targetTabId]: null }));
+                                    void readFileAsAttachment(picked)
+                                      .then((attachment) => {
+                                        updateTab(targetTabId, { bodyBinary: attachment });
+                                      })
+                                      .catch((err) => {
+                                        setTabErrors((prev) => ({
+                                          ...prev,
+                                          [targetTabId]:
+                                            err instanceof Error
+                                              ? err.message
+                                              : "Failed to read selected file.",
+                                        }));
+                                      });
+                                  }}
+                                />
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => updateActiveTab({ bodyBinary: null })}
+                                aria-label="Remove binary file"
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-400 hover:border-rose-500/40 hover:text-rose-300"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                                <span>Remove</span>
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-3">
+                            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/20">
+                              <FileUp className="h-3.5 w-3.5" />
+                              <span>Select File</span>
+                              <input
+                                type="file"
+                                aria-label="Select binary body file"
+                                className="sr-only"
+                                onChange={(e) => {
+                                  const picked = e.target.files?.[0];
+                                  e.target.value = "";
+                                  if (!picked) return;
+                                  const targetTabId = activeTab.id;
+                                  setTabErrors((prev) => ({ ...prev, [targetTabId]: null }));
+                                  void readFileAsAttachment(picked)
+                                    .then((attachment) => {
+                                      updateTab(targetTabId, { bodyBinary: attachment });
+                                    })
+                                    .catch((err) => {
+                                      setTabErrors((prev) => ({
+                                        ...prev,
+                                        [targetTabId]:
+                                          err instanceof Error
+                                            ? err.message
+                                            : "Failed to read selected file.",
+                                      }));
+                                    });
+                                }}
+                              />
+                            </label>
+                            <span className="text-xs text-slate-400">
+                              or drag and drop a file here (up to {formatBytes(MAX_UPLOAD_FILE_BYTES)})
+                            </span>
+                          </div>
+                        )}
+                        <p className="text-[11px] text-slate-500">
+                          Sends the selected file directly as the raw request body. Content-Type is
+                          set automatically unless overridden in Headers.
+                        </p>
+                      </div>
+                    </div>
                   )}
                 </div>
               </div>

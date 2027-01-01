@@ -5,6 +5,7 @@ export interface SavedKeyValue {
   key: string;
   value: string;
   enabled: boolean;
+  field_type?: "text" | "file";
 }
 
 export interface SavedRequestSummary {

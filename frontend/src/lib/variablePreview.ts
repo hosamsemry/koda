@@ -130,7 +130,9 @@ export function extractTabVariableNames(tab: RequestTab): string[] {
     for (const row of tab.bodyForm) {
       if (!row.enabled) continue;
       collectVariablesFromText(row.key, seen, names);
-      collectVariablesFromText(row.value, seen, names);
+      if (row.fieldType !== "file") {
+        collectVariablesFromText(row.value, seen, names);
+      }
     }
   }
 
