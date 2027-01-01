@@ -22,6 +22,7 @@ from apps.execution.serializers import (
 )
 from apps.execution.services.auth import AuthInjectorService
 from apps.execution.services.executor import (
+    BinaryBodyItem,
     ExecutionRequest,
     KeyValueItem,
     RequestExecutionService,
@@ -78,6 +79,9 @@ class ExecuteRequestView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
+        raw_binary = data.get("body_binary")
+        body_binary = BinaryBodyItem(**raw_binary) if isinstance(raw_binary, dict) else None
+
         exec_req = ExecutionRequest(
             workspace=data["workspace"],
             api_request=data.get("api_request"),
@@ -90,6 +94,7 @@ class ExecuteRequestView(APIView):
             body_type=data["body_type"],
             body_raw=data.get("body_raw", ""),
             body_form=[KeyValueItem(**item) for item in data.get("body_form", [])],
+            body_binary=body_binary,
             body_raw_content_type=data.get("body_raw_content_type", "text/plain"),
             auth_type=data["auth_type"],
             auth_config=data.get("auth_config", {}),

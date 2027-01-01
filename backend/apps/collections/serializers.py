@@ -70,13 +70,19 @@ class FolderSerializer(serializers.ModelSerializer):
         return value.strip()
 
 
+class SavedFormDataItemSerializer(KeyValueItemSerializer):
+    field_type = serializers.ChoiceField(
+        choices=("text", "file"), required=False, default="text"
+    )
+
+
 class ApiRequestSerializer(serializers.ModelSerializer):
     name = serializers.CharField(max_length=200, trim_whitespace=True)
     method = serializers.ChoiceField(choices=HttpMethod.choices, default=HttpMethod.GET)
     query_params = KeyValueItemSerializer(many=True, required=False, default=list)
     headers = KeyValueItemSerializer(many=True, required=False, default=list)
     body_type = serializers.ChoiceField(choices=BodyType.choices, default=BodyType.NONE)
-    body_form = KeyValueItemSerializer(many=True, required=False, default=list)
+    body_form = SavedFormDataItemSerializer(many=True, required=False, default=list)
     auth_type = serializers.ChoiceField(choices=AuthType.choices, default=AuthType.NONE)
     auth_config = serializers.DictField(required=False)
     timeout_ms = serializers.IntegerField(min_value=1_000, required=False, allow_null=True)

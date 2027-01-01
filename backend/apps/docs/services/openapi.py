@@ -579,7 +579,11 @@ def _build_openapi_request_body(req: ApiRequest) -> dict[str, Any] | None:
         }
     if req.body_type == BodyType.FORM_DATA and req.body_form:
         props = {
-            str(r["key"]): {"type": "string"}
+            str(r["key"]): (
+                {"type": "string", "format": "binary"}
+                if str(r.get("field_type") or "").lower() == "file"
+                else {"type": "string"}
+            )
             for r in req.body_form
             if isinstance(r, dict) and r.get("key")
         }
@@ -590,6 +594,14 @@ def _build_openapi_request_body(req: ApiRequest) -> dict[str, Any] | None:
         ct = req.body_raw_content_type or "text/plain"
         safe_raw = _redact_text_body(req.body_raw)[:1000]
         return {"content": {ct: {"schema": {"type": "string"}, "example": safe_raw}}}
+    if req.body_type == BodyType.BINARY:
+        return {
+            "content": {
+                "application/octet-stream": {
+                    "schema": {"type": "string", "format": "binary"}
+                }
+            }
+        }
     return None
 
 

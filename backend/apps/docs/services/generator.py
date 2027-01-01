@@ -143,13 +143,15 @@ def _redact_kv_rows(rows: Any) -> list[dict[str, Any]]:
         if not key.strip():
             continue
         val = str(item.get("value") or "")
-        out.append(
-            {
-                "key": key,
-                "value": REDACTED_VALUE if is_sensitive_key(key) else val,
-                "enabled": bool(item.get("enabled", True)),
-            }
-        )
+        entry: dict[str, Any] = {
+            "key": key,
+            "value": REDACTED_VALUE if is_sensitive_key(key) else val,
+            "enabled": bool(item.get("enabled", True)),
+        }
+        if str(item.get("field_type") or "").lower() == "file":
+            entry["field_type"] = "file"
+            entry["value"] = "<file>"
+        out.append(entry)
     return out
 
 
@@ -194,7 +196,12 @@ def _build_safe_curl(req: ApiRequest, *, effective_auth_type: str | None = None)
     elif req.body_type == BodyType.FORM_DATA:
         for row in _redact_kv_rows(req.body_form):
             if row["enabled"]:
-                parts.extend(["-F", shlex.quote(f"{row['key']}={row['value']}")])
+                if row.get("field_type") == "file":
+                    parts.extend(["-F", shlex.quote(f"{row['key']}=@/path/to/file")])
+                else:
+                    parts.extend(["-F", shlex.quote(f"{row['key']}={row['value']}")])
+    elif req.body_type == BodyType.BINARY:
+        parts.extend(["--data-binary", shlex.quote("@/path/to/file")])
 
     safe_url = redact_url_query(req.url or "http://localhost:8000")
     enabled_params = [p for p in _redact_kv_rows(req.query_params) if p["enabled"]]
@@ -395,6 +402,8 @@ class DocsGeneratorService:
                         fv = _escape_md_inline_code(f["value"])
                         lines.append(f"| {fk} | {fv} |")
                 lines.append("")
+            elif req["body_type"] == BodyType.BINARY:
+                lines.extend(["**Request Body (`binary`)**", "", "_Binary file upload_", ""])
 
             lines.extend(["**cURL Example**", "", *_md_code_fence(req["curl"], "bash"), ""])
 

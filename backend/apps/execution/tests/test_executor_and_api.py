@@ -6,9 +6,11 @@ import pytest
 from django.utils import timezone
 from rest_framework.test import APIClient
 
+from apps.core.exceptions import DomainError
 from apps.core.services.crypto import REDACTED_VALUE
 from apps.execution.models import AuthType, BodyType, HttpMethod, RequestHistory
 from apps.execution.services.executor import (
+    BinaryBodyItem,
     ExecutionRequest,
     KeyValueItem,
     RequestExecutionService,
@@ -450,3 +452,170 @@ class TestExecutionAndHistoryAPI:
         )
         assert br_res.is_error
         assert "Unsupported Content-Encoding: br" in br_res.error_message
+
+    def test_binary_file_body_and_multipart_file_upload(self, settings):
+        import base64
+        import json
+
+        payload_bytes = b"\x89PNG\r\n\x1a\nhello-binary"
+        payload_b64 = base64.b64encode(payload_bytes).decode("ascii")
+        seen_requests: list[tuple[str, bytes]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen_requests.append((request.headers.get("content-type", ""), request.content))
+            return httpx.Response(200, json={"received": len(request.content)})
+
+        transport = httpx.MockTransport(handler)
+
+        # 1. Binary body sets Content-Type from attachment and sends raw bytes
+        bin_res = RequestExecutionService.execute(
+            ExecutionRequest(
+                workspace=self.workspace,
+                method=HttpMethod.POST,
+                url="https://api.example.test/upload-binary",
+                body_type=BodyType.BINARY,
+                body_binary=BinaryBodyItem(
+                    filename="../secret/photo.png",
+                    content_type="image/png",
+                    content_base64=payload_b64,
+                ),
+            ),
+            transport=transport,
+        )
+        assert not bin_res.is_error
+        assert bin_res.status_code == 200
+        assert seen_requests[0][0] == "image/png"
+        assert seen_requests[0][1] == payload_bytes
+
+        # History records compact metadata only (sanitized filename, no raw bytes/base64)
+        bin_hist = RequestHistory.objects.get(id=bin_res.history_id)
+        meta = json.loads(bin_hist.request_body)
+        assert meta["filename"] == "photo.png"
+        assert meta["content_type"] == "image/png"
+        assert meta["size_bytes"] == len(payload_bytes)
+        assert payload_b64 not in bin_hist.request_body
+
+        # 2. Multipart form-data with both text and file fields
+        form_res = RequestExecutionService.execute(
+            ExecutionRequest(
+                workspace=self.workspace,
+                method=HttpMethod.POST,
+                url="https://api.example.test/upload-form",
+                body_type=BodyType.FORM_DATA,
+                body_form=[
+                    KeyValueItem(key="title", value="Avatar"),
+                    KeyValueItem(
+                        key="file",
+                        field_type="file",
+                        filename="avatar.png",
+                        content_type="image/png",
+                        content_base64=payload_b64,
+                    ),
+                ],
+            ),
+            transport=transport,
+        )
+        assert not form_res.is_error
+        assert "multipart/form-data" in seen_requests[1][0]
+        assert b'name="title"' in seen_requests[1][1]
+        assert b"Avatar" in seen_requests[1][1]
+        assert b'filename="avatar.png"' in seen_requests[1][1]
+        assert payload_bytes in seen_requests[1][1]
+
+        form_hist = RequestHistory.objects.get(id=form_res.history_id)
+        form_snapshot = json.loads(form_hist.request_body)
+        assert form_snapshot[0] == {"key": "title", "value": "Avatar"}
+        assert form_snapshot[1]["type"] == "file"
+        assert form_snapshot[1]["filename"] == "avatar.png"
+        assert form_snapshot[1]["size_bytes"] == len(payload_bytes)
+
+        # 3. Invalid base64 is rejected cleanly
+        with pytest.raises(DomainError) as exc_info:
+            RequestExecutionService.execute(
+                ExecutionRequest(
+                    workspace=self.workspace,
+                    method=HttpMethod.POST,
+                    url="https://api.example.test/bad-b64",
+                    body_type=BodyType.BINARY,
+                    body_binary=BinaryBodyItem(
+                        filename="bad.bin",
+                        content_type="application/octet-stream",
+                        content_base64="not-valid-base64!!!",
+                    ),
+                ),
+                transport=transport,
+            )
+        assert exc_info.value.code == "invalid_file_body"
+
+        # 4. Oversized file is rejected cleanly
+        settings.KODA_MAX_REQUEST_FILE_SIZE_BYTES = 8
+        with pytest.raises(DomainError) as size_exc:
+            RequestExecutionService.execute(
+                ExecutionRequest(
+                    workspace=self.workspace,
+                    method=HttpMethod.POST,
+                    url="https://api.example.test/too-large",
+                    body_type=BodyType.BINARY,
+                    body_binary=BinaryBodyItem(
+                        filename="big.bin",
+                        content_type="application/octet-stream",
+                        content_base64=payload_b64,
+                    ),
+                ),
+                transport=transport,
+            )
+        assert size_exc.value.code == "file_too_large"
+
+    def test_send_endpoint_accepts_binary_and_form_file_payloads(self):
+        import base64
+
+        client = APIClient()
+        file_b64 = base64.b64encode(b"pdf-bytes").decode("ascii")
+        captured: list[ExecutionRequest] = []
+
+        def fake_execute(exec_req: ExecutionRequest):
+            captured.append(exec_req)
+            from apps.execution.services.executor import ExecutionResponse
+
+            return ExecutionResponse(
+                history_id=None,
+                method=exec_req.method,
+                url=exec_req.url,
+                final_url=exec_req.url,
+                status_code=201,
+                status_text="Created",
+                response_headers={},
+                response_headers_list=[],
+                response_body='{"ok": true}',
+                response_body_truncated=False,
+                response_content_type="application/json",
+                is_json=True,
+                response_size_bytes=12,
+                response_headers_size_bytes=0,
+                response_time_ms=5,
+                redirect_count=0,
+                is_error=False,
+                error_message="",
+            )
+
+        with patch.object(RequestExecutionService, "execute", side_effect=fake_execute):
+            res = client.post(
+                "/api/v1/execution/send/",
+                data={
+                    "workspace_id": str(self.workspace.id),
+                    "method": "POST",
+                    "url": "https://api.example.test/files",
+                    "body_type": "binary",
+                    "body_binary": {
+                        "filename": "report.pdf",
+                        "content_type": "application/pdf",
+                        "content_base64": file_b64,
+                    },
+                },
+                format="json",
+            )
+            assert res.status_code == 200
+            assert captured[0].body_type == BodyType.BINARY
+            assert captured[0].body_binary is not None
+            assert captured[0].body_binary.filename == "report.pdf"
+            assert captured[0].body_binary.content_base64 == file_b64

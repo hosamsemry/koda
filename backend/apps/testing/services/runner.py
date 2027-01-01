@@ -648,6 +648,7 @@ class TestSuiteRunnerService:
                             key=str(f.get("key", "")),
                             value=str(f.get("value", "")),
                             enabled=bool(f.get("enabled", True)),
+                            field_type=str(f.get("field_type", "text")),
                         )
                         for f in (req_obj.body_form or [])
                         if isinstance(f, dict)

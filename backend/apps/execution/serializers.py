@@ -14,6 +14,29 @@ class KeyValueItemSerializer(serializers.Serializer):
     enabled = serializers.BooleanField(default=True)
 
 
+class FormDataItemSerializer(KeyValueItemSerializer):
+    field_type = serializers.ChoiceField(
+        choices=("text", "file"), required=False, default="text"
+    )
+    filename = serializers.CharField(
+        max_length=255, allow_blank=True, required=False, default=""
+    )
+    content_type = serializers.CharField(
+        max_length=255, allow_blank=True, required=False, default=""
+    )
+    content_base64 = serializers.CharField(allow_blank=True, required=False, default="")
+
+
+class BinaryBodySerializer(serializers.Serializer):
+    filename = serializers.CharField(
+        max_length=255, allow_blank=True, required=False, default=""
+    )
+    content_type = serializers.CharField(
+        max_length=255, allow_blank=True, required=False, default=""
+    )
+    content_base64 = serializers.CharField(allow_blank=True, required=False, default="")
+
+
 class InlineAssertionSerializer(serializers.Serializer):
     target = serializers.ChoiceField(
         choices=("status_code", "header", "json_path", "response_time", "body")
@@ -68,7 +91,8 @@ class ExecuteRequestSerializer(serializers.Serializer):
     headers = KeyValueItemSerializer(many=True, required=False, default=list)
     body_type = serializers.ChoiceField(choices=BodyType.choices, default=BodyType.NONE)
     body_raw = serializers.CharField(allow_blank=True, required=False, default="")
-    body_form = KeyValueItemSerializer(many=True, required=False, default=list)
+    body_form = FormDataItemSerializer(many=True, required=False, default=list)
+    body_binary = BinaryBodySerializer(required=False, allow_null=True, default=None)
     body_raw_content_type = serializers.CharField(
         max_length=120, allow_blank=True, required=False, default="text/plain"
     )

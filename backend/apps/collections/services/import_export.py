@@ -117,7 +117,10 @@ def _redact_kv_list_for_export(items: Any) -> list[dict[str, Any]]:
         enabled = bool(item.get("enabled", True))
         if is_sensitive_key(key) and val and not is_pure_template(val):
             val = REDACTED_VALUE
-        out.append({"key": key, "value": val, "enabled": enabled})
+        entry: dict[str, Any] = {"key": key, "value": val, "enabled": enabled}
+        if str(item.get("field_type") or "").lower() == "file":
+            entry["field_type"] = "file"
+        out.append(entry)
     return out
 
 
@@ -442,7 +445,7 @@ class CollectionTransferService:
                     headers=_clean_kv_list(entry.get("headers")),
                     body_type=_safe_body_type(entry.get("body_type")),
                     body_raw=str(entry.get("body_raw") or ""),
-                    body_form=_clean_kv_list(entry.get("body_form")),
+                    body_form=_clean_kv_list(entry.get("body_form"), preserve_field_type=True),
                     body_raw_content_type=str(
                         entry.get("body_raw_content_type") or "text/plain"
                     )[:120],
@@ -649,7 +652,7 @@ def _safe_auth_type(val: Any) -> str:
     return a if a in AuthType.values else AuthType.NONE
 
 
-def _clean_kv_list(items: Any) -> list[dict[str, Any]]:
+def _clean_kv_list(items: Any, *, preserve_field_type: bool = False) -> list[dict[str, Any]]:
     if not isinstance(items, list):
         return []
     result: list[dict[str, Any]] = []
@@ -659,8 +662,13 @@ def _clean_kv_list(items: Any) -> list[dict[str, Any]]:
         key = str(item.get("key") or "")
         val = str(item.get("value") or "")
         enabled = bool(item.get("enabled", not bool(item.get("disabled", False))))
-        if key or val:
-            result.append({"key": key, "value": val, "enabled": enabled})
+        raw_type = str(item.get("field_type") or item.get("type") or "").lower()
+        is_file = preserve_field_type and raw_type == "file"
+        if key or val or is_file:
+            entry: dict[str, Any] = {"key": key, "value": "" if is_file else val, "enabled": enabled}
+            if is_file:
+                entry["field_type"] = "file"
+            result.append(entry)
     return result
 
 
@@ -763,16 +771,27 @@ def _to_postman_body(req: ApiRequest) -> dict[str, Any] | None:
         return {
             "mode": "formdata",
             "formdata": [
-                {
-                    "key": r["key"],
-                    "value": r["value"],
-                    "type": "text",
-                    "disabled": not r["enabled"],
-                }
+                (
+                    {
+                        "key": r["key"],
+                        "type": "file",
+                        "src": "",
+                        "disabled": not r["enabled"],
+                    }
+                    if r.get("field_type") == "file"
+                    else {
+                        "key": r["key"],
+                        "value": r["value"],
+                        "type": "text",
+                        "disabled": not r["enabled"],
+                    }
+                )
                 for r in _redact_kv_list_for_export(req.body_form)
                 if r["key"]
             ],
         }
+    if req.body_type == BodyType.BINARY:
+        return {"mode": "file", "file": {}}
     return None
 
 
@@ -942,7 +961,9 @@ def _create_request_from_postman(
             body_form = _clean_kv_list(pm_body.get("urlencoded"))
         elif mode == "formdata":
             body_type = BodyType.FORM_DATA
-            body_form = _clean_kv_list(pm_body.get("formdata"))
+            body_form = _clean_kv_list(pm_body.get("formdata"), preserve_field_type=True)
+        elif mode == "file":
+            body_type = BodyType.BINARY
 
     auth_type, auth_cfg = _from_postman_auth(pm_req.get("auth"))
     raw_desc = pm_req.get("description", "")

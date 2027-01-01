@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import logging
+import mimetypes
 import re
 import time
 import uuid
@@ -128,8 +131,19 @@ def scrub_domain_error(exc: DomainError, secrets: list[str]) -> DomainError:
 @dataclass
 class KeyValueItem:
     key: str
-    value: str
+    value: str = ""
     enabled: bool = True
+    field_type: str = "text"
+    filename: str = ""
+    content_type: str = ""
+    content_base64: str = ""
+
+
+@dataclass
+class BinaryBodyItem:
+    filename: str = ""
+    content_type: str = ""
+    content_base64: str = ""
 
 
 @dataclass
@@ -142,6 +156,7 @@ class ExecutionRequest:
     body_type: str = BodyType.NONE
     body_raw: str = ""
     body_form: list[KeyValueItem] = field(default_factory=list)
+    body_binary: BinaryBodyItem | None = None
     body_raw_content_type: str = "text/plain"
     auth_type: str = AuthType.NONE
     auth_config: dict[str, Any] = field(default_factory=dict)
@@ -339,8 +354,16 @@ class RequestExecutionService:
             [
                 KeyValueItem(
                     key=VariableResolverService.resolve_text(item.key, var_ctx),
-                    value=VariableResolverService.resolve_text(item.value, var_ctx),
+                    value=(
+                        ""
+                        if item.field_type == "file"
+                        else VariableResolverService.resolve_text(item.value, var_ctx)
+                    ),
                     enabled=item.enabled,
+                    field_type=item.field_type,
+                    filename=item.filename,
+                    content_type=item.content_type,
+                    content_base64=item.content_base64,
                 )
                 for item in req.body_form
                 if item.enabled and item.key.strip()
@@ -354,6 +377,7 @@ class RequestExecutionService:
             body_type=req.body_type,
             body_raw=resolved_body_raw,
             body_form=resolved_body_form,
+            body_binary=req.body_binary,
             raw_content_type=req.body_raw_content_type,
             headers=outgoing_headers,
         )
@@ -680,11 +704,68 @@ def _merge_query_params(url: str, extra_params: list[tuple[str, str]]) -> str:
     return urlunparse(parsed._replace(query=urlencode(merged, doseq=True)))
 
 
+def _max_request_file_size_bytes() -> int:
+    return max(
+        1,
+        int(
+            get_compat_setting(
+                "KODA_MAX_REQUEST_FILE_SIZE_BYTES",
+                "GETMAN_MAX_REQUEST_FILE_SIZE_BYTES",
+                10 * 1024 * 1024,
+            )
+        ),
+    )
+
+
+def _sanitize_upload_filename(filename: str) -> str:
+    # Strip directory components (both POSIX and Windows separators) and control/quote characters
+    base = re.split(r"[\\/]", filename or "")[-1]
+    cleaned = re.sub(r'[\r\n\x00"]', "", base).strip()[:255]
+    return cleaned or "file"
+
+
+def _sanitize_content_type(content_type: str, filename: str = "") -> str:
+    cleaned = re.sub(r"[\r\n\x00]", "", content_type or "").strip()[:255]
+    if cleaned:
+        return cleaned
+    guessed, _ = mimetypes.guess_type(filename)
+    return guessed or "application/octet-stream"
+
+
+def _decode_file_base64(content_base64: str, *, max_bytes: int, label: str) -> bytes:
+    cleaned = "".join((content_base64 or "").split())
+    if not cleaned:
+        return b""
+    estimated_bytes = (len(cleaned) * 3) // 4
+    if estimated_bytes > max_bytes + 4:
+        raise DomainError(
+            f"{label} exceeds the maximum allowed upload size ({max_bytes // (1024 * 1024)} MB).",
+            code="file_too_large",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+    try:
+        raw = base64.b64decode(cleaned, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise DomainError(
+            f"{label} contains invalid base64 file content.",
+            code="invalid_file_body",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        ) from exc
+    if len(raw) > max_bytes:
+        raise DomainError(
+            f"{label} exceeds the maximum allowed upload size ({max_bytes // (1024 * 1024)} MB).",
+            code="file_too_large",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+    return raw
+
+
 def _build_request_body(
     *,
     body_type: str,
     body_raw: str,
     body_form: list[KeyValueItem],
+    body_binary: BinaryBodyItem | None = None,
     raw_content_type: str,
     headers: dict[str, str],
 ) -> tuple[dict[str, Any], str]:
@@ -713,7 +794,7 @@ def _build_request_body(
         pairs = [
             (item.key.strip(), item.value)
             for item in body_form
-            if item.enabled and item.key.strip()
+            if item.enabled and item.key.strip() and item.field_type != "file"
         ]
         if "content-type" not in existing_lower:
             headers["Content-Type"] = "application/x-www-form-urlencoded"
@@ -721,12 +802,47 @@ def _build_request_body(
         return {"content": encoded_body.encode("utf-8")}, encoded_body
 
     if body_type == BodyType.FORM_DATA:
-        # httpx sends multipart/form-data when `files` is provided as (None, value) tuples
-        multipart_fields = [
-            (item.key.strip(), (None, item.value))
-            for item in body_form
-            if item.enabled and item.key.strip()
-        ]
+        # httpx sends multipart/form-data when `files` is provided as (None, value) or (filename, bytes, mime) tuples
+        max_file_bytes = _max_request_file_size_bytes()
+        total_file_bytes = 0
+        multipart_fields: list[tuple[str, Any]] = []
+        snapshot_items: list[dict[str, Any]] = []
+        for item in body_form:
+            key = item.key.strip()
+            if not item.enabled or not key:
+                continue
+            if item.field_type == "file":
+                if not item.filename and not item.content_base64:
+                    continue
+                raw_bytes = _decode_file_base64(
+                    item.content_base64,
+                    max_bytes=max_file_bytes,
+                    label=f"Form field '{key}'",
+                )
+                total_file_bytes += len(raw_bytes)
+                if total_file_bytes > max_file_bytes:
+                    raise DomainError(
+                        f"Combined file uploads exceed the maximum allowed size "
+                        f"({max_file_bytes // (1024 * 1024)} MB).",
+                        code="file_too_large",
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                    )
+                safe_name = _sanitize_upload_filename(item.filename)
+                mime_type = _sanitize_content_type(item.content_type, safe_name)
+                multipart_fields.append((key, (safe_name, raw_bytes, mime_type)))
+                snapshot_items.append(
+                    {
+                        "key": key,
+                        "type": "file",
+                        "filename": safe_name,
+                        "content_type": mime_type,
+                        "size_bytes": len(raw_bytes),
+                    }
+                )
+            else:
+                multipart_fields.append((key, (None, item.value)))
+                snapshot_items.append({"key": key, "value": item.value})
+
         if not multipart_fields:
             return {}, ""
         # Remove manual multipart Content-Type without boundary so httpx generates a valid boundary
@@ -736,16 +852,36 @@ def _build_request_body(
                 and "boundary=" not in headers[existing_key].lower()
             ):
                 del headers[existing_key]
-        snapshot = json.dumps(
-            [{"key": k, "value": v[1]} for k, v in multipart_fields],
-            indent=2,
-        )
+        snapshot = json.dumps(snapshot_items, indent=2)
         return {"files": multipart_fields}, snapshot
 
     if body_type == BodyType.RAW:
         if "content-type" not in existing_lower and raw_content_type:
             headers["Content-Type"] = raw_content_type
         return {"content": body_raw.encode("utf-8")}, body_raw
+
+    if body_type == BodyType.BINARY:
+        if body_binary is None or (not body_binary.filename and not body_binary.content_base64):
+            return {}, ""
+        max_file_bytes = _max_request_file_size_bytes()
+        raw_bytes = _decode_file_base64(
+            body_binary.content_base64,
+            max_bytes=max_file_bytes,
+            label="Binary request body",
+        )
+        safe_name = _sanitize_upload_filename(body_binary.filename)
+        mime_type = _sanitize_content_type(body_binary.content_type, safe_name)
+        if "content-type" not in existing_lower:
+            headers["Content-Type"] = mime_type
+        snapshot = json.dumps(
+            {
+                "filename": safe_name,
+                "content_type": mime_type,
+                "size_bytes": len(raw_bytes),
+            },
+            indent=2,
+        )
+        return {"content": raw_bytes}, snapshot
 
     raise DomainError(
         f"Unsupported body_type '{body_type}'.",
@@ -943,18 +1079,35 @@ def _redact_body_snapshot(*, body_type: str, body_snapshot: str, secrets: list[s
         try:
             items = json.loads(body_snapshot)
             if isinstance(items, list):
-                redacted_items = [
-                    {
-                        "key": redact_secrets_in_text(str(item.get("key", "")), secrets),
-                        "value": (
-                            REDACTED_VALUE
-                            if is_sensitive_key(str(item.get("key", "")))
-                            else redact_secrets_in_text(str(item.get("value", "")), secrets)
-                        ),
-                    }
-                    for item in items
-                    if isinstance(item, dict)
-                ]
+                redacted_items: list[dict[str, Any]] = []
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    key_str = str(item.get("key", ""))
+                    safe_key = redact_secrets_in_text(key_str, secrets)
+                    if item.get("type") == "file":
+                        redacted_items.append(
+                            {
+                                "key": safe_key,
+                                "type": "file",
+                                "filename": redact_secrets_in_text(
+                                    str(item.get("filename", "")), secrets
+                                ),
+                                "content_type": str(item.get("content_type", "")),
+                                "size_bytes": int(item.get("size_bytes", 0)),
+                            }
+                        )
+                    else:
+                        redacted_items.append(
+                            {
+                                "key": safe_key,
+                                "value": (
+                                    REDACTED_VALUE
+                                    if is_sensitive_key(key_str)
+                                    else redact_secrets_in_text(str(item.get("value", "")), secrets)
+                                ),
+                            }
+                        )
                 return json.dumps(redacted_items, indent=2)
         except ValueError:
             pass

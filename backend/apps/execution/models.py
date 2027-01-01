@@ -20,6 +20,7 @@ class BodyType(models.TextChoices):
     FORM_DATA = "form_data", "Form Data"
     URLENCODED = "urlencoded", "URL Encoded"
     RAW = "raw", "Raw"
+    BINARY = "binary", "Binary"
 
 
 class AuthType(models.TextChoices):
